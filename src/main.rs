@@ -10,6 +10,7 @@
 /// Riot's legal notice for fan projects.
 pub const LEGAL: &str = "Mayhem Companion isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games, and all associated properties are trademarks or registered trademarks of Riot Games, Inc.";
 
+mod advisor;
 mod balance;
 mod capture;
 mod config;
@@ -342,7 +343,7 @@ fn render_debug(cfg: &Config, data: &Arc<data::Data>, args: &[String]) {
         let mut ctl = state::ScanCtl::default();
         ctl.ratings = Arc::new(model::champ_ratings(&meta, &detail, cid, cfg));
         ctl.max_round = 4;
-        ctl.picks = round.saturating_sub(1);
+        ctl.journal.picks = round.saturating_sub(1);
         let items = data.items()?;
         let core: Vec<u32> = detail
             .clusters
@@ -365,7 +366,23 @@ fn render_debug(cfg: &Config, data: &Arc<data::Data>, args: &[String]) {
             }
             y += 45;
         }
-        let badges = scan::make_badges(&hits, &meta, &ctl);
+        let mut badges = scan::make_badges(&hits, &meta, &ctl);
+        let rarity = scan::anvil_rarity(&hits, |x, y, width, height| {
+            if x + width > w || y + height > h {
+                return vec![];
+            }
+            let mut lines = reader.read_image(&bgra, w, y, height).unwrap_or_default();
+            for line in &mut lines {
+                line.retain(|word| word.x >= x as f32 && word.x < (x + width) as f32);
+            }
+            lines
+        });
+        if let Some(t) = rarity {
+            log::info!("render: {t} shard values");
+            for b in &mut badges {
+                b.note = format!("{t} · {}", b.note);
+            }
+        }
         for b in &badges {
             log::info!("render: {} {} rank={:?} at ({}, {}) h={}", b.name, b.tier.label(), b.rank, b.x, b.y, b.h);
         }

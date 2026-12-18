@@ -1,6 +1,7 @@
 //! The coordinator: League client events, champ select, imports, in-game polling,
 //! and feeding the card scanner, overlay and companion UI.
 
+use crate::advisor;
 use crate::config::Config;
 use crate::data::Data;
 use crate::lcu::{Lcu, LcuEvent};
@@ -359,6 +360,7 @@ impl Engine {
             let mut c = self.scan.lock().unwrap();
             c.meta = Some(meta.clone());
             c.ratings = ratings.clone();
+            c.stars = self.cfg.augment_stars.clone();
         }
         self.overlay.send(OverlayCmd::Panel(Some(self.panel(&meta, &detail, &ratings, cid))));
         if import {
@@ -472,10 +474,24 @@ impl Engine {
         match cmd {
             UiCmd::ReloadSettings => {
                 let was_auto = self.cfg.auto_update_app;
-                self.cfg = Config::load();
+                let previous = std::mem::replace(&mut self.cfg, Config::load());
+                let enable_reference = !previous.aramkit;
+                let reimport = previous.import_item_set != self.cfg.import_item_set
+                    || previous.combined_item_sets != self.cfg.combined_item_sets
+                    || previous.replace_tool_builds != self.cfg.replace_tool_builds
+                    || previous.set_summoner_spells != self.cfg.set_summoner_spells;
+                self.overlay.send(OverlayCmd::Layout(self.cfg.panel_x, self.cfg.panel_y, self.cfg.panel_scale, self.cfg.badge_scale));
+                self.scan.lock().unwrap().stars = self.cfg.augment_stars.clone();
+                if !self.cfg.aramkit {
+                    self.scan.lock().unwrap().reference = Default::default();
+                } else if enable_reference {
+                    if let Some(cid) = self.game_champ {
+                        self.start_reference(cid);
+                    }
+                }
                 crate::diagnostics::ENABLED.store(self.cfg.save_diagnostics, Ordering::Relaxed);
                 if self.cfg.auto_update_app && !was_auto { crate::updates::check_async(self.shared.clone()); }
-                if self.phase == "ChampSelect" {
+                if reimport && self.phase == "ChampSelect" {
                     if let Some(cid) = self.imported {
                         self.on_my_champ(cid, true, None);
                     }
@@ -548,8 +564,11 @@ impl Engine {
         {
             let mut c = self.scan.lock().unwrap();
             c.mode = ScanMode::Off;
-            c.picks = 0;
-            c.game_start = 0.0;
+            c.journal = Default::default();
+            c.review_path = None;
+            c.reference = Default::default();
+            c.enemy = Default::default();
+            c.owned.clear();
             c.max_round = 1;
             c.build = BuildProfile::default();
         }
@@ -564,6 +583,25 @@ impl Engine {
         let mut s = self.shared.write().unwrap();
         s.game = None;
         s.cards.clear();
+    }
+
+    fn start_reference(&self, cid: u32) {
+        if !self.cfg.aramkit {
+            return;
+        }
+        let Some(meta) = self.data.meta_cached() else { return };
+        let data = self.data.clone();
+        let ctl = self.scan.clone();
+        let start = ctl.lock().unwrap().journal.start;
+        std::thread::spawn(move || {
+            let Some(info) = meta.champs.get(&cid.to_string()) else { return };
+            if let Some(reference) = data.reference(cid, info, &meta.patch_prefix) {
+                let mut c = ctl.lock().unwrap();
+                if c.journal.start == start && Config::load().aramkit {
+                    c.reference = reference;
+                }
+            }
+        });
     }
 
     fn poll_live(&mut self) {
@@ -599,19 +637,24 @@ impl Engine {
                 .map(|d| d.as_secs_f64())
                 .unwrap_or(0.0);
             let start = unix - game_time;
+            let review = self.lcu.as_ref().and_then(|l| {
+                let game = l.get("/lol-gameflow/v1/session")?["gameData"]["gameId"].as_u64().filter(|id| *id > 0)?;
+                let summoner = l.get("/lol-summoner/v1/current-summoner")?;
+                let key = crate::history::account_key(summoner["puuid"].as_str().filter(|s| !s.is_empty())?);
+                let dir = crate::config::data_dir().join("history").join(key);
+                std::fs::create_dir_all(&dir).ok()?;
+                Some(dir.join(format!("{game}.json")))
+            });
             let mut c = self.scan.lock().unwrap();
-            c.game_start = start;
-            if let Some(p) = crate::state::load_picks(start).filter(|p| *p > c.picks) {
-                log::info!("resumed this game's pick count: {p}");
-                c.picks = p;
-            }
+            c.journal = crate::state::load_picks(start).unwrap_or_else(|| advisor::Journal { start, ..Default::default() });
+            c.review_path = review;
         }
         if self.cfg.relic_timers {
             let mut r = self.relics.lock().unwrap();
             // new game (or the clock jumped back): first spawns at 1:45 outer / 2:30 inner
             if !r.active || game_time + 5.0 < r.game_time {
                 r.start(self.cfg.relic_first_outer, self.cfg.relic_first_inner);
-                let start = self.scan.lock().unwrap().game_start;
+                let start = self.scan.lock().unwrap().journal.start;
                 match crate::state::load_relics(start) {
                     Some(saved) => {
                         r.ready_at = saved;
@@ -622,7 +665,7 @@ impl Engine {
             }
             if r.ready_at != self.relics_saved {
                 self.relics_saved = r.ready_at;
-                crate::state::save_relics(self.scan.lock().unwrap().game_start, r.ready_at);
+                crate::state::save_relics(self.scan.lock().unwrap().journal.start, r.ready_at);
             }
             r.game_time = game_time;
             r.at = Some(Instant::now());
@@ -639,6 +682,7 @@ impl Engine {
             self.game_champ = Some(cid);
             self.shared.write().unwrap().last_champ = Some(cid);
             self.on_my_champ(cid, false, None);
+            self.start_reference(cid);
         }
 
         let mode = if dead || game_time < 150.0 { ScanMode::Fast } else { ScanMode::Slow };
@@ -669,7 +713,105 @@ impl Engine {
             }
         }
         let meta = self.data.meta_cached();
+        let mut builds = vec![];
+        let mut advice = vec![];
+        if let (Some(m), Some(cid), Some(dd)) = (&meta, self.game_champ, self.data.items_cached()) {
+            let mut enemies = vec![];
+            for player in &players {
+                let Some(id) = player["rawChampionName"].as_str().and_then(|s| s.rsplit('_').next()).and_then(|s| m.find_champ(s)) else {
+                    continue;
+                };
+                let inventory: Vec<_> =
+                    player["items"].as_array().into_iter().flatten().map(|i| u32_of(&i["itemID"])).filter(|id| *id > 0).collect();
+                if me["team"].is_string() && player["team"].is_string() && player["team"] != me["team"] {
+                    enemies.push((id, inventory.clone()));
+                }
+                if !inventory.is_empty() {
+                    builds.push((id, inventory));
+                }
+            }
+            let enemy = advisor::opposition(m, &dd, &enemies);
+            let (journal, reference, build) = {
+                let mut c = self.scan.lock().unwrap();
+                c.owned = items.clone();
+                c.enemy = enemy.clone();
+                (c.journal.clone(), c.reference.clone(), c.build.clone())
+            };
+            if let Some(p) = enemy.physical {
+                advice.push((
+                    "Enemy estimate".into(),
+                    format!("{p}% physical · {}% magic   |   Armor on {} · MR on {}", 100 - p, enemy.armor, enemy.resist),
+                ));
+            }
+            let mut needs = vec![];
+            let mut picks = vec![];
+            for offer in &journal.offers {
+                if let Some(a) = offer.picked.and_then(|id| m.augs.get(&id.to_string())) {
+                    picks.push(a.name_en.clone());
+                    for n in advisor::requirements(&a.name_en) {
+                        if !items.iter().any(|id| m.item_name(*id) == n) && !needs.contains(&n) {
+                            needs.push(n);
+                        }
+                    }
+                } else {
+                    picks.push("?".into())
+                }
+            }
+            if !picks.is_empty() {
+                advice.push(("Picks (inferred)".into(), picks.join(" · ")))
+            }
+            if !needs.is_empty() {
+                advice.push(("Item links".into(), needs.join(" · ")))
+            }
+            if let Some(detail) = self.data.champ_cached(cid) {
+                if let Some(g) = advisor::route(&detail, m, &dd, &items, &journal) {
+                    let core: Vec<_> = g.core.iter().map(|i| i.id).collect();
+                    if journal.core != core {
+                        let mut c = self.scan.lock().unwrap();
+                        c.journal.core = core;
+                        c.save_picks();
+                    }
+                    let path = g
+                        .core
+                        .iter()
+                        .chain(g.options.iter().take(2))
+                        .map(|i| {
+                            let prefix = if items.contains(&i.id) { "✓ " } else { "" };
+                            format!("{prefix}{}", m.item_name(i.id))
+                        })
+                        .collect::<Vec<_>>();
+                    advice.push((format!("Fit · {}", g.name_en), path.join(" · ")));
+                    if let Some(gold) = active["currentGold"].as_f64() {
+                        let route = if g.completion.is_empty() { &g.core } else { &g.completion };
+                        let costs = route
+                            .iter()
+                            .filter(|i| !items.contains(&i.id))
+                            .take(2)
+                            .filter_map(|i| {
+                                let left = advisor::remaining(&dd, i.id, &items, gold)?;
+                                let cost = if left == 0 { "affordable".into() } else { format!("~{left}g short") };
+                                Some(format!("{} ({cost})", m.item_name(i.id)))
+                            })
+                            .collect::<Vec<_>>();
+                        if !costs.is_empty() {
+                            advice.push(("Shop options".into(), costs.join(" · ")))
+                        }
+                    }
+                }
+            }
+            let options = advisor::situational(&build, &enemy, &items, m);
+            if !options.is_empty() {
+                advice.push(("Situational".into(), options.join(" · ")))
+            }
+            // Champions with non-standard ranks or transformations only get the priority list.
+            let abilities = if matches!(cid, 60 | 76 | 126 | 77 | 43 | 523 | 350) { &Value::Null } else { &active["abilities"] };
+            if let Some(line) = reference.skill_line(level, abilities) {
+                advice.push(("ARAMKit skills".into(), line));
+            }
+        }
         let new_state = GameState {
+            advice,
+            builds,
             champ: self.game_champ,
             level,
             round,
@@ -681,11 +823,20 @@ impl Engine {
             build_expected: profile.as_ref().map(|p| p.1).unwrap_or(true),
         };
         {
-            let mut s = self.shared.write().unwrap();
-            let changed = s.game.as_ref().map(|g| (g.level, g.round, g.dead, &g.build)) != Some((level, round, dead, &new_state.build));
-            s.game = Some(new_state);
+            let changed = self.shared.read().unwrap().game.as_ref() != Some(&new_state);
             if changed {
-                drop(s);
+                if let (Some(m), Some(cid)) = (&meta, self.game_champ) {
+                    if let Some(d) = self.data.champ_cached(cid) {
+                        let ratings = self.scan.lock().unwrap().ratings.clone();
+                        let mut panel = self.panel(m, &d, &ratings, cid);
+                        if new_state.advice.iter().any(|(title, _)| title.starts_with("Fit ·")) {
+                            panel.builds.clear();
+                        }
+                        panel.builds.splice(0..0, new_state.advice.clone());
+                        self.overlay.send(OverlayCmd::Panel(Some(panel)));
+                    }
+                }
+                self.shared.write().unwrap().game = Some(new_state);
                 repaint();
             }
         }
@@ -744,7 +895,7 @@ impl Engine {
             let mut c = self.scan.lock().unwrap();
             c.mode = ScanMode::Fast;
             c.max_round = 4;
-            c.picks = round.saturating_sub(1);
+            c.journal.picks = round.saturating_sub(1);
             c.build = build.clone();
         }
         self.shared.write().unwrap().game = Some(GameState {
@@ -754,6 +905,7 @@ impl Engine {
             dead: true,
             build: build.labels(&meta),
             build_expected: true,
+            ..Default::default()
         });
         self.overlay.send(OverlayCmd::PanelVisible(Some(true)));
         {

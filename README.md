@@ -10,7 +10,12 @@ An unofficial helper for League of Legends **ARAM: Mayhem**. It's a native Windo
   - **Tier and win rate** (**S+ S A B C D F**) for your champion, at the pick round you're on (R1–R4).
   - **Rank** among every augment of that rarity for your champion and round, e.g. **3rd / 58**. The top 10% are green and the bottom 10% red. The single best augment gets a green frame and the single worst a red one.
   - **Build fit** with the augment's category: **✓ FITS BUILD · AP**, **✗ OFF-BUILD · Crit** or **• ANY BUILD · Economy**.
-  - Rerolls update the badges straight away. **F8** toggles a panel with your champion's best augments and builds.
+  - Rerolls update the badges. Notes flag item requirements, possible crit and on-hit interactions, shared tags with your inferred picks, and champion samples under 100 games. In **Augments**, select an augment to give it 1–5 stars. Select the same rating again to clear it. Stars appear on the badges and enable a favourites filter.
+- **Stat anvils.** Shard cards show estimated build fit (A–C) and a rank within the visible offer, allowing ties. Armour and magic resistance take the opposing champions' typical damage mix into account. Rarity appears when two or more recognized card values agree. Unknown values are skipped. Anvils do not advance the augment round.
+- **Live F8 panel.** Compare builds and shop options, see inferred picks and linked items, and check situational alternatives for enemy armour, magic resistance or sustain. The fit estimate weighs purchased core items most heavily, then item alternatives and matching augment tags. Gold shortfalls use Data Dragon recipes and your current inventory. In-game prices and special items may differ. The damage mix uses historical champion averages and excludes true damage. The panel leaves the imported shop pages unchanged.
+  - **Settings → Overlay layout** lets you drag the panel on a primary-screen preview, resize it and adjust card badge scale.
+  - **F7 → Champ Select → Save a visible build** stores a snapshot of a champion's current items. Find or remove it on the champion page.
+- **Offer review.** While an offer is visible in League, the scanner looks for a left click inside a card shortly before the offer disappears. If it misses the click, the pick stays unknown. Reopening the same offer rolls back the pick. In **History → Matches**, expand a new match to compare offered cards, earlier options, inferred picks and the final core suggestion with League's recorded slots and inventory. This requires the client to supply a game ID and account during play. Previous matches have no offer log.
 - **Heal relic timers on the minimap.** A countdown sits on each relic that's down; relics that are up keep the game's own "+" icon.
   - First spawns come from the game clock (1:45 outer, 2:30 inner).
   - Pickups are detected from the minimap. The "+" disappears when the heal lands, which is when the 90 s respawn starts. When a champion icon hides the relic, the timer is worked out from when the icon reached it, and the delay is learned from your own games.
@@ -60,14 +65,15 @@ Settings live in `%LOCALAPPDATA%\AramOverlay\config.json` (created on first run)
 
 ## Privacy and fair play
 
-- Everything runs on your PC. It reads the League client's local API (champ select, item sets, your match history and challenge progress), the game's local Live Client Data API (your level, items, game clock), and small parts of your screen: card titles, the minimap's relic area, and the scoreboard's relic timers while Tab is held. Screen captures are processed in memory with Windows' built-in text recognition and never sent anywhere. They are only saved if you press **F9** in a game or turn on **Save a screenshot whenever augment badges appear** in Settings (off by default): that keeps full-screen screenshots, chat and player names included, in the `diagnostics` folder on your PC so you can zip them up for a bug report yourself.
-- Personal results are stored locally and never uploaded. Account identifiers are hashed before storage, and names and other players' results are discarded.
-- Network requests download public statistics from arammeta.com, Data Dragon and the League of Legends Wiki, and app release metadata and updates from GitHub.
+- Everything runs on your PC. It reads the League client's local API (champ select, item sets, your match history and challenge progress), the game's local Live Client Data API (level, abilities, gold, visible champions and inventories, game clock), and small parts of your screen: card titles and shard values, the minimap's relic area, and the scoreboard's relic timers while Tab is held. Screen captures are processed in memory with Windows' built-in text recognition and never sent anywhere. They are only saved if you press **F9** in a game or turn on **Save a screenshot whenever augment badges appear** in Settings (off by default): that keeps full-screen screenshots, chat and player names included, in the `diagnostics` folder on your PC so you can zip them up for a bug report yourself.
+- Personal results are stored locally and never uploaded. Account identifiers are hashed before storage, and names and other players' results are discarded. Offer history stores card IDs, ratings and inferred selections locally. Click coordinates are discarded. Stars and manually saved builds are preferences shared across accounts on this PC. Saved builds contain champion and item IDs only.
+- Network requests download public statistics from arammeta.com, ARAMKit, Data Dragon and the League of Legends Wiki, and app release metadata and updates from GitHub.
 - It doesn't read game memory, automate input, or show anything about enemies that the game itself doesn't show you. Relic timers are neutral objectives the game already displays on the scoreboard.
 
 ## Data and credits
 
 - Augment, champion and build statistics: [arammeta.com](https://arammeta.com) ([source, MIT](https://github.com/Lanternko/ARAM-Mayhem-Database)), built from about 800k Mayhem games per patch.
+- [ARAMKit](https://aramkit.com/en-US) supplies optional skill priorities and a second all-round win rate for some augments. Enabled by default in **Settings**. The app requests your current champion's public page, caches it for at least 12 hours and uses only matching patches. The URL includes the champion. Coverage depends on which rows the page exposes. The next skill option uses the priority order and standard rank limits where supported. The second rate stays separate from the ARAMMeta tiers.
 - Item data and images: Riot's [Data Dragon](https://developer.riotgames.com/docs/lol#data-dragon).
 - ARAM and Mayhem balance changes: the [League of Legends Wiki](https://wiki.leagueoflegends.com/en-us/ARAM:_Mayhem) (`Module:ChampionData` and the ARAM: Mayhem page), licensed [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/).
 
@@ -77,7 +83,7 @@ Each augment's win rate on your champion is compared with that champion's averag
 
 Cut-offs: S+ ≥ +3.5%, S ≥ +2%, A ≥ +0.8%, B ≥ −1%, C ≥ −2.5%, D ≥ −4%, and F below that. Champions use the same idea against 50%.
 
-**Build fit** scores your items by their actual stats (Data Dragon). Before you've bought anything it uses your champion's most common build. It's a rule of thumb, not a win rate: nobody publishes augment win rates split by build.
+**Build fit** scores your items by their actual stats (Data Dragon). Before you've bought anything it uses your champion's most common build. Build fit, shard grades and synergy notes are heuristics. They do not change the displayed augment win rates.
 
 ## Architecture
 

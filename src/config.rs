@@ -67,6 +67,9 @@ pub struct Config {
     /// Negative x = distance from the right edge of the primary screen.
     pub panel_x: i32,
     pub panel_y: i32,
+    pub saved_builds: Vec<(u32, Vec<u32>)>,
+    pub augment_stars: std::collections::HashMap<u32, u8>,
+    pub aramkit: bool,
     pub panel_rows: usize,
     /// Heal relic timers (Howling Abyss, shown on the minimap): first spawns and respawn.
     pub relic_timers: bool,
@@ -134,6 +137,9 @@ impl Default for Config {
             hide_from_capture: true,
             panel_x: -24,
             panel_y: 140,
+            saved_builds: vec![],
+            augment_stars: Default::default(),
+            aramkit: true,
             panel_rows: 8,
             relic_timers: true,
             relic_first_outer: 105.0,

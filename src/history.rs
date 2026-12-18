@@ -21,6 +21,10 @@ pub struct MatchRecord {
     pub damage: u64,
     pub items: Vec<u32>,
     pub augments: Vec<u32>,
+    #[serde(default)]
+    pub offers: Vec<crate::advisor::Offer>,
+    #[serde(default)]
+    pub suggested_core: Vec<u32>,
 }
 #[derive(Clone, Copy, Default)]
 pub struct Summary {
@@ -115,11 +119,7 @@ pub fn merge(records: &mut Vec<MatchRecord>, game: MatchRecord) {
 pub fn is_mayhem(v: &Value, queues: &[i64]) -> bool {
     v["queueId"].as_i64().is_some_and(|id| queues.contains(&id)) || v["gameMode"].as_str() == Some("KIWI")
 }
-/// Identify the local participant by identity. Never assume the first participant is the owner.
-pub fn parse_match(v: &Value, puuid: &str, summoner: u64, queues: &[i64]) -> Result<Option<MatchRecord>, String> {
-    if !is_mayhem(v, queues) {
-        return Ok(None);
-    }
+fn personal_participant<'a>(v: &'a Value, puuid: &str, summoner: u64) -> Result<&'a Value, String> {
     let pid = v["participantIdentities"]
         .as_array()
         .and_then(|ids| {
@@ -134,6 +134,15 @@ pub fn parse_match(v: &Value, puuid: &str, summoner: u64, queues: &[i64]) -> Res
         .as_array()
         .and_then(|ps| ps.iter().find(|p| p["participantId"].as_u64() == Some(pid)))
         .ok_or("Personal match statistics are not available yet")?;
+    Ok(p)
+}
+
+/// Identify the local participant by identity. Never assume the first participant is the owner.
+pub fn parse_match(v: &Value, puuid: &str, summoner: u64, queues: &[i64]) -> Result<Option<MatchRecord>, String> {
+    if !is_mayhem(v, queues) {
+        return Ok(None);
+    }
+    let p = personal_participant(v, puuid, summoner)?;
     let stats = &p["stats"];
     let win = stats["win"]
         .as_bool()
@@ -169,6 +178,8 @@ pub fn parse_match(v: &Value, puuid: &str, summoner: u64, queues: &[i64]) -> Res
         damage: number("totalDamageDealtToChampions")?,
         items: ids("item", 0..=6),
         augments: ids("playerAugment", 1..=6),
+        offers: vec![],
+        suggested_core: vec![],
     }))
 }
 
@@ -253,8 +264,25 @@ pub fn sync(dir: &Path, queues: &[i64], fetch: impl Fn(&str) -> Result<Value, St
         if records.iter().any(|game| game.game_id == id) {
             continue;
         }
-        match fetch(&format!("/lol-match-history/v1/games/{id}")).and_then(|v| parse_match(&v, puuid, summoner, queues)) {
-            Ok(Some(game)) if game.game_id == id => {
+        let Ok(details) = fetch(&format!("/lol-match-history/v1/games/{id}")) else {
+            unavailable += 1;
+            continue;
+        };
+        match parse_match(&details, puuid, summoner, queues) {
+            Ok(Some(mut game)) if game.game_id == id => {
+                let path = dir.join(&account).join(format!("{id}.json"));
+                if let Some(journal) = std::fs::read(path).ok().and_then(|b| serde_json::from_slice::<crate::advisor::Journal>(&b).ok()) {
+                    game.suggested_core = journal.core;
+                    game.offers = journal.offers;
+                    // Slot numbers must survive absent/transformed augments.
+                    if let Ok(personal) = personal_participant(&details, puuid, summoner) {
+                        let stats = &personal["stats"];
+                        for offer in &mut game.offers {
+                            offer.recorded = stats[format!("playerAugment{}", offer.round)]
+                                .as_u64().and_then(|id| u32::try_from(id).ok()).filter(|id| *id != 0);
+                        }
+                    }
+                }
                 merge(&mut records, game);
                 added += 1;
             }
@@ -291,11 +319,20 @@ mod sync_tests {
             if path.ends_with("/1") {
                 return Ok(json!({"gameId":1,"queueId":2400,"gameVersion":"16.21.1",
                 "participantIdentities":[{"participantId":1,"player":{"puuid":"owner"}}],
-                "participants":[{"participantId":1,"championId":1,"stats":{"win":true,"kills":1,"deaths":0,"assists":3,"totalDamageDealtToChampions":1234}}]}));
+                "participants":[{"participantId":1,"championId":1,"stats":{"win":true,"kills":1,"deaths":0,"assists":3,"playerAugment1":21,"totalDamageDealtToChampions":1234}}]}));
             }
             panic!("unexpected endpoint: {path}");
         };
+        let journal = dir.join(account_key("owner"));
+        std::fs::create_dir_all(&journal).unwrap();
+        std::fs::write(
+            journal.join("1.json"),
+            r#"{"start":1,"picks":1,"offers":[{"round":1,"choices":[[21,"A"]],"picked":21,"rerolled":[]}]}"#,
+        )
+        .unwrap();
         let first = sync(&dir, &[2400], fetch, |key| assert_eq!(key, account_key("owner"))).unwrap();
+        assert_eq!(load(&dir, &first.account).unwrap()[0].offers[0].picked, Some(21));
+        assert_eq!(load(&dir, &first.account).unwrap()[0].offers[0].recorded, Some(21));
         assert_eq!((first.games, first.added, first.unavailable), (1, 1, 1));
         let second = sync(
             &dir,

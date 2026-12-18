@@ -71,6 +71,7 @@ pub struct App {
     /// Champion page: show every augment instead of the top few per rarity.
     all_augs: bool,
     aug_search: String,
+    starred: bool,
     aug_rarity: [bool; 3],
     aug_cat: Option<String>,
     aug_selected: Option<u32>,
@@ -112,6 +113,7 @@ impl App {
             round: None,
             all_augs: false,
             aug_search: String::new(),
+            starred: false,
             aug_rarity: [true; 3],
             aug_cat: None,
             aug_selected: None,
@@ -261,6 +263,15 @@ impl App {
             });
     }
 
+    fn save_preferences(&mut self) {
+        match self.cfg.save() {
+            Ok(()) => {
+                let _ = self.tx.send(Msg::Ui(UiCmd::ReloadSettings));
+            }
+            Err(e) => self.settings_status = format!("Couldn't save preferences: {e}"),
+        }
+    }
+
     fn tab_settings(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default().show(ctx, |ui| page_scroll(ui, "settings-page", |ui| {
             ui.heading("Settings");
@@ -279,6 +290,9 @@ impl App {
             changed |= ui.radio_value(&mut self.cfg.combined_item_sets, false, "Separate page for each build type").changed();
             changed |= ui.radio_value(&mut self.cfg.combined_item_sets, true, "All builds on one page").changed();
             ui.separator();
+            changed |= ui.checkbox(&mut self.cfg.aramkit, "Use ARAMKit skill orders and additional win rates").changed();
+            ui.label("Fetches the current champion’s public page during play. Only matching patches are shown.");
+            changed |= layout_editor(ui, &mut self.cfg);
             changed |= ui.checkbox(&mut self.cfg.auto_update_app, "Automatically download app updates").changed();
             ui.label("Checks on startup and every 6 hours. Verified updates install after quitting from the tray and reopening.");
             changed |= ui.checkbox(&mut self.cfg.auto_update_data, "Automatically refresh ARAM data").changed();
@@ -513,6 +527,20 @@ impl App {
     /// One card per build style (the same pages the import creates), win rates coloured
     /// against the champion's average.
     fn builds(&mut self, ui: &mut Ui, meta: &Meta, detail: &ChampDetail, cid: u32, base: f64, import_ok: bool) {
+        let mut remove = None;
+        for (index, (_, ids)) in self.cfg.saved_builds.iter().enumerate().filter(|(_, b)| b.0 == cid) {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong("Saved");
+                ui.label(ids.iter().map(|id| meta.item_name(*id)).collect::<Vec<_>>().join(" · "));
+                if ui.small_button("Remove").clicked() {
+                    remove = Some(index);
+                }
+            });
+        }
+        if let Some(i) = remove {
+            self.cfg.saved_builds.remove(i);
+            self.save_preferences();
+        }
         let groups = &detail.clusters.groups;
         let mut styles: Vec<(String, Vec<usize>)> = vec![];
         for (i, g) in groups.iter().enumerate() {
@@ -885,11 +913,25 @@ impl App {
         ui.add_space(6.0);
         ui.label(RichText::new(format!("Next augment: pick {}", g.round)).font(semi(13.5)));
         let build = if g.build.is_empty() { "unknown".to_string() } else { g.build.join(" + ") };
-        ui.label(
-            RichText::new(format!("Build{}: {build}", if g.build_expected { " (expected)" } else { "" }))
-                .font(reg(13.0))
-                .color(DIM),
-        );
+        ui.label(RichText::new(format!("Build{}: {build}", if g.build_expected { " (expected)" } else { "" })).font(reg(13.0)).color(DIM));
+        for (title, value) in &g.advice {
+            ui.label(RichText::new(title).font(bold(12.)).color(DIM));
+            ui.label(value);
+        }
+        ui.collapsing("Save a visible build", |ui| {
+            for entry in &g.builds {
+                let (cid, ids) = entry;
+                let saved = self.cfg.saved_builds.contains(entry);
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add_enabled(!saved, egui::Button::new(if saved { "Saved" } else { "Save" })).clicked() {
+                        self.cfg.saved_builds.push(entry.clone());
+                        self.save_preferences();
+                    }
+                    ui.strong(meta.champ_name(*cid));
+                    ui.label(ids.iter().map(|id| meta.item_name(*id)).collect::<Vec<_>>().join(" · "));
+                });
+            }
+        });
         if !cards.is_empty() {
             ui.add_space(10.0);
             ui.label(RichText::new("OFFERED NOW").font(bold(12.0)).color(DIM));
@@ -902,7 +944,11 @@ impl App {
                         icon(ui, tex, 30.0, 5.0);
                         ui.label(RichText::new(&b.name).font(semi(14.0)));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(RichText::new(pct(b.wr)).color(DIM));
+                            if b.wr.is_finite() {
+                                ui.label(RichText::new(pct(b.wr)).color(DIM));
+                            } else if crate::advisor::shard(b.aug_id).is_some() {
+                                ui.label("Stat fit");
+                            }
                             tier_pill(ui, b.tier, 13.0);
                             if let Some((r, of)) = b.rank {
                                 let c = match rank_band(r, of) {
@@ -914,6 +960,9 @@ impl App {
                             }
                         });
                     });
+                    if !b.note.is_empty() {
+                        ui.label(&b.note);
+                    }
                     if let Some((fit, cats)) = &b.fit {
                         let (t, c) = match fit {
                             Fit::Fits => ("✓ fits build", GOOD),
@@ -1011,11 +1060,13 @@ impl App {
                 });
             });
             ui.add_space(8.0);
+            ui.checkbox(&mut self.starred, "★ Favourites only");
             let q = norm(&self.aug_search);
             let rows: Vec<usize> = self
                 .aug_rows
                 .iter()
                 .enumerate()
+                .filter(|(_, r)| !self.starred || self.cfg.augment_stars.contains_key(&r.id))
                 .filter(|(_, r)| self.aug_rarity[r.rarity])
                 .filter(|(_, r)| q.is_empty() || r.key.contains(&q))
                 .filter(|(_, r)| self.aug_cat.as_ref().map(|c| r.cats.contains(c)).unwrap_or(true))
@@ -1071,6 +1122,20 @@ impl App {
             ui.add(egui::Label::new(RichText::new(&labels).font(reg(12.5)).color(DIM)).wrap());
         }
         ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label("My rating");
+            let current = self.cfg.augment_stars.get(&id).copied().unwrap_or_default();
+            for n in 1..=5 {
+                if ui.selectable_label(current >= n, "★").on_hover_text(format!("{n}/5 · select again to clear")).clicked() {
+                    if n == current {
+                        self.cfg.augment_stars.remove(&id);
+                    } else {
+                        self.cfg.augment_stars.insert(id, n);
+                    }
+                    self.save_preferences();
+                }
+            }
+        });
         ui.add(egui::Label::new(desc.as_str()).wrap());
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
@@ -1187,4 +1252,53 @@ impl eframe::App for App {
             Tab::Changes => self.tab_changes(ctx, &meta),
         }
     }
+}
+
+fn layout_editor(ui: &mut Ui, cfg: &mut Config) -> bool {
+    let mut changed = false;
+    ui.collapsing("Overlay layout", |ui| {
+        use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+        let (sw, sh, dpi) = unsafe {
+            (
+                GetSystemMetrics(SM_CXSCREEN) as f32,
+                GetSystemMetrics(SM_CYSCREEN) as f32,
+                windows::Win32::UI::HiDpi::GetDpiForSystem() as f32 / 96.,
+            )
+        };
+        let scale = (ui.available_width().min(500.) / sw).min(240. / sh);
+        ui.label("Drag the F8 panel on this approximate primary screen preview.");
+        let (screen, _) = ui.allocate_exact_size(vec2(sw * scale, sh * scale), Sense::hover());
+        ui.painter().rect_filled(screen, 4., BG);
+        let size = vec2(880., 565.) * (dpi * cfg.panel_scale * scale);
+        let x = if cfg.panel_x < 0 {
+            screen.width() - size.x + cfg.panel_x as f32 * scale
+        } else {
+            cfg.panel_x as f32 * scale
+        };
+        let y = cfg.panel_y as f32 * dpi * scale;
+        let limit = (screen.size() - size).max(egui::Vec2::ZERO);
+        let at = vec2(x, y).max(egui::Vec2::ZERO).min(limit);
+        let panel = Rect::from_min_size(screen.min + at, size.min(screen.size()));
+        let drag = ui.interact(panel, ui.id().with("move-f8"), Sense::drag());
+        ui.painter().rect_filled(panel, 5., CARD_HI);
+        text_at(ui, panel.center(), Align2::CENTER_CENTER, "F8", bold(15.), TEXT);
+        if drag.dragged() {
+            let next = (at + drag.drag_delta()).max(egui::Vec2::ZERO).min(limit);
+            cfg.panel_x = (next.x / scale).round() as i32;
+            cfg.panel_y = (next.y / scale / dpi).round() as i32;
+        }
+        changed |= drag.drag_stopped();
+        changed |= ui.add(egui::Slider::new(&mut cfg.panel_scale, 0.6..=1.4).text("F8 scale")).changed();
+        changed |= ui.add(egui::Slider::new(&mut cfg.badge_scale, 0.65..=1.25).text("Card scale")).changed();
+        if ui.button("Reset layout").clicked() {
+            let defaults = Config::default();
+            cfg.panel_x = defaults.panel_x;
+            cfg.panel_y = defaults.panel_y;
+            cfg.panel_scale = defaults.panel_scale;
+            cfg.badge_scale = defaults.badge_scale;
+            changed = true;
+        }
+    });
+
+    changed
 }

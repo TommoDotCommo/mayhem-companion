@@ -366,6 +366,8 @@ mod tests {
             damage: 20_000 + id,
             items: vec![],
             augments,
+            offers: vec![],
+            suggested_core: vec![],
         }
     }
     fn meta() -> Meta {

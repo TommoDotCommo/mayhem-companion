@@ -47,6 +47,7 @@ pub struct PanelContent {
 }
 
 pub enum OverlayCmd {
+    Layout(i32, i32, f32, f32),
     Badges(Vec<Badge>),
     Panel(Option<PanelContent>),
     /// Some(show) or None = toggle.
@@ -567,13 +568,21 @@ impl Overlay {
             let p = &mut self.painter;
             let pad = u * 0.55;
             let tier_t = p.text(b.tier.label(), u * 1.25, DWRITE_FONT_WEIGHT_BOLD);
-            let wr = if b.wr.is_finite() { format!("{:.1}%", b.wr * 100.0) } else { "no data".into() };
+            let shard = crate::advisor::shard(b.aug_id).is_some();
+            let wr = if shard {
+                "Stat fit".into()
+            } else if b.wr.is_finite() {
+                format!("{:.1}%", b.wr * 100.0)
+            } else {
+                "no data".into()
+            };
             let wr_t = p.text(&wr, u * 1.1, DWRITE_FONT_WEIGHT_SEMI_BOLD);
             let sub = match (b.round, b.global) {
                 (_, true) => "all champions".to_string(),
                 (Some(r), _) => format!("round {r} win rate"),
                 (None, _) => "win rate".to_string(),
             };
+            let sub = if shard { "estimate".into() } else { sub };
             let sub_t = p.text(&sub, u * 0.62, DWRITE_FONT_WEIGHT_SEMI_BOLD);
             let rank_t = b.rank.map(|(r, of)| (p.text(&ordinal(r), u * 1.0, DWRITE_FONT_WEIGHT_BOLD), p.text(&format!("of {of}"), u * 0.62, DWRITE_FONT_WEIGHT_SEMI_BOLD)));
             let fit_t = b.fit.as_ref().map(|(f, cats)| {
@@ -591,7 +600,10 @@ impl Overlay {
             let content_w = tier_w + pad + wr_t.w.max(sub_t.w) + pad * 2.0 + rank_w;
             let fit_w = fit_t.as_ref().map(|(_, t)| t.w + 2.0 * pad).unwrap_or(0.0);
             let w = card_w.max(content_w).max(fit_w).ceil();
-            let h = (row1 + row2 + 6.0 + if row2 > 0.0 { 3.0 } else { 0.0 }).ceil();
+            let notes: Vec<_> =
+                b.note.split(" · ").filter(|s| !s.is_empty()).map(|s| p.text(s, u * 0.67, DWRITE_FONT_WEIGHT_SEMI_BOLD)).collect();
+            let note_h = notes.len() as f32 * u * 0.95;
+            let h = (note_h + row1 + row2 + 6.0 + if row2 > 0.0 { 3.0 } else { 0.0 }).ceil();
             let x = (b.x + b.w / 2.0 - w / 2.0) as i32;
             let y = (bottom - h).max(0.0) as i32;
             let tier = b.tier;
@@ -637,6 +649,9 @@ impl Overlay {
                     };
                     p.draw(t, (w - t.w) / 2.0, fy + (row2 - t.h) / 2.0, rgb);
                 }
+                for (index, note) in notes.iter().enumerate() {
+                    p.draw(note, (w - note.w) / 2., h - note_h - 3. + index as f32 * u * 0.95, FG);
+                }
                 p.stroke(1.0, 1.0, w - 2.0, h - 2.0, 7.0, border, 2.0);
             });
             if !layer.visible {
@@ -659,7 +674,9 @@ impl Overlay {
             self.panel = Some(self.new_layer());
         }
         let p = &mut self.painter;
-        let s = 15.0 * self.dpi_scale * self.cfg.panel_scale;
+        let s = (15.0 * self.dpi_scale * self.cfg.panel_scale)
+            .min(GetSystemMetrics(SM_CXSCREEN) as f32 / 78.)
+            .min(GetSystemMetrics(SM_CYSCREEN) as f32 / 42.);
         let pad = s;
         let title = p.text(&c.title, s * 1.45, DWRITE_FONT_WEIGHT_BOLD);
         let sub = p.text(&c.subtitle, s * 0.85, DWRITE_FONT_WEIGHT_NORMAL);
@@ -720,6 +737,8 @@ impl Overlay {
         let (sw, _) = (GetSystemMetrics(SM_CXSCREEN), 0);
         let x = if self.cfg.panel_x < 0 { sw - w as i32 + self.cfg.panel_x } else { self.cfg.panel_x };
         let y = (self.cfg.panel_y as f32 * self.dpi_scale) as i32;
+        let x = x.clamp(0, (sw - w as i32).max(0));
+        let y = y.clamp(0, (GetSystemMetrics(SM_CYSCREEN) - h as i32).max(0));
         let layer = self.panel.as_mut().unwrap();
         Self::present(p, layer, x, y, w as i32, h as i32, |p| {
             p.fill(0.5, 0.5, w - 1.0, h - 1.0, 8.0, BG, 0.94);
@@ -865,10 +884,19 @@ impl Overlay {
 
     unsafe fn handle(&mut self, cmd: OverlayCmd) {
         match cmd {
+            OverlayCmd::Layout(x, y, panel, badges) => {
+                self.cfg.panel_x = x;
+                self.cfg.panel_y = y;
+                self.cfg.panel_scale = panel;
+                self.cfg.badge_scale = badges;
+                self.render_panel();
+            }
             OverlayCmd::Badges(b) => self.set_badges(&b),
             OverlayCmd::Panel(c) => {
                 self.panel_content = c;
-                self.render_panel();
+                if self.panel_shown {
+                    self.render_panel();
+                }
             }
             OverlayCmd::PanelVisible(v) => {
                 self.panel_shown = v.unwrap_or(!self.panel_shown);

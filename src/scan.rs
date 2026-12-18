@@ -4,6 +4,7 @@
 //! so the screen is read in horizontal strips. Once the titles are found, that strip
 //! is remembered per resolution, and unchanged pixels skip OCR entirely.
 
+use crate::advisor::{self, Offer};
 use crate::config::{data_dir, Config};
 use crate::model::{augment_fit, norm, Meta};
 use crate::overlay::{OverlayCmd, OverlayHandle};
@@ -42,6 +43,24 @@ pub fn parse_clock(text: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::parse_clock;
+    #[test]
+    fn shard_offer_uses_only_matching_values() {
+        use super::*;
+        let m = Matcher::new(&Meta::default());
+        let word = |s: &str, x: f32| Word { text: s.into(), x, y: 500., h: 20., w: 180. };
+        let hits = m.find(&[vec![word("Ability Power Shard", 100.), word("Armor Shard", 500.), word("Health Shard", 900.)]], &[]);
+        assert_eq!(hits.len(), 3);
+        let read = |values: [&str; 3]| {
+            let mut values = values.into_iter();
+            anvil_rarity(&hits, |_, _, _, _| vec![vec![word(values.next().unwrap(), 0.)]])
+        };
+        assert_eq!(read(["+15", "12", "110"]), Some("Silver"));
+        assert_eq!(read(["50", "45", "unknown"]), Some("Gold"));
+        assert_eq!(read(["50", "12", "110"]), None);
+        let badges = make_badges(&hits, &Meta::default(), &Default::default());
+        assert!(badges.iter().all(|b| b.wr.is_nan() && b.round.is_none()));
+    }
+
     #[test]
     fn clocks() {
         assert_eq!(parse_clock("2:18"), Some(138));
@@ -274,6 +293,9 @@ impl Matcher {
                 names.entry(norm(&a.name_en)).or_insert(id);
             }
         }
+        for (i, (name, _)) in advisor::SHARDS.iter().enumerate() {
+            names.insert(norm(&format!("{name} Shard")), advisor::SHARD_BASE + i as u32);
+        }
         let keys = names.keys().cloned().collect();
         Matcher { names, keys }
     }
@@ -359,6 +381,8 @@ impl Matcher {
             }
         }
         let mut best = rows.into_iter().max_by_key(|r| r.len()).unwrap_or_default();
+        let shards = best.iter().filter(|h| advisor::shard(h.id).is_some()).count();
+        best.retain(|h| advisor::shard(h.id).is_some() == (shards >= 2));
         best.truncate(4);
         best.sort_by(|a, b| a.x.total_cmp(&b.x));
         best
@@ -922,7 +946,7 @@ impl Scanner {
         let screen = self.reader.grab_raw(0, 0, sw, sh).to_vec();
         let (picks, round) = {
             let c = ctl.lock().unwrap();
-            (c.picks, c.round())
+            (c.journal.picks, c.round())
         };
         let rect = |x: f32, y: f32, w: f32, h: f32| serde_json::json!([x.round(), y.round(), w.round(), h.round()]);
         let info = serde_json::json!({
@@ -1011,12 +1035,53 @@ pub fn find_minimap(buf: &[u8], side: i32, screen_h: i32, flipped: bool) -> Opti
     Some((x, y, s))
 }
 
+/// Read only the body of an identified shard offer, once per set of titles.
+/// Require two independent cards to agree on a rarity.
+pub fn anvil_rarity(hits: &[Hit], mut read: impl FnMut(i32, i32, i32, i32) -> Vec<Vec<Word>>) -> Option<&'static str> {
+    if hits.len() < 2 || hits.iter().any(|h| advisor::shard(h.id).is_none()) {
+        return None;
+    }
+    let mut votes = vec![];
+    for h in hits {
+        let left = (h.x + h.w / 2. - h.h * 7.).max(0.) as i32;
+        let lines = read(left, (h.y + h.h * 1.3) as i32, (h.h * 14.) as i32, (h.h * 7.) as i32);
+        let vote = lines.iter().flatten().find_map(|word| {
+            let value = word.text.trim_matches(|c: char| !c.is_ascii_digit()).replace(',', ".").parse().ok()?;
+            advisor::shard_rarity(h.id, value)
+        });
+        if let Some(v) = vote {
+            votes.push(v);
+        }
+    }
+    (votes.len() >= 2 && votes.iter().all(|v| *v == votes[0])).then(|| votes[0])
+}
+
 /// Rate detected cards for the current champion, pick round and build.
 pub fn make_badges(hits: &[Hit], meta: &Meta, ctl: &crate::state::ScanCtl) -> Vec<Badge> {
     let round = ctl.round();
     hits
         .iter()
         .map(|h| {
+            if let Some((name, _)) = advisor::shard(h.id) {
+                let (tier, note) = advisor::shard_fit(h.id, &ctl.build, &ctl.enemy);
+                let place = 1 + hits.iter().filter(|other| advisor::shard_fit(other.id, &ctl.build, &ctl.enemy).0 < tier).count();
+                return Badge {
+                    aug_id: h.id,
+                    name: format!("{name} Shard"),
+                    x: h.x,
+                    y: h.y,
+                    w: h.w,
+                    h: h.h,
+                    tier,
+                    wr: f64::NAN,
+                    delta: f64::NAN,
+                    round: None,
+                    global: false,
+                    rank: Some((place as u32, hits.len() as u32)),
+                    fit: None,
+                    note,
+                };
+            }
             let info = meta.augs.get(&h.id.to_string());
             let name = info.map(|a| a.name_en.clone()).unwrap_or_default();
             let (rating, used_round, global) = match ctl.ratings.get(&h.id) {
@@ -1052,7 +1117,18 @@ pub fn make_badges(hits: &[Hit], meta: &Meta, ctl: &crate::state::ScanCtl) -> Ve
                 }
                 (above + 1, of.max(above + 1))
             });
+            let mut notes = info.map(|a| advisor::links(meta, &ctl.journal, a, &ctl.owned)).unwrap_or_default();
+            if let Some(n) = ctl.stars.get(&h.id) {
+                notes.push(format!("★ {n}/5"));
+            }
+            if let Some(wr) = ctl.reference.win_rates.get(&h.id) {
+                notes.push(format!("ARAMKit all {:.1}%", wr * 100.));
+            }
+            if rating.is_some() && !global && r.games < 100. {
+                notes.push("Low sample".into());
+            }
             Badge {
+                note: notes.join(" · "),
                 aug_id: h.id,
                 name,
                 x: h.x,
@@ -1124,8 +1200,7 @@ pub fn nearest_icon(buf: &[u8], w: i32, h: i32, cx: f32, cy: f32, search: f32, r
         let (b, g, r) = (buf[k] as i32, buf[k + 1] as i32, buf[k + 2] as i32);
         (b > 170 && b > r + 80 && g > 100) || (r > 160 && r > g + 90 && r > b + 90)
     };
-    let dirs: Vec<(f32, f32)> =
-        (0..ANGLES).map(|a| (a as f32 * std::f32::consts::TAU / ANGLES as f32)).map(|t| (t.cos(), t.sin())).collect();
+    let dirs: Vec<(f32, f32)> = (0..ANGLES).map(|a| a as f32 * std::f32::consts::TAU / ANGLES as f32).map(|t| (t.cos(), t.sin())).collect();
     let mut best: Option<f32> = None;
     let s = search.ceil() as i32;
     for dy in (-s..=s).step_by(2) {
@@ -1216,6 +1291,10 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, relics: RelicRef, ove
             let mut off_since = Instant::now();
             let mut shown: Vec<(u32, i32, i32)> = vec![];
             // the offer that last closed: if it comes straight back, it wasn't a pick
+            let mut offer = Offer::default();
+            let mut click: Option<(u32, Instant)> = None;
+            let mut pressed = false;
+            let mut rarity = None;
             let mut last_closed: Vec<u32> = vec![];
             let mut closed_at = Instant::now();
             // a scan that sees only some of the shown cards (one title misread this time)
@@ -1264,6 +1343,9 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, relics: RelicRef, ove
                     scanner.diagnostic_now(&cards, &ctl, champ);
                 }
                 let Some(meta) = meta.filter(|_| interval > 0) else {
+                    offer = Offer::default();
+                    click = None;
+                    last_closed.clear();
                     if !shown.is_empty() {
                         shown.clear();
                         overlay.send(OverlayCmd::Badges(vec![]));
@@ -1303,27 +1385,65 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, relics: RelicRef, ove
                     misses = 0; // keep the full set on screen
                 } else if plausible {
                     misses = 0;
-                    let key: Vec<(u32, i32, i32)> =
-                        hits.iter().map(|h| (h.id, h.x as i32 / 20, h.y as i32 / 20)).collect();
+                    let key: Vec<(u32, i32, i32)> = hits.iter().map(|h| (h.id, h.x as i32 / 20, h.y as i32 / 20)).collect();
+                    if key != shown {
+                        let (sw, sh) = scanner.reader.screen;
+                        rarity = anvil_rarity(&hits, |x, y, w, h| {
+                            if x + w > sw || y + h > sh {
+                                return vec![];
+                            }
+                            scanner.reader.read(x, y, w, h).unwrap_or_default()
+                        });
+                    }
+                    if shown.is_empty() && !last_closed.is_empty() && closed_at.elapsed() < Duration::from_secs(20) {
+                        let same = hits.iter().filter(|h| last_closed.contains(&h.id)).count();
+                        if same >= 2.min(last_closed.len()) {
+                            let mut c = ctl.lock().unwrap();
+                            offer = c.journal.reopen().unwrap_or_default();
+                            c.save_picks();
+                            log::info!("same offer reopened: not a pick (picks {})", c.journal.picks);
+                        }
+                        last_closed.clear();
+                    }
                     // re-rate when cards change, or when round/build changed under the same cards
-                    let badges = {
+                    let mut badges = {
                         let c = ctl.lock().unwrap();
                         make_badges(&hits, &meta, &c)
                     };
+                    if let Some(t) = rarity {
+                        for b in &mut badges {
+                            b.note = format!("{t} · {}", b.note);
+                        }
+                    }
                     let changed = key != shown || {
                         let s = shared.read().unwrap();
-                        s.cards.iter().map(|b| (b.tier, b.round)).ne(badges.iter().map(|b| (b.tier, b.round)))
+                        s.cards
+                            .iter()
+                            .map(|b| (b.tier, b.round, &b.note, &b.fit))
+                            .ne(badges.iter().map(|b| (b.tier, b.round, &b.note, &b.fit)))
                     };
                     if changed {
-                        if shown.is_empty() && !last_closed.is_empty() && closed_at.elapsed() < Duration::from_secs(20) {
-                            let same = hits.iter().filter(|h| last_closed.contains(&h.id)).count();
-                            if same >= 2.min(last_closed.len()) {
-                                let mut c = ctl.lock().unwrap();
-                                c.picks = c.picks.saturating_sub(1);
-                                crate::state::save_picks(c.game_start, c.picks);
-                                log::info!("same offer reopened: not a pick (picks {})", c.picks);
+                        if key != shown {
+                            if offer.choices.iter().map(|c| c.0).ne(hits.iter().map(|h| h.id)) {
+                                click = None;
                             }
-                            last_closed.clear();
+                            offer.round = ctl.lock().unwrap().round();
+                            offer.rerolled.retain(|id| !hits.iter().any(|h| h.id == *id));
+                            for (id, _) in &offer.choices {
+                                if !hits.iter().any(|h| h.id == *id) && !offer.rerolled.contains(id) {
+                                    offer.rerolled.push(*id);
+                                }
+                            }
+                            offer.choices = badges
+                                .iter()
+                                .map(|b| {
+                                    let mut label = b.tier.label().to_owned();
+                                    if let Some((r, total)) = b.rank {
+                                        label += &format!(" {r}/{total}");
+                                    }
+                                    (b.aug_id, label)
+                                })
+                                .collect();
                         }
                         if crate::diagnostics::enabled() {
                             let champ = shared.read().unwrap().game.as_ref().and_then(|g| g.champ);
@@ -1348,25 +1468,45 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, relics: RelicRef, ove
                 } else {
                     misses += 1;
                     if !shown.is_empty() && misses >= 2 {
-                        last_closed = shown.iter().map(|k| k.0).collect();
+                        last_closed = shown.iter().map(|k| k.0).filter(|id| advisor::shard(*id).is_none()).collect();
                         closed_at = Instant::now();
                         shown.clear();
                         let picks = {
                             let mut c = ctl.lock().unwrap();
-                            c.picks += 1;
-                            crate::state::save_picks(c.game_start, c.picks);
-                            c.picks
+                            offer.picked = click.take().filter(|(_, at)| at.elapsed() < Duration::from_millis(1400)).map(|(id, _)| id);
+                            if c.mode != ScanMode::Off && !last_closed.is_empty() {
+                                c.journal.close(std::mem::take(&mut offer));
+                                c.save_picks();
+                            }
+                            offer = Offer::default();
+                            c.journal.picks
                         };
-                        log::info!("cards closed (pick {picks} made)");
+                        log::info!("cards closed ({picks} augment rounds recorded)");
                         overlay.send(OverlayCmd::Badges(vec![]));
                         shared.write().unwrap().cards.clear();
                         repaint();
                     }
                 }
                 // sleep until the next scan, but wake early for the scoreboard key
+                let interval = if shown.is_empty() { interval } else { interval.min(220) };
                 let deadline = t0 + Duration::from_millis(interval).max(Duration::from_millis(30));
                 while Instant::now() < deadline {
-                    std::thread::sleep(Duration::from_millis(40));
+                    if !shown.is_empty() {
+                        let down = key_held(1);
+                        if down && !pressed && league_in_front() {
+                            let mut pt = windows::Win32::Foundation::POINT::default();
+                            if unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) }.is_ok() {
+                                let s = shared.read().unwrap();
+                                click = s
+                                    .cards
+                                    .iter()
+                                    .find(|b| advisor::on_card(pt.x as f32, pt.y as f32, b.x + b.w / 2., b.y, b.h))
+                                    .map(|b| (b.aug_id, Instant::now()));
+                            }
+                        }
+                        pressed = down;
+                    }
+                    std::thread::sleep(Duration::from_millis(if shown.is_empty() { 40 } else { 15 }));
                     if cfg.relic_timers {
                         scanner.watch_relics(&relics, &cfg, dead());
                     }

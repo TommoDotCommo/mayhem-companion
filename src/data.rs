@@ -177,6 +177,17 @@ impl Data {
         Ok(items)
     }
 
+    /// Only the current champion's public page, once per cache window.
+    pub fn reference(&self, cid: u32, info: &crate::model::ChampInfo, patch: &str) -> Option<crate::advisor::Reference> {
+        let slug = crate::model::norm(if info.alias == "MonkeyKing" { "Wukong" } else { &info.alias });
+        if slug.is_empty() {
+            return None;
+        }
+        let url = format!("https://aramkit.com/en-US/champions/{slug}");
+        let html = self.fetch(&format!("aramkit-{cid}.html"), &url, Some(self.max_age.max(Duration::from_secs(43200)))).ok()?;
+        crate::advisor::Reference::parse(std::str::from_utf8(&html).ok()?, patch)
+    }
+
     pub fn aug_stats(&self) -> Result<Arc<AugStatsFile>, String> {
         if let Some(a) = self.aug_stats.read().unwrap().as_ref() {
             return Ok(a.clone());

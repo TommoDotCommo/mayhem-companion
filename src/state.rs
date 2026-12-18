@@ -8,6 +8,8 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 /// One detected augment card, rated for the current champion / round / build.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Badge {
+    #[serde(default)]
+    pub note: String,
     pub aug_id: u32,
     pub name: String,
     /// Screen rectangle of the card title (physical pixels).
@@ -47,9 +49,13 @@ pub struct ScanCtl {
     /// Augment rounds unlocked by level.
     pub max_round: u32,
     /// Card screens seen and closed this game (= picks made). The scanner increments it.
-    pub picks: u32,
-    /// When this game started (unix seconds), to keep `picks` across a service restart.
-    pub game_start: f64,
+    pub journal: crate::advisor::Journal,
+    pub review_path: Option<std::path::PathBuf>,
+    pub owned: Vec<u32>,
+    pub enemy: crate::advisor::Opposition,
+    pub stars: HashMap<u32, u8>,
+    pub reference: crate::advisor::Reference,
+
     pub build: BuildProfile,
     pub error: Option<String>,
 }
@@ -58,19 +64,24 @@ fn picks_file() -> std::path::PathBuf {
     crate::config::data_dir().join("picks.json")
 }
 
-/// Remember the pick count for this game (a restart mid-game would otherwise lose it).
-pub fn save_picks(game_start: f64, picks: u32) {
-    if game_start > 0.0 {
-        let _ = std::fs::write(picks_file(), format!("{{\"start\":{game_start:.0},\"picks\":{picks}}}"));
+impl ScanCtl {
+    pub fn save_picks(&self) {
+        if self.journal.start <= 0. {
+            return;
+        }
+        let Ok(bytes) = serde_json::to_vec(&self.journal) else { return };
+        for path in std::iter::once(picks_file()).chain(self.review_path.clone()) {
+            let tmp = path.with_extension("tmp");
+            if let Err(e) = std::fs::write(&tmp, &bytes).and_then(|_| std::fs::rename(tmp, path)) {
+                log::warn!("saving offer history: {e}");
+            }
+        }
     }
 }
 
-/// The saved pick count, if it belongs to the game that started at `game_start`.
-pub fn load_picks(game_start: f64) -> Option<u32> {
-    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(picks_file()).ok()?).ok()?;
-    ((v["start"].as_f64()? - game_start).abs() < 30.0)
-        .then(|| v["picks"].as_u64().map(|p| p as u32))
-        .flatten()
+pub fn load_picks(start: f64) -> Option<crate::advisor::Journal> {
+    let journal: crate::advisor::Journal = serde_json::from_slice(&std::fs::read(picks_file()).ok()?).ok()?;
+    ((journal.start - start).abs() < 30.).then_some(journal)
 }
 
 fn relics_file() -> std::path::PathBuf {
@@ -96,7 +107,7 @@ pub fn load_relics(game_start: f64) -> Option<[f64; 4]> {
 
 impl ScanCtl {
     pub fn round(&self) -> u32 {
-        (self.picks + 1).min(self.max_round.max(1)).clamp(1, 4)
+        (self.journal.picks + 1).min(self.max_round.max(1)).clamp(1, 4)
     }
 }
 
@@ -109,7 +120,7 @@ pub struct ChampSelectState {
     pub bench_enabled: bool,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct GameState {
     pub champ: Option<u32>,
     pub level: u32,
@@ -117,6 +128,10 @@ pub struct GameState {
     pub dead: bool,
     pub build: Vec<String>,
     pub build_expected: bool,
+    #[serde(default)]
+    pub builds: Vec<(u32, Vec<u32>)>,
+    #[serde(default)]
+    pub advice: Vec<(String, String)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]

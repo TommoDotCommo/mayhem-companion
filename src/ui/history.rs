@@ -84,11 +84,7 @@ impl App {
             (s.history_account.clone(), s.history_revision, s.history_status.clone())
         };
         let dir = crate::config::data_dir().join("history");
-        let account = if account.is_empty() {
-            history::last_account(&dir).unwrap_or_default()
-        } else {
-            account
-        };
+        let account = if account.is_empty() { history::last_account(&dir).unwrap_or_default() } else { account };
         if self.history_key != (account.clone(), revision) {
             self.history_key = (account.clone(), revision);
             self.history_records.clear();
@@ -227,7 +223,7 @@ impl App {
                     });
                 ui.add_space(18.0);
                 ui.heading("Matches");
-                for game in games {
+                for (index, game) in games.iter().enumerate() {
                     let label = format!(
                         "{} · {} · {}/{}/{} · {} · {}:{:02} · Patch {}",
                         if game.win { "WIN" } else { "LOSS" },
@@ -242,8 +238,10 @@ impl App {
                     );
                     egui::CollapsingHeader::new(RichText::new(label).color(if game.win { GOOD } else { BAD }))
                         .id_salt(game.game_id)
+                        .default_open(index == 0)
                         .show(ui, |ui| {
                             ui.label(format!("Damage to champions: {}", game.damage));
+                            review(ui, game, &games[index + 1..], meta);
                             let augments: Vec<_> = game.augments.iter().map(|id| augment_name(meta, *id)).collect();
                             ui.label(format!(
                                 "Augments: {}",
@@ -262,5 +260,69 @@ impl App {
                 }
             });
         });
+    }
+}
+
+fn review(ui: &mut Ui, game: &MatchRecord, older: &[MatchRecord], meta: Option<&Meta>) {
+    let prior: Vec<_> = older.iter().filter(|g| g.champion == game.champion).collect();
+    if !prior.is_empty() {
+        let avg = prior.iter().map(|g| g.damage as f64).sum::<f64>() / prior.len() as f64;
+        ui.label(format!(
+            "{:+.0} damage vs your previous {} filtered games on this champion",
+            game.damage as f64 - avg,
+            prior.len()
+        ));
+        if prior.iter().all(|g| g.damage < game.damage) {
+            ui.colored_label(GOOD, "New champion damage record in this selection");
+        }
+    }
+    if !game.offers.is_empty() {
+        ui.strong("Offer review · ratings at the time of play");
+        for offer in &game.offers {
+            let recorded = offer.recorded;
+            let name = |id| augment_name(meta, id);
+            let choices = offer
+                .choices
+                .iter()
+                .map(|(id, label)| format!("{}{} ({label})", if Some(*id) == recorded { "✓ " } else { "" }, name(*id)))
+                .collect::<Vec<_>>();
+            ui.label(format!("R{}   {}", offer.round, choices.join("   ·   ")));
+            if !offer.rerolled.is_empty() {
+                ui.small(format!(
+                    "Earlier cards  {}",
+                    offer.rerolled.iter().copied().map(name).collect::<Vec<_>>().join(" · ")
+                ));
+            }
+            match (offer.picked, recorded) {
+                (Some(a), Some(b)) if a == b => {
+                    ui.colored_label(GOOD, "Pick matched League history");
+                }
+                (Some(a), Some(b)) => {
+                    ui.colored_label(WARN, format!("Inferred {} · League recorded {}", name(a), name(b)));
+                }
+                (Some(a), None) => {
+                    ui.label(format!("Inferred {} · unverified", name(a)));
+                }
+                (None, _) => {
+                    ui.small("Click not detected");
+                }
+            }
+        }
+    }
+
+    if !game.suggested_core.is_empty() {
+        let core = game
+            .suggested_core
+            .iter()
+            .map(|id| {
+                let name = meta.map(|m| m.item_name(*id)).unwrap_or_else(|| id.to_string());
+                if game.items.contains(id) {
+                    format!("✓ {name}")
+                } else {
+                    name
+                }
+            })
+            .collect::<Vec<_>>();
+        ui.label(format!("Last suggested core · {}   (✓ in final inventory)", core.join(" · ")));
     }
 }
