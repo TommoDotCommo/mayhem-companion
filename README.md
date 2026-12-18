@@ -1,6 +1,8 @@
+<img src="assets/app.png" width="80" alt="">
+
 # Mayhem Companion
 
-An unofficial helper for League of Legends **ARAM: Mayhem**. It's a native Windows app written in Rust: a single ~7 MB `.exe` with no installer and no runtime to install.
+An unofficial helper for League of Legends **ARAM: Mayhem**. It's a native Windows app written in Rust: a single ~8 MB `.exe` with no installer and no runtime to install.
 
 > Mayhem Companion isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games, and all associated properties are trademarks or registered trademarks of Riot Games, Inc.
 
@@ -115,6 +117,8 @@ mayhem-companion.exe --companion  (egui, GPU-rendered; repaints only on change)
 | Companion RAM | ~100 MB while open; it closes when the game starts |
 
 ## Build from source
+
+To regenerate the Windows icon and companion PNG, run `cargo run --locked --example make_icon` from the repository root. The generated assets are checked in.
 
 On Windows, with [Rust](https://rustup.rs):
 

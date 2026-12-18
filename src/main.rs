@@ -175,14 +175,10 @@ fn run_companion(cfg: Config, data: Arc<data::Data>, args: &[String]) {
             state::repaint();
         });
     }
-    let icon = overlay::render_icon(64).map(|bgra| {
-        let mut rgba = Vec::with_capacity(bgra.len());
-        for px in bgra.chunks_exact(4) {
-            let a = px[3] as u32;
-            let un = |c: u8| if a == 0 { 0 } else { ((c as u32 * 255 + a / 2) / a).min(255) as u8 };
-            rgba.extend_from_slice(&[un(px[2]), un(px[1]), un(px[0]), px[3]]);
-        }
-        Arc::new(egui::IconData { rgba, width: 64, height: 64 })
+    let icon = image::load_from_memory(include_bytes!("../assets/app.png")).ok().map(|image| {
+        let rgba = image.into_rgba8();
+        let (width, height) = rgba.dimensions();
+        Arc::new(egui::IconData { rgba: rgba.into_raw(), width, height })
     });
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(overlay::COMPANION_TITLE)

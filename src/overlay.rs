@@ -140,34 +140,6 @@ fn quit() -> ! {
 
 // ------------------------------------------------------------------ app icon + tray
 
-/// The app icon (pink tile, white "M"), rendered with Direct2D. Premultiplied BGRA.
-pub fn render_icon(size: i32) -> Option<Vec<u8>> {
-    unsafe {
-        let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None).ok()?;
-        let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).ok()?;
-        let rt = d2d.CreateDCRenderTarget(&rt_props()).ok()?;
-        let mut p = Painter { rt, dw, formats: HashMap::new() };
-        let mem = CreateCompatibleDC(HDC::default());
-        let info = dib_info(size, size);
-        let mut bits = std::ptr::null_mut();
-        let dib = CreateDIBSection(mem, &info, DIB_RGB_COLORS, &mut bits, HANDLE::default(), 0).ok()?;
-        let old = SelectObject(mem, dib);
-        let s = size as f32;
-        let _ = p.rt.BindDC(mem, &RECT { left: 0, top: 0, right: size, bottom: size });
-        p.rt.BeginDraw();
-        p.rt.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
-        p.fill(0.0, 0.0, s, s, s * 0.22, Tier::SPlus.rgb(), 1.0);
-        let t = p.text("M", s * 0.72, DWRITE_FONT_WEIGHT_BLACK);
-        p.draw(&t, (s - t.w) / 2.0, (s - t.h) / 2.0, [0xff, 0xff, 0xff]);
-        let _ = p.rt.EndDraw(None, None);
-        let out = std::slice::from_raw_parts(bits as *const u8, (size * size * 4) as usize).to_vec();
-        SelectObject(mem, old);
-        let _ = DeleteObject(dib);
-        let _ = DeleteDC(mem);
-        Some(out)
-    }
-}
-
 struct TrayData(NOTIFYICONDATAW);
 unsafe impl Send for TrayData {}
 unsafe impl Sync for TrayData {}
@@ -191,15 +163,10 @@ unsafe fn add_tray(hinst: HINSTANCE) -> Option<HWND> {
         None,
     )
     .ok()?;
-    let size = 32;
-    let bgra = render_icon(size)?;
-    let mem = CreateCompatibleDC(HDC::default());
-    let mut bits = std::ptr::null_mut();
-    let color = CreateDIBSection(mem, &dib_info(size, size), DIB_RGB_COLORS, &mut bits, HANDLE::default(), 0).ok()?;
-    std::ptr::copy_nonoverlapping(bgra.as_ptr(), bits as *mut u8, bgra.len());
-    let mask = CreateBitmap(size, size, 1, 1, None);
-    let icon = CreateIconIndirect(&ICONINFO { fIcon: TRUE, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color }).ok()?;
-    let _ = DeleteDC(mem);
+    // Load the matching small-icon frame from the same resource Explorer uses.
+    let size = GetSystemMetrics(SM_CXSMICON);
+    let handle = LoadImageW(hinst, PCWSTR(1usize as *const u16), IMAGE_ICON, size, size, LR_SHARED).ok()?;
+    let icon = HICON(handle.0);
     let mut nid = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: hwnd,
