@@ -366,16 +366,14 @@ impl App {
     pub(super) fn tab_challenges(&mut self, ctx: &egui::Context, meta: Option<&Meta>) {
         let client = self.shared.read().unwrap().client;
         self.load_challenges();
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().frame(page_frame()).show(ctx, |ui| {
             page_scroll(ui, "challenges-page", |ui| {
-                ui.heading("Challenges");
+                self.page_header(ui,"Challenges","Track your ARAM titles, milestones and champion checklists.");
                 let Some(snap) = self.challenges.clone() else {
-                    ui.label(RichText::new("Your challenge progress loads from the League client. Mayhem games count toward ARAM challenges.").color(DIM));
-                    ui.add_space(8.0);
-                    ui.label(if client == Client::NotRunning {
-                        "Open League to load your ARAM challenges."
+                    empty_state(ui,"\u{e735}", "Your ARAM challenges", if client == Client::NotRunning {
+                        "Open League to load your title progress and champion checklists."
                     } else {
-                        "Loading your ARAM challenges…"
+                        "Loading your latest ARAM progress from League…"
                     });
                     return;
                 };

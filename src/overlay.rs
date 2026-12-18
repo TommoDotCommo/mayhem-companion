@@ -308,10 +308,10 @@ fn color(rgb: [u8; 3], a: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F { r: rgb[0] as f32 / 255.0, g: rgb[1] as f32 / 255.0, b: rgb[2] as f32 / 255.0, a }
 }
 
-const BG: [u8; 3] = [0x10, 0x14, 0x1b];
-const BG2: [u8; 3] = [0x0a, 0x0d, 0x12];
-const FG: [u8; 3] = [0xe8, 0xec, 0xf1];
-const DIM: [u8; 3] = [0x8b, 0x95, 0xa3];
+const BG: [u8; 3] = [0x0e, 0x14, 0x24];
+const BG2: [u8; 3] = [0x16, 0x21, 0x39];
+const FG: [u8; 3] = [0xf4, 0xf6, 0xff];
+const DIM: [u8; 3] = [0xaf, 0xbd, 0xd7];
 
 struct Text {
     layout: IDWriteTextLayout,
@@ -711,6 +711,7 @@ impl Overlay {
             p.fill(0.5, 0.5, w - 1.0, h - 1.0, 8.0, BG, 0.94);
             p.stroke(0.5, 0.5, w - 1.0, h - 1.0, 8.0, [0x2a, 0x33, 0x40], 1.0);
             let mut y = pad;
+            p.fill(4.0, y, 3.0, title.h, 1.5, [0xff, 0x64, 0xa8], 1.0);
             p.draw(&title, pad, y, FG);
             p.draw(&sub, pad + title.w + s, y + title.h - sub.h - s * 0.1, DIM);
             y += title.h + s * 0.5;
@@ -733,8 +734,11 @@ impl Overlay {
                 x += col.w + gap;
             }
             y += s * 1.3 + max_rows * row_h + max_avoid * s * 1.15 + s * 0.6;
+            if !builds.is_empty() {
+                p.fill(pad * 0.5, y - 0.25 * s, w - pad, builds.len() as f32 * 1.35 * s + 0.5 * s, 6.0, BG2, 0.96);
+            }
             for (k, v) in &builds {
-                p.draw(k, pad, y, DIM);
+                p.draw(k, pad, y, [0x5e, 0xe7, 0xfb]);
                 p.draw(v, pad + label_w + s * 0.5, y, FG);
                 y += s * 1.35;
             }

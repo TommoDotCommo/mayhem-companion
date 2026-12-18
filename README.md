@@ -2,11 +2,13 @@
 
 # Mayhem Companion
 
-An unofficial helper for League of Legends **ARAM: Mayhem**. It's a native Windows app written in Rust: a single ~8 MB `.exe` with no installer and no runtime to install.
+An unofficial helper for League of Legends **ARAM: Mayhem**. It's a native Windows app written in Rust: a single ~10 MB `.exe` with no installer and no runtime to install.
 
 > Mayhem Companion isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games, and all associated properties are trademarks or registered trademarks of Riot Games, Inc.
 
 ## What it does
+
+- **Home and Live.** Between games, open the top champions and augments for this patch, jump to the last champion you played, or compare rising and falling win rates in Patch changes. Home switches to Live during champion select and play. Use the gear in the upper right for Settings.
 
 - **Augment badges in game.** When augment cards come up, each card gets a badge just above it:
   - **Tier and win rate** (**S+ S A B C D F**) for your champion, at the pick round you're on (R1–R4).
@@ -16,7 +18,7 @@ An unofficial helper for League of Legends **ARAM: Mayhem**. It's a native Windo
 - **Stat anvils.** Shard cards show estimated build fit (A–C) and a rank within the visible offer, allowing ties. Armour and magic resistance take the opposing champions' typical damage mix into account. Rarity appears when two or more recognized card values agree. Unknown values are skipped. Anvils do not advance the augment round.
 - **Live F8 panel.** Compare builds and shop options, see inferred picks and linked items, and check situational alternatives for enemy armour, magic resistance or sustain. The fit estimate weighs purchased core items most heavily, then item alternatives and matching augment tags. Gold shortfalls use Data Dragon recipes and your current inventory. In-game prices and special items may differ. The damage mix uses historical champion averages and excludes true damage. The panel leaves the imported shop pages unchanged.
   - **Settings → Overlay layout** lets you drag the panel on a primary-screen preview, resize it and adjust card badge scale.
-  - **F7 → Champ Select → Save a visible build** stores a snapshot of a champion's current items. Find or remove it on the champion page.
+  - **F7 → Live → Save a visible build** stores a snapshot of a champion's current items. Find or remove it on the champion page.
 - **Offer review.** While an offer is visible in League, the scanner looks for a left click inside a card shortly before the offer disappears. If it misses the click, the pick stays unknown. Reopening the same offer rolls back the pick. In **History → Matches**, expand a new match to compare offered cards, earlier options, inferred picks and the final core suggestion with League's recorded slots and inventory. This requires the client to supply a game ID and account during play. Previous matches have no offer log.
 - **Heal relic timers on the minimap.** A countdown sits on each relic that's down; relics that are up keep the game's own "+" icon.
   - First spawns come from the game clock (1:45 outer, 2:30 inner).

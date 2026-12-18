@@ -1,10 +1,12 @@
 //! Companion window (egui, GPU-rendered, repaints only on input or new data).
 
 mod challenges;
+mod dashboard;
 mod images;
 mod history;
 mod insights;
 mod placement;
+mod settings;
 mod widgets;
 
 use crate::config::Config;
@@ -63,6 +65,8 @@ pub struct App {
     shared: SharedRef,
     tx: Sender<Msg>,
     images: Images,
+    logo: Option<egui::TextureHandle>,
+    bridge: Option<egui::TextureHandle>,
     tab: Tab,
     search: String,
     sort: ChampSort,
@@ -72,6 +76,7 @@ pub struct App {
     all_augs: bool,
     aug_search: String,
     starred: bool,
+    change_group: usize,
     aug_rarity: [bool; 3],
     aug_cat: Option<String>,
     aug_selected: Option<u32>,
@@ -106,6 +111,8 @@ impl App {
             shared,
             tx,
             images: Images::new(),
+            logo: None,
+            bridge: None,
             tab: Tab::ChampSelect,
             search: String::new(),
             sort: ChampSort::Tier,
@@ -114,6 +121,7 @@ impl App {
             all_augs: false,
             aug_search: String::new(),
             starred: false,
+            change_group: 0,
             aug_rarity: [true; 3],
             aug_cat: None,
             aug_selected: None,
@@ -223,46 +231,6 @@ impl App {
         self.images.get(ctx, url)
     }
 
-    // ------------------------------------------------------------------ top bar
-
-    fn top_bar(&mut self, ctx: &egui::Context, meta: Option<&Meta>) {
-        let s = self.shared.read().unwrap();
-        let status = match (s.client, s.mayhem, s.phase.as_str()) {
-            _ if s.demo => "Demo mode".to_string(),
-            (Client::NotRunning, ..) => "League client not running".into(),
-            (_, Some(false), _) => "Not a Mayhem game".into(),
-            (_, Some(true), "ChampSelect") => "In champ select".into(),
-            (_, Some(true), "InProgress") => "In game".into(),
-            (_, _, p) if !p.is_empty() && p != "None" => format!("Client: {p}"),
-            _ => "Client connected".into(),
-        };
-        drop(s);
-        egui::TopBottomPanel::top("top").exact_height(86.0)
-            .frame(egui::Frame::none().fill(PANEL).inner_margin(Margin::symmetric(18.0, 4.0)).stroke(Stroke::new(1.0_f32, BORDER)))
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("MAYHEM").font(bold(18.0)).color(rgb(Tier::SPlus.rgb())));
-                    ui.label(RichText::new("COMPANION").font(bold(18.0)).color(TEXT)).on_hover_text(crate::LEGAL);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if let Some(meta) = meta { ui.label(RichText::new(format!("Patch {} · {:.0}k games",meta.patch_prefix,meta.patch_changes.current_games/1000.0)).color(FAINT)); }
-                        ui.label(RichText::new(&status).color(DIM));
-                    });
-                });
-                ScrollArea::horizontal().id_salt("navigation").show(ui,|ui| {
-                    ui.horizontal(|ui| {
-                        for (tab,label) in [(Tab::ChampSelect,"Champ Select"),(Tab::Champions,"Champions"),(Tab::Augments,"Augments"),
-                            (Tab::History,"History"),(Tab::Challenges,"Challenges"),(Tab::Changes,"Patch Changes"),(Tab::Settings,"Settings")] {
-                            let on=self.tab==tab;
-                            let resp=ui.add(egui::Button::new(RichText::new(label).font(semi(14.5)).color(if on {TEXT} else {DIM})).frame(false).min_size(vec2(0.0,32.0)));
-                            if on {let r=resp.rect;ui.painter().rect_filled(Rect::from_min_max(pos2(r.left(),r.bottom()-3.0),r.right_bottom()),1.5,ACCENT);}
-                            if resp.clicked() {self.tab=tab;}
-                            ui.add_space(8.0);
-                        }
-                    });
-                });
-            });
-    }
-
     fn save_preferences(&mut self) {
         match self.cfg.save() {
             Ok(()) => {
@@ -270,83 +238,6 @@ impl App {
             }
             Err(e) => self.settings_status = format!("Couldn't save preferences: {e}"),
         }
-    }
-
-    fn tab_settings(&mut self, ctx: &egui::Context) {
-        egui::CentralPanel::default().show(ctx, |ui| page_scroll(ui, "settings-page", |ui| {
-            ui.heading("Settings");
-            ui.add_space(12.0);
-            let mut keep_open = !self.cfg.close_companion_in_game;
-            let mut changed = ui.checkbox(&mut keep_open, "Keep companion open while playing").changed();
-            self.cfg.close_companion_in_game = !keep_open;
-            changed |= ui.checkbox(&mut self.cfg.open_companion_in_champ_select, "Open companion in champion select").changed();
-            changed |= ui.checkbox(&mut self.cfg.show_champion_challenges, "Show champion challenges on my pick and bench in champion select").changed();
-            ui.label("One dot per challenge that counts champions one by one (S- in ARAM, mastery): filled when done on that champion. Hover a champion for details.");
-            ui.separator();
-            changed |= ui.checkbox(&mut self.cfg.import_item_set, "Automatically import item builds").changed();
-            changed |= ui.checkbox(&mut self.cfg.replace_tool_builds, "Replace other tools' builds for my current champion").changed();
-            ui.label("Recognised tools include Blitz, Porofessor, Mobalytics, U.GG and OP.GG. Personal builds are kept.");
-            ui.label("Item build pages:");
-            changed |= ui.radio_value(&mut self.cfg.combined_item_sets, false, "Separate page for each build type").changed();
-            changed |= ui.radio_value(&mut self.cfg.combined_item_sets, true, "All builds on one page").changed();
-            ui.separator();
-            changed |= ui.checkbox(&mut self.cfg.aramkit, "Use ARAMKit skill orders and additional win rates").changed();
-            ui.label("Fetches the current champion’s public page during play. Only matching patches are shown.");
-            changed |= layout_editor(ui, &mut self.cfg);
-            changed |= ui.checkbox(&mut self.cfg.auto_update_app, "Automatically download app updates").changed();
-            ui.label("Checks on startup and every 6 hours. Verified updates install after quitting from the tray and reopening.");
-            changed |= ui.checkbox(&mut self.cfg.auto_update_data, "Automatically refresh ARAM data").changed();
-            ui.label(format!("Data refreshes every {} hours while the app is open; cached data remains available offline.", self.cfg.cache_hours));
-            ui.separator();
-            changed |= ui.checkbox(&mut self.cfg.save_diagnostics, "Save a screenshot whenever augment badges appear").changed();
-            ui.label(format!(
-                "For reporting badges that show up at the wrong time or place. Each screenshot is your whole screen (chat and player names included) with notes on what the app read. They stay on this PC, nothing is sent, and only the newest {} are kept.",
-                crate::diagnostics::MAX_CAPTURES
-            ));
-            ui.label(format!(
-                "Press {} in a game to save one of the current moment, for example when cards are up and no badges show. That works with the option off, and a sound confirms it.",
-                self.cfg.capture_hotkey
-            ));
-            let (shots, bytes) = crate::diagnostics::usage();
-            ui.horizontal(|ui| {
-                if ui.button("Create zip to send").clicked() {
-                    self.settings_status = match crate::diagnostics::zip() {
-                        Ok((path, n)) => {
-                            let _ = std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn();
-                            format!("Saved {n} screenshots and the log to {}", path.display())
-                        }
-                        Err(e) => format!("Couldn't create the zip: {e}"),
-                    };
-                }
-                if ui.add_enabled(shots > 0, egui::Button::new("Delete screenshots")).clicked() {
-                    crate::diagnostics::clear();
-                    self.settings_status = "Diagnostic screenshots deleted".into();
-                }
-                ui.label(RichText::new(format!("{shots} saved · {:.1} MB", bytes as f64 / 1e6)).color(DIM));
-            });
-            ui.separator();
-            if changed {
-                match self.cfg.save() {
-                    Ok(()) => {
-                        self.settings_status = "Settings saved".into();
-                        let _ = self.tx.send(Msg::Ui(UiCmd::ReloadSettings));
-                    }
-                    Err(e) => self.settings_status = format!("Couldn't save settings: {e}"),
-                }
-            }
-            ui.horizontal(|ui| {
-                if ui.button("Check for app updates").clicked() { let _ = self.tx.send(Msg::Ui(UiCmd::CheckUpdates)); }
-                if ui.button("Refresh ARAM data now").clicked() {
-                    let d = self.data.clone();
-                    d.load_async("refresh".into(), |d| d.refresh(), repaint);
-                    let _ = self.tx.send(Msg::Ui(UiCmd::RefreshData));
-                }
-            });
-            ui.label(&self.settings_status);
-            ui.label(format!("App version {}", env!("CARGO_PKG_VERSION")));
-            ui.label(&self.shared.read().unwrap().update_status);
-            if let Some(e) = self.data.load_error("refresh") { ui.colored_label(BAD, e); }
-        }));
     }
 
     // ------------------------------------------------------------------ champion rows
@@ -361,7 +252,7 @@ impl App {
     fn champ_row_with(&mut self, ui: &mut Ui, meta: &Meta, cid: u32, h: f32, selected: bool, extra: Option<(String, Color32)>, pips: bool) -> (egui::Response, Option<String>) {
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
         if selected || resp.hovered() {
-            ui.painter().rect_filled(rect, Rounding::same(6.0), if selected { CARD_HI } else { CARD });
+            row_background(ui,rect,selected);
         }
         let info = meta.champs.get(&cid.to_string()).cloned().unwrap_or_default();
         let rating = champion_rating(&info, &self.cfg);
@@ -371,13 +262,16 @@ impl App {
         paint_icon(ui, icon_rect, tex, 6.0);
         let tip = if pips { self.champion_pips(ui, pos2(icon_rect.right() + 10.0, rect.center().y + 11.0), cid) } else { None };
         let name_y = rect.center().y - if tip.is_some() { 6.0 } else { 0.0 };
-        text_at(ui, pos2(icon_rect.right() + 10.0, name_y), Align2::LEFT_CENTER, &info.name_en, semi(14.5), TEXT);
+
         let mut x = rect.right() - 8.0;
         if let Some((t, c)) = extra {
             let r = text_at(ui, pos2(x, rect.center().y), Align2::RIGHT_CENTER, &t, semi(13.0), c);
             x = r.left() - 12.0;
         }
         let r = text_at(ui, pos2(x, rect.center().y), Align2::RIGHT_CENTER, &pct(rating.wr), reg(13.0), DIM);
+        let available = r.left() - icon_rect.right() - 59.;
+        let name = elide(ui, &info.name_en, semi(14.5), available);
+        text_at(ui, pos2(icon_rect.right()+10., name_y), Align2::LEFT_CENTER, &name, semi(14.5), TEXT);
         let pill_w = 30.0;
         tier_pill_at(ui, pos2(r.left() - 10.0 - pill_w, rect.center().y), rating.tier, 13.0);
         (resp, tip)
@@ -405,27 +299,29 @@ impl App {
 
         let base = if info.wr > 0.0 { info.wr } else { 0.5 };
 
-        // header: portrait, name, tier, win rate, ARAM / Mayhem balance
-        ui.horizontal(|ui| {
-            let tex = self.tex(ui.ctx(), &info.image);
-            icon(ui, tex, 76.0, 10.0);
-            ui.add_space(6.0);
-            ui.vertical(|ui| {
-                ui.add_space(2.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(&info.name_en).font(bold(26.0)));
-                    ui.add_space(4.0);
-                    tier_pill(ui, crating.tier, 16.0);
-                    ui.add_space(6.0);
-                    ui.label(RichText::new(pct(info.wr)).font(bold(18.0)).color(wr_color(info.wr - 0.5)));
-                    ui.label(
-                        RichText::new(format!("win rate · {:.0}k games · Mayhem {}", info.g / 1000.0, meta.patch_prefix))
-                            .font(reg(13.5))
-                            .color(DIM),
-                    );
+        card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let tex = self.tex(ui.ctx(), &info.image);
+                icon(ui, tex, 76.0, 10.0);
+                ui.add_space(6.0);
+                ui.vertical(|ui| {
+                    ui.add_space(2.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(&info.name_en).font(heavy(28.0)));
+                        ui.add_space(4.0);
+                        tier_pill(ui, crating.tier, 16.0);
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(pct(info.wr)).font(bold(18.0)).color(wr_color(info.wr - 0.5)));
+                        ui.label(
+                            RichText::new(format!("win rate · {:.0}k games · Mayhem {}", info.g / 1000.0, meta.patch_prefix))
+                                .font(reg(13.5))
+                                .color(DIM),
+                        );
+                    });
+                    ui.add_space(2.0);
+                    self.balance_row(ui, cid);
                 });
-                ui.add_space(2.0);
-                self.balance_row(ui, cid);
             });
         });
 
@@ -585,7 +481,7 @@ impl App {
             let games: f64 = idx.iter().map(|i| groups[*i].g).sum();
             card(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(name).font(bold(16.0)));
                     if best == Some(si) && styles.len() > 1 {
                         chip(ui, "HIGHEST WIN RATE", GOOD, Color32::from_rgb(0x15, 0x33, 0x22));
@@ -593,14 +489,14 @@ impl App {
                     if popular == Some(si) && styles.len() > 1 {
                         chip(ui, "MOST PLAYED", ACCENT, CARD_HI);
                     }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if import_ok {
                         let b = egui::Button::new(RichText::new("Import to client").font(semi(13.0)))
-                            .fill(if import_ok { ACCENT.linear_multiply(0.55) } else { CARD_HI });
-                        let resp = ui.add_enabled(import_ok, b).on_disabled_hover_text("Imports during champ select, for your current champion");
+                            .fill(CARD_HI);
+                        let resp = ui.add(b);
                         if resp.clicked() {
                             let _ = self.tx.send(Msg::Ui(UiCmd::ImportBuild { champ: cid, cluster: idx[0] }));
                         }
-                    });
+                    }
                 });
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(pct(main.wr)).font(bold(24.0)).color(wr_color(main.wr - base)));
@@ -613,7 +509,18 @@ impl App {
                     );
                 });
                 ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
+                let compact = ui.available_width() < 725.;
+                let options = |app:&mut Self, ui:&mut Ui| {
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("NEXT ITEM OPTIONS").font(bold(11.0)).color(FAINT));
+                        ui.horizontal(|ui| {
+                            for it in main.options.iter().take(6) {
+                                app.item_icon(ui, meta, it.id, 34.0, Some((it.wr, it.pick)), base);
+                            }
+                        });
+                    });
+                };
+                ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         ui.label(RichText::new("CORE").font(bold(11.0)).color(FAINT));
                         ui.horizontal(|ui| {
@@ -635,18 +542,12 @@ impl App {
                             });
                         });
                     }
-                    if !main.options.is_empty() {
-                        ui.add_space(14.0);
-                        ui.vertical(|ui| {
-                            ui.label(RichText::new("NEXT ITEM OPTIONS").font(bold(11.0)).color(FAINT));
-                            ui.horizontal(|ui| {
-                                for it in main.options.iter().take(6) {
-                                    self.item_icon(ui, meta, it.id, 34.0, Some((it.wr, it.pick)), base);
-                                }
-                            });
-                        });
+                    if !compact && !main.options.is_empty() {
+                        ui.add_space(14.);
+                        options(self, ui);
                     }
                 });
+                if compact && !main.options.is_empty() { options(self, ui); }
                 // other core pairs of the same style
                 for vi in idx.iter().skip(1) {
                     let v = &groups[*vi];
@@ -677,13 +578,13 @@ impl App {
                 for (r, label) in [(Some(4), "4th"), (Some(3), "3rd"), (Some(2), "2nd"), (Some(1), "1st"), (None, "All picks")].iter() {
                     let on = self.round == *r;
                     let b = egui::Button::new(RichText::new(*label).font(semi(12.5)).color(if on { TEXT } else { DIM }))
-                        .fill(if on { ACCENT.linear_multiply(0.45) } else { CARD })
+                        .fill(if on { CARD_HI } else { CARD })
                         .rounding(Rounding::same(5.0));
                     if ui.add(b).clicked() {
                         self.round = *r;
                     }
                 }
-                ui.label(RichText::new("Pick round").font(reg(12.5)).color(FAINT));
+                ui.label(RichText::new("Round").font(reg(12.5)).color(FAINT));
             });
         });
         let round = self.round;
@@ -793,6 +694,10 @@ impl App {
             let s = self.shared.read().unwrap();
             (s.champ_select.clone(), s.game.clone(), s.cards.clone(), s.status.clone(), s.last_champ, s.demo)
         };
+        if cs.is_none() && game.is_none() {
+            self.dashboard(ctx, meta, last);
+            return;
+        }
         let focus = cs.as_ref().map(|c| c.my_champ).filter(|c| *c > 0).or(game.as_ref().and_then(|g| g.champ)).or(last);
         egui::SidePanel::left("cs_left")
             .exact_width(340.0)
@@ -807,28 +712,6 @@ impl App {
                         if cs.is_none() || demo {
                             self.in_game_side(ui, meta, g, &cards);
                         }
-                    }
-                    if cs.is_none() && game.is_none() {
-                        ui.add_space(30.0);
-                        ui.label(RichText::new("Waiting for an ARAM Mayhem game").font(bold(17.0)));
-                        ui.add_space(6.0);
-                        ui.label(
-                            RichText::new(
-                                "When champ select starts, this tab shows your pick, your bench and your team, \
-                                 imports the build and sets your spells.\n\nIn game, augment cards get tier badges \
-                                 automatically.",
-                            )
-                            .color(DIM),
-                        );
-                        ui.add_space(10.0);
-                        ui.label(
-                            RichText::new(format!(
-                                "{} in-game panel · {} this window · {} quit",
-                                self.cfg.panel_hotkey, self.cfg.companion_hotkey, self.cfg.quit_hotkey
-                            ))
-                            .font(reg(12.0))
-                            .color(FAINT),
-                        );
                     }
                     if !status.is_empty() {
                         ui.add_space(14.0);
@@ -853,7 +736,7 @@ impl App {
 
     fn champ_select_side(&mut self, ui: &mut Ui, meta: &Arc<Meta>, cs: &ChampSelectState) {
         let mine = crate::insights::recommend(meta, &self.cfg, cs.my_champ, &cs.teammates);
-        ui.label(RichText::new("YOUR PICK").font(bold(12.0)).color(DIM));
+        ui.heading("Your pick");
         ui.add_space(4.0);
         if cs.my_champ > 0 {
             let (resp, tip) = self.champ_row_with(ui, meta, cs.my_champ, 56.0, true, None, true);
@@ -870,7 +753,7 @@ impl App {
         }
         if cs.bench_enabled && !cs.bench.is_empty() {
             ui.add_space(14.0);
-            ui.label(RichText::new("BENCH").font(bold(12.0)).color(DIM));
+            ui.label(RichText::new("Bench").font(bold(18.)).color(ACCENT));
             ui.add_space(2.0);
             let mut bench: Vec<_> = cs.bench.iter().map(|cid| (*cid, crate::insights::recommend(meta, &self.cfg, *cid, &cs.teammates))).collect();
             bench.sort_by(|a,b| b.1.as_ref().map(|r|r.score).unwrap_or(f64::NEG_INFINITY).total_cmp(&a.1.as_ref().map(|r|r.score).unwrap_or(f64::NEG_INFINITY)).then(a.0.cmp(&b.0)));
@@ -888,11 +771,11 @@ impl App {
                     ui.label(RichText::new("Best available team fit").font(reg(11.5)).color(GOOD));
                 }
             }
-            ui.label(RichText::new("Ordered by champion strength, pairings and team needs. ± fit compares recommendation points with your pick; WR is the champion average. Dots are champion challenges (filled = done on that champion). Hover for reasons and details.").font(reg(11.5)).color(FAINT));
+            ui.label(RichText::new("Fit compares each champion with your pick. Hover for team pairings, role gaps and challenge progress.").font(reg(11.5)).color(FAINT));
         }
         if !cs.teammates.is_empty() {
             ui.add_space(14.0);
-            ui.label(RichText::new("TEAM").font(bold(12.0)).color(DIM));
+            ui.label(RichText::new("Your team").font(bold(18.)).color(ACCENT));
             ui.add_space(2.0);
             for cid in cs.teammates.clone() {
                 if self.champ_row(ui, meta, cid, 42.0, self.selected == Some(cid), None).clicked() {
@@ -905,7 +788,7 @@ impl App {
 
     fn in_game_side(&mut self, ui: &mut Ui, meta: &Arc<Meta>, g: &GameState, cards: &[Badge]) {
         ui.add_space(10.0);
-        ui.label(RichText::new("IN GAME").font(bold(12.0)).color(DIM));
+        ui.heading("In game");
         ui.add_space(4.0);
         if let Some(cid) = g.champ {
             self.champ_row(ui, meta, cid, 50.0, true, Some((format!("Lv {}", g.level), DIM)));
@@ -915,7 +798,8 @@ impl App {
         let build = if g.build.is_empty() { "unknown".to_string() } else { g.build.join(" + ") };
         ui.label(RichText::new(format!("Build{}: {build}", if g.build_expected { " (expected)" } else { "" })).font(reg(13.0)).color(DIM));
         for (title, value) in &g.advice {
-            ui.label(RichText::new(title).font(bold(12.)).color(DIM));
+            ui.add_space(4.);
+            ui.label(RichText::new(title).font(bold(12.)).color(ACCENT));
             ui.label(value);
         }
         ui.collapsing("Save a visible build", |ui| {
@@ -983,6 +867,8 @@ impl App {
             .resizable(false)
             .frame(egui::Frame::none().fill(PANEL).inner_margin(Margin::same(14.0)).stroke(Stroke::new(1.0_f32, BORDER)))
             .show(ctx, |ui| {
+                ui.heading("Champions");
+                ui.add_space(5.);
                 ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search champions").desired_width(f32::INFINITY));
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Sort").font(reg(12.5)).color(FAINT));
@@ -1008,7 +894,8 @@ impl App {
                 if self.selected.is_none() {
                     self.selected = rows.first().map(|r| r.0);
                 }
-                let row_h = 46.0;
+                if rows.is_empty(){ui.colored_label(DIM, "No matching champions.");}
+                let row_h = 50.0;
                 ScrollArea::vertical().id_salt("champ_rows").auto_shrink([false, false]).show_rows(ui, row_h, rows.len(), |ui, range| {
                     for (cid, ..) in &rows[range] {
                         let sel = self.selected == Some(*cid);
@@ -1027,6 +914,7 @@ impl App {
     }
 
     fn tab_augments(&mut self, ctx: &egui::Context, meta: &Arc<Meta>) {
+        if self.aug_selected.is_none(){ self.aug_selected=self.aug_rows.first().map(|row|row.id); }
         egui::SidePanel::right("aug_detail")
             .exact_width(360.0)
             .resizable(false)
@@ -1039,8 +927,10 @@ impl App {
                 self.augment_side(ui, meta, id);
             });
         egui::CentralPanel::default().frame(egui::Frame::none().fill(BG).inner_margin(Margin::same(18.0))).show(ctx, |ui| {
+            ui.heading("Augments");
+            ui.add_space(5.);
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.aug_search).hint_text("Search augments").desired_width(240.0));
+                ui.add(egui::TextEdit::singleline(&mut self.aug_search).hint_text("Search augments").desired_width((ui.available_width()-300.).clamp(140.,320.)));
                 for (i, (_, label, color)) in RARITIES.iter().enumerate() {
                     let on = self.aug_rarity[i];
                     let b = egui::Button::new(RichText::new(*label).font(semi(13.0)).color(if on { rgb(*color) } else { FAINT }))
@@ -1049,6 +939,8 @@ impl App {
                         self.aug_rarity[i] = !on;
                     }
                 }
+            });
+            ui.horizontal(|ui| {
                 let cats: Vec<String> = meta.aug_categories.order.iter().filter(|c| *c != "new" && *c != "other").cloned().collect();
                 let current = self.aug_cat.as_ref().map(|c| meta.cat_label(c)).unwrap_or_else(|| "All categories".into());
                 egui::ComboBox::from_id_salt("aug_cat").selected_text(current).width(170.0).show_ui(ui, |ui| {
@@ -1058,9 +950,9 @@ impl App {
                         ui.selectable_value(&mut self.aug_cat, Some(c), label);
                     }
                 });
+                ui.checkbox(&mut self.starred, "★ Favourites only");
             });
-            ui.add_space(8.0);
-            ui.checkbox(&mut self.starred, "★ Favourites only");
+            ui.add_space(4.0);
             let q = norm(&self.aug_search);
             let rows: Vec<usize> = self
                 .aug_rows
@@ -1073,7 +965,8 @@ impl App {
                 .map(|(i, _)| i)
                 .collect();
             ui.label(RichText::new(format!("{} augments · tiers are across all champions (vs 50%)", rows.len())).font(reg(12.0)).color(FAINT));
-            let row_h = 44.0;
+            if rows.is_empty(){ui.colored_label(DIM, "No augments match these filters.");}
+            let row_h = 52.0;
             ScrollArea::vertical().id_salt("aug_rows").auto_shrink([false, false]).show_rows(ui, row_h, rows.len(), |ui, range| {
                 for i in &rows[range] {
                     let (id, name, rarity, labels, url, rating) = {
@@ -1083,11 +976,14 @@ impl App {
                     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
                     let sel = self.aug_selected == Some(id);
                     if sel || resp.hovered() {
-                        ui.painter().rect_filled(rect, Rounding::same(6.0), if sel { CARD_HI } else { CARD });
+                        row_background(ui,rect,sel);
                     }
                     let ir = Rect::from_min_size(pos2(rect.left() + 6.0, rect.center().y - 15.0), vec2(30.0, 30.0));
                     let tex = self.tex(ui.ctx(), &url);
                     paint_icon(ui, ir, tex, 5.0);
+                    let name = if self.cfg.augment_stars.contains_key(&id) { format!("★ {name}") } else { name };
+                    let name = elide(ui, &name, semi(14.5), rect.width()-254.);
+                    let labels = elide(ui, &labels, reg(11.5), rect.width()-332.);
                     text_at(ui, pos2(ir.right() + 10.0, rect.center().y - 8.0), Align2::LEFT_CENTER, &name, semi(14.5), TEXT);
                     let (_, rname, rcol) = RARITIES[rarity];
                     let rr = text_at(ui, pos2(ir.right() + 10.0, rect.center().y + 10.0), Align2::LEFT_CENTER, rname, semi(11.5), rgb(rcol));
@@ -1123,10 +1019,11 @@ impl App {
         }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.;
             ui.label("My rating");
             let current = self.cfg.augment_stars.get(&id).copied().unwrap_or_default();
             for n in 1..=5 {
-                if ui.selectable_label(current >= n, "★").on_hover_text(format!("{n}/5 · select again to clear")).clicked() {
+                if ui.selectable_label(current >= n, RichText::new("★").color(if current >= n { PINK } else { FAINT })).on_hover_text(format!("{n}/5 · select again to clear")).clicked() {
                     if n == current {
                         self.cfg.augment_stars.remove(&id);
                     } else {
@@ -1222,13 +1119,17 @@ impl eframe::App for App {
                 Tab::Challenges => self.tab_challenges(ctx, None),
                 Tab::Settings => self.tab_settings(ctx),
                 _ => {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        ui.centered_and_justified(|ui| {
-                            ui.label(match self.data.load_error("meta") {
-                                Some(e) => format!("Couldn't load Mayhem data: {e}"),
-                                None => "Loading ARAM Mayhem data…".into(),
+                    egui::CentralPanel::default().frame(page_frame()).show(ctx, |ui| {
+                        self.page_header(ui, "ARAM Mayhem", "Champion builds, augment rankings and personal results");
+                        if let Some(err) = self.data.load_error("meta") {
+                            ui.colored_label(BAD, format!("Couldn't load Mayhem data: {err}"));
+                            ui.label("You can still browse saved history and challenges.");
+                        } else {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.colored_label(DIM, "Loading ARAM Mayhem data…");
                             });
-                        });
+                        }
                     });
                 }
             }

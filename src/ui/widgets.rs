@@ -6,17 +6,18 @@ use egui::{
     TextStyle, Ui, Vec2,
 };
 
-pub const BG: Color32 = Color32::from_rgb(0x0d, 0x10, 0x16);
-pub const PANEL: Color32 = Color32::from_rgb(0x12, 0x16, 0x1e);
-pub const CARD: Color32 = Color32::from_rgb(0x17, 0x1c, 0x26);
-pub const CARD_HI: Color32 = Color32::from_rgb(0x1f, 0x26, 0x33);
-pub const BORDER: Color32 = Color32::from_rgb(0x26, 0x2e, 0x3b);
-pub const TEXT: Color32 = Color32::from_rgb(0xe6, 0xe9, 0xef);
-pub const DIM: Color32 = Color32::from_rgb(0x8b, 0x95, 0xa3);
-pub const FAINT: Color32 = Color32::from_rgb(0x5d, 0x66, 0x73);
-pub const ACCENT: Color32 = Color32::from_rgb(0x5b, 0x8c, 0xff);
-pub const GOOD: Color32 = Color32::from_rgb(0x4a, 0xde, 0x80);
-pub const BAD: Color32 = Color32::from_rgb(0xf8, 0x71, 0x71);
+pub const BG: Color32 = Color32::from_rgb(0x09, 0x0d, 0x19);
+pub const PANEL: Color32 = Color32::from_rgb(0x0e, 0x14, 0x24);
+pub const CARD: Color32 = Color32::from_rgb(0x13, 0x1b, 0x2e);
+pub const CARD_HI: Color32 = Color32::from_rgb(0x22, 0x2e, 0x49);
+pub const BORDER: Color32 = Color32::from_rgb(0x26, 0x30, 0x4a);
+pub const TEXT: Color32 = Color32::from_rgb(0xf4, 0xf6, 0xff);
+pub const DIM: Color32 = Color32::from_rgb(0xaf, 0xbd, 0xd7);
+pub const FAINT: Color32 = Color32::from_rgb(0x86, 0x96, 0xb7);
+pub const ACCENT: Color32 = Color32::from_rgb(0x5e, 0xe7, 0xfb);
+pub const GOOD: Color32 = Color32::from_rgb(0x54, 0xe8, 0xb6);
+pub const BAD: Color32 = Color32::from_rgb(0xff, 0x80, 0x94);
+pub const PINK: Color32 = Color32::from_rgb(255, 100, 168);
 pub const WARN: Color32 = Color32::from_rgb(0xfb, 0x92, 0x3c);
 
 pub fn rgb(c: [u8; 3]) -> Color32 {
@@ -48,6 +49,8 @@ pub fn setup(ctx: &egui::Context) {
             Err(_) => false,
         }
     };
+    let has_black = add("heavy", "seguibl.ttf");
+    let has_icons = add("fluent", "SegoeIcons.ttf") || add("fluent", "segmdl2.ttf");
     let has_reg = add("segoe", "segoeui.ttf");
     let has_sb = add("segoe_sb", "seguisb.ttf");
     let has_b = add("segoe_b", "segoeuib.ttf");
@@ -64,24 +67,28 @@ pub fn setup(ctx: &egui::Context) {
         v.extend(base.iter().cloned());
         v
     };
+    let icons = family(has_icons.then_some("fluent"));
+    let heavy = family(has_black.then_some("heavy"));
     let proportional = family(None);
     let semibold = family(has_sb.then_some("segoe_sb"));
     let boldf = family(has_b.then_some("segoe_b"));
     fonts.families.insert(FontFamily::Proportional, proportional);
     fonts.families.insert(FontFamily::Name("semibold".into()), semibold);
     fonts.families.insert(FontFamily::Name("bold".into()), boldf);
+    fonts.families.insert(FontFamily::Name("heavy".into()), heavy);
+    fonts.families.insert(FontFamily::Name("icons".into()), icons);
     ctx.set_fonts(fonts);
 
     ctx.style_mut(|s| {
         s.text_styles.insert(TextStyle::Body, reg(14.0));
         s.text_styles.insert(TextStyle::Button, semi(14.0));
         s.text_styles.insert(TextStyle::Small, reg(12.0));
-        s.text_styles.insert(TextStyle::Heading, bold(22.0));
+        s.text_styles.insert(TextStyle::Heading, bold(23.0));
         s.spacing.item_spacing = vec2(8.0, 6.0);
         s.spacing.button_padding = vec2(12.0, 6.0);
         // Solid, always-visible bars: the floating default hides them until hovered, so pages didn't look scrollable.
         s.spacing.scroll = egui::style::ScrollStyle {
-            bar_width: 8.0,
+            bar_width: 5.0,
             bar_inner_margin: 6.0,
             foreground_color: true,
             dormant_background_opacity: 0.0,
@@ -97,7 +104,8 @@ pub fn setup(ctx: &egui::Context) {
         v.extreme_bg_color = Color32::from_rgb(0x0a, 0x0c, 0x11);
         v.faint_bg_color = CARD;
         v.override_text_color = Some(TEXT);
-        v.selection.bg_fill = ACCENT.linear_multiply(0.6);
+        v.hyperlink_color = ACCENT;
+        v.selection.bg_fill = Color32::from_rgb(44, 65, 101);
         v.selection.stroke = Stroke::new(1.0_f32, ACCENT);
         v.window_rounding = Rounding::same(10.0);
         v.window_stroke = Stroke::new(1.0_f32, BORDER);
@@ -105,10 +113,14 @@ pub fn setup(ctx: &egui::Context) {
             w.rounding = Rounding::same(6.0);
         }
         v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER);
+        v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
+        v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT);
+        v.widgets.active.bg_stroke = Stroke::new(1.0_f32, PINK);
+        v.widgets.active.fg_stroke = Stroke::new(2.0_f32, ACCENT);
         v.widgets.inactive.weak_bg_fill = CARD_HI;
         v.widgets.inactive.bg_fill = CARD_HI;
-        v.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x2a, 0x33, 0x44);
-        v.widgets.hovered.bg_fill = Color32::from_rgb(0x2a, 0x33, 0x44);
+        v.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x30, 0x42, 0x66);
+        v.widgets.hovered.bg_fill = Color32::from_rgb(0x30, 0x42, 0x66);
         v.widgets.active.weak_bg_fill = ACCENT.linear_multiply(0.5);
     });
 }
@@ -119,7 +131,7 @@ pub fn paint_pill(ui: &Ui, pos: egui::Pos2, text: &str, font: FontId, bg: Color3
     let pad = vec2(galley.size().y * 0.38, galley.size().y * 0.08);
     let size = galley.size() + pad * 2.0;
     let rect = Rect::from_min_size(egui::pos2(pos.x, pos.y - size.y / 2.0), size);
-    ui.painter().rect_filled(rect, Rounding::same(4.0), bg);
+    ui.painter().rect_filled(rect, Rounding::same(6.0), bg);
     ui.painter().galley(rect.min + pad, galley, fg);
     size.x
 }
@@ -158,14 +170,14 @@ pub fn icon(ui: &mut Ui, tex: Option<egui::TextureId>, size: f32, rounding: f32)
 
 pub fn section(ui: &mut Ui, title: &str) {
     ui.add_space(14.0);
-    ui.label(egui::RichText::new(title).font(bold(12.5)).color(DIM));
+    ui.label(egui::RichText::new(title).font(bold(13.)).color(ACCENT));
     ui.add_space(4.0);
 }
 
 pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     egui::Frame::none()
         .fill(CARD)
-        .rounding(Rounding::same(8.0))
+        .rounding(Rounding::same(13.0))
         .stroke(Stroke::new(1.0_f32, BORDER))
         .inner_margin(egui::Margin::same(12.0))
         .show(ui, add)
@@ -231,7 +243,8 @@ pub fn page_scroll(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
     let r = out.inner_rect;
     let hidden = out.content_size.y - out.state.offset.y - r.height();
     if hidden > 1.0 {
-        let fade = Rect::from_min_max(egui::pos2(r.left(), r.bottom() - 48.0_f32.min(hidden.max(16.0))), r.right_bottom());
+        let fade =
+            Rect::from_min_max(egui::pos2(r.left(), r.bottom() - 48.0_f32.min(hidden.max(16.0))), r.right_bottom());
         let mut mesh = egui::Mesh::default();
         let clear = Color32::from_rgba_premultiplied(0, 0, 0, 0);
         mesh.colored_vertex(fade.left_top(), clear);
@@ -242,4 +255,41 @@ pub fn page_scroll(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
         mesh.add_triangle(0, 2, 3);
         ui.painter().add(egui::Shape::mesh(mesh));
     }
+}
+
+pub fn heavy(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("heavy".into()))
+}
+pub fn symbol(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("icons".into()))
+}
+
+pub fn page_frame() -> egui::Frame {
+    egui::Frame::none().fill(BG).inner_margin(egui::Margin::symmetric(26., 22.))
+}
+
+pub fn row_background(ui: &Ui, rect: Rect, selected: bool) {
+    ui.painter().rect_filled(rect, 9., if selected { CARD_HI } else { CARD });
+    if selected {
+        ui.painter().rect_filled(
+            Rect::from_center_size(egui::pos2(rect.left() + 1.5, rect.center().y), vec2(3., rect.height() * 0.55)),
+            1.5,
+            ACCENT,
+        );
+    }
+}
+
+pub fn empty_state(ui: &mut Ui, glyph: &str, title: &str, detail: &str) {
+    ui.add_space(12.);
+    card(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.vertical_centered(|ui| {
+            ui.add_space(40.);
+            ui.label(egui::RichText::new(glyph).font(symbol(36.)).color(ACCENT));
+            ui.add_space(5.);
+            ui.label(egui::RichText::new(title).font(bold(21.)).color(TEXT));
+            ui.colored_label(DIM, detail);
+            ui.add_space(40.);
+        });
+    });
 }

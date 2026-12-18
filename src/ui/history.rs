@@ -96,10 +96,9 @@ impl App {
                 }
             }
         }
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().frame(page_frame()).show(ctx, |ui| {
             page_scroll(ui, "history-page", |ui| {
-                ui.heading("Your Mayhem history");
-                ui.label(RichText::new("Saved on this PC. Accounts are kept separate. Only your own match statistics are stored.").color(DIM));
+                self.page_header(ui, "Match history", "Your Mayhem results, saved on this PC for each League account.");
                 ui.horizontal(|ui| {
                     if ui.button("Sync recent matches").clicked() {
                         let _ = self.tx.send(Msg::Ui(UiCmd::SyncHistory));
@@ -114,9 +113,8 @@ impl App {
                     ui.colored_label(BAD, &self.history_error);
                 }
                 if self.history_records.is_empty() {
-                    ui.add_space(20.0);
-                    ui.label("No saved Mayhem matches for this account yet. Recent matches import while League is open, and after each game.");
-                    ui.label("Imports check the latest 40 matches; older matches accumulate as you keep playing with the companion.");
+                    empty_state(ui, "\u{e81c}", "No Mayhem matches yet",
+                        "Open League to check your last 40 matches. New results sync after each game.");
                     return;
                 }
                 ui.add_space(10.0);
@@ -160,22 +158,22 @@ impl App {
                 }
                 let n = total.games as f64;
                 ui.add_space(12.0);
-                ui.label(
-                    RichText::new(format!(
-                        "{} games · {:.1}% wins · {:.1}/{:.1}/{:.1} average K/D/A · {:.0} champion damage per game",
-                        total.games,
-                        total.win_rate() * 100.0,
-                        total.kills as f64 / n,
-                        total.deaths as f64 / n,
-                        total.assists as f64 / n,
-                        total.damage as f64 / n
-                    ))
-                    .font(semi(15.0)),
-                );
-                ui.label(
-                    RichText::new("Personal samples can be small. Item and augment results describe your games, not their independent effect on winning.")
-                        .color(DIM),
-                );
+                ui.columns(4, |cols| {
+                    let metrics = [
+                        ("Games", format!("{}", total.games), TEXT),
+                        ("Win rate", pct(total.win_rate()), wr_color(total.win_rate() - 0.5)),
+                        ("Average K / D / A", format!("{:.1} / {:.1} / {:.1}",total.kills as f64/n,total.deaths as f64/n,total.assists as f64/n), ACCENT),
+                        ("Damage per game", crate::facts::thousands((total.damage as f64/n).round() as u64), PINK),
+                    ];
+                    for (col, (title, value, color)) in cols.iter_mut().zip(metrics) {
+                        card(col, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.colored_label(DIM, title);
+                            ui.label(RichText::new(value).font(bold(21.)).color(color));
+                        });
+                    }
+                });
+                ui.colored_label(DIM, "Small samples can be misleading. Item and augment results reflect the whole match.");
                 let items = self.data.items_cached();
                 if items.is_none() {
                     self.data.load_async("items".into(), |d| d.items().map(|_| ()), repaint);
