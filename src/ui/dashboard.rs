@@ -44,7 +44,7 @@ impl App {
         egui::TopBottomPanel::top("top").exact_height(70.).frame(egui::Frame::none().fill(PANEL)).show(ctx, |ui| {
             let r = ui.max_rect();
             let y = r.center().y;
-            let compact = r.width() < 1160.;
+            let compact = r.width() < 1250.;
             let x = r.left() + if compact { 16. } else { 26. };
             let p = ui.painter();
             p.hline(r.x_range(), r.bottom() - 1., Stroke::new(1.0_f32, BORDER));
@@ -64,6 +64,7 @@ impl App {
                 (Tab::ChampSelect, if live { "Live" } else { "Home" }, '\u{e80f}'),
                 (Tab::Champions, "Champions", '\u{e716}'),
                 (Tab::Augments, "Augments", '\u{e8b1}'),
+                (Tab::Lab, "Lab", '\u{e943}'),
                 (Tab::History, "History", '\u{e81c}'),
                 (Tab::Challenges, "Challenges", '\u{e735}'),
                 (Tab::Changes, "Patch changes", '\u{e9d2}'),
@@ -181,7 +182,7 @@ impl App {
                     Color32::from_rgb(205, 217, 240),
                 );
                 let mut left = x;
-                for (i, label) in ["Browse champions", if last.is_some() { "Last champion" } else { "Patch changes" }]
+                for (i, label) in ["Browse champions", if last.is_some() { "Last champion" } else { "Patch changes" }, "Last report"]
                     .into_iter()
                     .enumerate()
                 {
@@ -197,7 +198,7 @@ impl App {
                     };
                     let ink = if i == 0 { BG } else { TEXT };
                     ui.painter().rect_filled(rect, 9., fill);
-                    if i == 1 {
+                    if i > 0 {
                         ui.painter().rect_stroke(rect, 9., Stroke::new(1.0_f32, BORDER));
                     }
                     text_at(ui, pos2(left + 16., rect.center().y), Align2::LEFT_CENTER, label, bold(14.), ink);
@@ -213,6 +214,9 @@ impl App {
                         if i == 0 {
                             self.search.clear();
                             self.tab = Tab::Champions;
+                        } else if i == 2 {
+                            self.tab = Tab::History;
+                            self.open_latest();
                         } else if let Some(cid) = last {
                             self.show_champion(cid);
                         } else {
@@ -234,6 +238,7 @@ impl App {
                         (&self.cfg.companion_hotkey, "Companion"),
                         (&self.cfg.panel_hotkey, "In-game panel"),
                         (&self.cfg.capture_hotkey, "Screenshot"),
+                        (&self.cfg.rescan_hotkey, "Rescan"),
                     ] {
                         chip(ui, key, DIM, CARD_HI);
                         ui.label(RichText::new(label).font(reg(12.5)).color(DIM));
@@ -254,11 +259,12 @@ impl App {
         let mut list: Vec<_> = if aug {
             self.aug_rows
                 .iter()
+                .filter(|r|r.rating.games>=self.cfg.min_sample as f64)
                 .take(5)
                 .map(|r| (r.id, r.name.clone(), r.rating, r.icon.clone(), RARITIES[r.rarity].1.to_owned()))
                 .collect()
         } else {
-            let mut champs: Vec<_> = self.champ_rows.iter().collect();
+            let mut champs: Vec<_> = self.champ_rows.iter().filter(|r|r.rating.games>=self.cfg.min_sample as f64).collect();
             champs.sort_by(|a, b| b.rating.delta.total_cmp(&a.rating.delta).then(a.cid.cmp(&b.cid)));
             champs
                 .into_iter()
@@ -435,6 +441,7 @@ mod tests {
         assert!(click(pos2(890., 360.)).0 == Tab::Augments);
         let last = click(pos2(325., 265.));
         assert!(last.0 == Tab::Champions && last.1 == Some(42));
+        assert!(click(pos2(480., 265.)).0 == Tab::History);
         assert!(click(pos2(941., 35.)).0 == Tab::Settings);
     }
 }

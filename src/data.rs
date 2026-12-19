@@ -28,6 +28,15 @@ fn age(path: &PathBuf) -> Option<Duration> {
 }
 
 impl Data {
+    /// Keep the disk cache, release decoded game data between matches.
+    pub fn release_game_data(&self) {
+        self.meta.write().unwrap().take();
+        self.champs.write().unwrap().clear();
+        self.items.write().unwrap().take();
+        self.aug_stats.write().unwrap().take();
+        self.balance.write().unwrap().take();
+    }
+
     pub fn new(base_url: &str, cache_hours: f64) -> Arc<Data> {
         let dir = data_dir().join("cache");
         let _ = std::fs::create_dir_all(&dir);
@@ -120,7 +129,7 @@ impl Data {
         Ok(())
     }
 
-    /// Each process has its own memory cache; keep both fresh while left open.
+    /// Keep the open companion fresh. The service loads data on demand at pick time.
     pub fn start_refresh(self: &Arc<Self>, done: fn()) {
         let data = self.clone();
         std::thread::spawn(move || loop {

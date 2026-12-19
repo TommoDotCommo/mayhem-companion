@@ -15,7 +15,53 @@ use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SA
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Gdi::*;
 
+/// Physical game-client pixels. OCR, layout and minimap math stay client-local.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct View {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub dpi: u32,
+}
+
+impl View {
+    pub fn primary() -> Self {
+        use windows::Win32::UI::{HiDpi::GetDpiForSystem, WindowsAndMessaging::*};
+        unsafe { Self { x: 0, y: 0, width: GetSystemMetrics(SM_CXSCREEN), height: GetSystemMetrics(SM_CYSCREEN), dpi: GetDpiForSystem() } }
+    }
+
+    pub fn game() -> Option<Self> {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::UI::{HiDpi::GetDpiForWindow, WindowsAndMessaging::*};
+        unsafe {
+            let hwnd = FindWindowW(windows::core::w!("RiotWindowClass"), windows::core::PCWSTR::null()).ok()?;
+            if IsIconic(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() {
+                return None;
+            }
+            let mut r = RECT::default();
+            let mut origin = POINT::default();
+            GetClientRect(hwnd, &mut r).ok()?;
+            if r.right < 640 || r.bottom < 360 || !ClientToScreen(hwnd, &mut origin).as_bool() {
+                return None;
+            }
+            Some(Self { x: origin.x, y: origin.y, width: r.right, height: r.bottom, dpi: GetDpiForWindow(hwnd).max(96) })
+        }
+    }
+
+    pub fn desktop(self, x: i32, y: i32) -> (i32, i32) {
+        (self.x + x, self.y + y)
+    }
+    pub fn local(self, x: i32, y: i32) -> (i32, i32) {
+        (x - self.x, y - self.y)
+    }
+    fn fits(self, r: RECT) -> bool {
+        self.x >= r.left && self.y >= r.top && self.x + self.width <= r.right && self.y + self.height <= r.bottom
+    }
+}
+
 pub struct Grabber {
+    view: View,
     dxgi: Option<Dxgi>,
     gdi: Option<Gdi>,
     pub buf: Vec<u8>,
@@ -27,8 +73,8 @@ pub struct Grabber {
 }
 
 impl Grabber {
-    pub fn new() -> Grabber {
-        let dxgi = match Dxgi::new() {
+    pub fn new(view: View) -> Grabber {
+        let dxgi = match Dxgi::new(view) {
             Ok(d) => {
                 log::info!("capture: DXGI desktop duplication");
                 Some(d)
@@ -38,7 +84,7 @@ impl Grabber {
                 None
             }
         };
-        Grabber { dxgi, gdi: None, buf: Vec::new(), size: (0, 0), last_rect: (0, 0, 0, 0), dxgi_fails: 0 }
+        Grabber { view, dxgi, gdi: None, buf: Vec::new(), size: (0, 0), last_rect: (0, 0, 0, 0), dxgi_fails: 0 }
     }
 
     pub fn backend(&self) -> &'static str {
@@ -52,6 +98,7 @@ impl Grabber {
     /// Fill `buf` with the rectangle's BGRA pixels. Returns false when nothing on screen
     /// changed since the last grab of the same rectangle (`buf` still holds those pixels).
     pub fn grab(&mut self, x: i32, y: i32, w: i32, h: i32) -> bool {
+        let (x, y) = self.view.desktop(x, y);
         let rect = (x, y, w, h);
         let same_rect = rect == self.last_rect && !self.buf.is_empty();
         if let Some(d) = self.dxgi.as_mut() {
@@ -96,10 +143,10 @@ struct Dxgi {
 }
 
 impl Dxgi {
-    fn new() -> Result<Dxgi, String> {
+    fn new(view: View) -> Result<Dxgi, String> {
         unsafe {
             let factory: IDXGIFactory1 = CreateDXGIFactory1().map_err(|e| e.to_string())?;
-            // the output showing the primary monitor (desktop origin 0,0), on whichever GPU drives it
+            // A spanning or rotated window uses GDI, which handles virtual desktop coordinates.
             let mut i = 0;
             while let Ok(adapter) = factory.EnumAdapters1(i) {
                 i += 1;
@@ -108,7 +155,10 @@ impl Dxgi {
                     j += 1;
                     let Ok(desc) = output.GetDesc() else { continue };
                     let r: RECT = desc.DesktopCoordinates;
-                    if !desc.AttachedToDesktop.as_bool() || r.left != 0 || r.top != 0 {
+                    if !desc.AttachedToDesktop.as_bool()
+                        || !view.fits(r)
+                        || desc.Rotation != windows::Win32::Graphics::Dxgi::Common::DXGI_MODE_ROTATION_IDENTITY
+                    {
                         continue;
                     }
                     let mut device = None;
@@ -132,7 +182,7 @@ impl Dxgi {
                     return Ok(Dxgi { device, ctx, output, dup, origin: (r.left, r.top), frame: None, staging: Vec::new() });
                 }
             }
-            Err("primary output not found".into())
+            Err("no single unrotated output contains the game".into())
         }
     }
 
@@ -212,6 +262,11 @@ impl Dxgi {
             };
             let (staging, ..) = &self.staging[idx];
             let (ox, oy) = (x - self.origin.0, y - self.origin.1);
+            let mut bounds = D3D11_TEXTURE2D_DESC::default();
+            frame.GetDesc(&mut bounds);
+            if ox < 0 || oy < 0 || ox + w > bounds.Width as i32 || oy + h > bounds.Height as i32 {
+                return Err("capture outside output".into());
+            }
             let src = D3D11_BOX { left: ox as u32, top: oy as u32, front: 0, right: (ox + w) as u32, bottom: (oy + h) as u32, back: 1 };
             self.ctx.CopySubresourceRegion(staging, 0, 0, 0, 0, &frame, 0, Some(&src));
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
@@ -254,11 +309,16 @@ impl Gdi {
                     let _ = DeleteObject(self.bmp);
                 }
                 self.bmp = CreateCompatibleBitmap(self.screen, w, h);
-                SelectObject(self.mem, self.bmp);
                 self.size = (w, h);
             }
             buf.resize((w * h * 4) as usize, 0);
-            let _ = BitBlt(self.mem, 0, 0, w, h, self.screen, x, y, SRCCOPY);
+            let old = SelectObject(self.mem, self.bmp);
+            let result = BitBlt(self.mem, 0, 0, w, h, self.screen, x, y, SRCCOPY);
+            SelectObject(self.mem, old);
+            if result.is_err() {
+                buf.fill(0);
+                return;
+            }
             let mut info = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -286,4 +346,52 @@ impl Drop for Gdi {
             ReleaseDC(HWND::default(), self.screen);
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn client_coordinates_round_trip_on_secondary_displays() {
+        for x in [-2560, 2560] {
+            let display = RECT { left: x, top: -200, right: x + 2560, bottom: 1240 };
+            let view = View { x: x + 50, y: -125, width: 1920, height: 1080, dpi: 144 };
+            assert!(view.fits(display));
+            let (sx, sy) = view.desktop(100, 90);
+            assert_eq!((sx, sy), (x + 150, -35));
+            assert_eq!(view.local(sx, sy), (100, 90));
+            assert!(!View { width: 2560, ..view }.fits(display));
+        }
+    }
+}
+
+pub fn displays() -> Vec<(String, View)> {
+    use windows::Win32::Foundation::{BOOL, LPARAM};
+    unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, p: LPARAM) -> BOOL {
+        let out = &mut *(p.0 as *mut Vec<(String, View)>);
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = std::mem::size_of_val(&info) as u32;
+        if GetMonitorInfoW(m, &mut info.monitorInfo).as_bool() {
+            let r = info.monitorInfo.rcMonitor;
+            let mut dx = 96;
+            let mut dy = 96;
+            use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+            let _ = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+            let name = String::from_utf16_lossy(&info.szDevice).trim_end_matches('\0').to_string();
+            out.push((name, View { x: r.left, y: r.top, width: r.right - r.left, height: r.bottom - r.top, dpi: dx.max(96) }));
+        }
+        BOOL(1)
+    }
+    let mut out = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(HDC::default(), None, Some(each), LPARAM(&mut out as *mut _ as isize));
+    }
+    out
+}
+pub fn display(name: &str) -> Option<View> {
+    if name.is_empty() {
+        return None;
+    }
+    displays().into_iter().find(|(n, _)| n == name).map(|(_, v)| v)
 }

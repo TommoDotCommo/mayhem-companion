@@ -4,6 +4,7 @@ mod challenges;
 mod dashboard;
 mod images;
 mod history;
+mod lab;
 mod insights;
 mod placement;
 mod settings;
@@ -31,6 +32,7 @@ enum Tab {
     History,
     Challenges,
     Changes,
+    Lab,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -92,8 +94,14 @@ pub struct App {
     history_records: Vec<crate::history::MatchRecord>,
     history_key: (String, u64),
     history_error: String,
-    history_search: String,
-    history_patch: String,
+    lab: lab::Lab,
+    was_live:bool,
+    report_id: Option<u64>,
+    results: history::Results,
+    goals: challenges::Goals,
+    tracked_challenge: Option<u64>,
+    preview_champ: Option<u32>,
+
     history_group: crate::history::Group,
     challenges: Option<crate::challenges::Snapshot>,
     challenges_key: (String, u64),
@@ -136,8 +144,14 @@ impl App {
             history_records: vec![],
             history_key: (String::new(), u64::MAX),
             history_error: String::new(),
-            history_search: String::new(),
-            history_patch: String::new(),
+            lab: Default::default(),
+            was_live:false,
+            report_id: None,
+            results: Default::default(),
+            goals: Default::default(),
+            tracked_challenge: None,
+            preview_champ: None,
+
             history_group: crate::history::Group::Champion,
             challenges: None,
             challenges_key: (String::new(), u64::MAX),
@@ -162,6 +176,7 @@ impl App {
         let Some((tab, select)) = self.pending_open.take() else { return };
         match tab.as_str() {
             "settings" => self.tab = Tab::Settings,
+            "lab" => self.tab = Tab::Lab,
             "history" => self.tab = Tab::History,
             "challenges" => self.tab = Tab::Challenges,
             "changes" => self.tab = Tab::Changes,
@@ -236,7 +251,10 @@ impl App {
             Ok(()) => {
                 let _ = self.tx.send(Msg::Ui(UiCmd::ReloadSettings));
             }
-            Err(e) => self.settings_status = format!("Couldn't save preferences: {e}"),
+            Err(e) => {
+                self.settings_status = format!("Couldn't save preferences: {e}");
+                self.lab.notice.clone_from(&self.settings_status);
+            }
         }
     }
 
@@ -244,12 +262,6 @@ impl App {
 
     /// A clickable row: icon, name, tier pill, win rate, optional extra on the right.
     fn champ_row(&mut self, ui: &mut Ui, meta: &Meta, cid: u32, h: f32, selected: bool, extra: Option<(String, Color32)>) -> egui::Response {
-        self.champ_row_with(ui, meta, cid, h, selected, extra, false).0
-    }
-
-    /// `pips` adds the champion-challenge dots under the name; their hover text comes back with the row.
-    #[allow(clippy::too_many_arguments)]
-    fn champ_row_with(&mut self, ui: &mut Ui, meta: &Meta, cid: u32, h: f32, selected: bool, extra: Option<(String, Color32)>, pips: bool) -> (egui::Response, Option<String>) {
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
         if selected || resp.hovered() {
             row_background(ui,rect,selected);
@@ -260,9 +272,7 @@ impl App {
         let icon_rect = Rect::from_min_size(pos2(rect.left() + 6.0, rect.center().y - size / 2.0), vec2(size, size));
         let tex = self.tex(ui.ctx(), &info.image);
         paint_icon(ui, icon_rect, tex, 6.0);
-        let tip = if pips { self.champion_pips(ui, pos2(icon_rect.right() + 10.0, rect.center().y + 11.0), cid) } else { None };
-        let name_y = rect.center().y - if tip.is_some() { 6.0 } else { 0.0 };
-
+        let name_y = rect.center().y;
         let mut x = rect.right() - 8.0;
         if let Some((t, c)) = extra {
             let r = text_at(ui, pos2(x, rect.center().y), Align2::RIGHT_CENTER, &t, semi(13.0), c);
@@ -274,7 +284,7 @@ impl App {
         text_at(ui, pos2(icon_rect.right()+10., name_y), Align2::LEFT_CENTER, &name, semi(14.5), TEXT);
         let pill_w = 30.0;
         tier_pill_at(ui, pos2(r.left() - 10.0 - pill_w, rect.center().y), rating.tier, 13.0);
-        (resp, tip)
+        resp
     }
 
     // ------------------------------------------------------------------ champion detail
@@ -310,6 +320,11 @@ impl App {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new(&info.name_en).font(heavy(28.0)));
                         ui.add_space(4.0);
+                        let fav=self.cfg.favorites.contains(&cid);
+                        if ui.small_button(if fav{"★"}else{"☆"}).on_hover_text("Favourite for Fun ranking").clicked(){
+                            if fav{self.cfg.favorites.retain(|c|*c!=cid);}else{self.cfg.favorites.push(cid);}
+                            self.save_preferences();
+                        }
                         tier_pill(ui, crating.tier, 16.0);
                         ui.add_space(6.0);
                         ui.label(RichText::new(pct(info.wr)).font(bold(18.0)).color(wr_color(info.wr - 0.5)));
@@ -327,6 +342,28 @@ impl App {
 
         ScrollArea::vertical().id_salt(("detail", cid)).auto_shrink([false, false]).show(ui, |ui| {
             ui.set_width(ui.available_width() - 6.0);
+            ui.collapsing("Pair ideas and saved combos",|ui|{
+                ui.small("Two completed pairs in the same match count as a jackpot. The cards below have individual samples on this champion.");
+                for plan in self.cfg.plans.clone().into_iter().filter(|p|p.champion==cid || p.champion==0 && (p.role.is_empty()||info.tags.contains(&p.role))){
+                    if ui.button(format!("Edit {}",plan.name)).clicked(){
+                        self.lab.plan=plan;
+                        self.lab.page=0;
+                        self.tab=Tab::Lab;
+                    }
+                }
+                let mut compatible=0;
+                for (a,b,kind) in crate::combos::catalog(meta){
+                    if ![a,b].iter().all(|id|detail.pool.iter().any(|v|v.id==*id&&v.g>=self.cfg.min_sample as f64)){continue;}
+                    compatible+=1;
+                    let label=format!("{} + {}",crate::combos::name(meta,a),crate::combos::name(meta,b));
+                    if ui.small_button(label).on_hover_text(format!("{kind} · Try in Lab")).clicked(){
+                        self.lab.plan=crate::config::Plan{name:format!("{} · {kind}",info.name_en),champion:cid,augments:vec![a,b],..Default::default()};
+                        self.lab.page=0;
+                        self.tab=Tab::Lab;
+                    }
+                }
+                if compatible==0{ui.small("No pairs meet the sample filter.");}
+            });
             self.builds(ui, meta, &detail, cid, base, import_ok);
             self.augments(ui, meta, &detail, &ratings);
 
@@ -597,6 +634,7 @@ impl App {
                     .get(*key)
                     .map(|l| l.iter().filter_map(|a| ratings.get(&a.id).map(|r| (a.id, r.at_round(round).0))).collect())
                     .unwrap_or_default();
+                list.retain(|(_,r)|r.games>=self.cfg.min_sample as f64);
                 list.sort_by(|a, b| b.1.delta.total_cmp(&a.1.delta));
                 (i, list)
             })
@@ -699,8 +737,9 @@ impl App {
             return;
         }
         let focus = cs.as_ref().map(|c| c.my_champ).filter(|c| *c > 0).or(game.as_ref().and_then(|g| g.champ)).or(last);
+        self.preview_champ=None;
         egui::SidePanel::left("cs_left")
-            .exact_width(340.0)
+            .exact_width(if cs.is_some(){360.}else{340.})
             .resizable(false)
             .frame(egui::Frame::none().fill(PANEL).inner_margin(Margin::same(16.0)).stroke(Stroke::new(1.0_f32, BORDER)))
             .show(ctx, |ui| {
@@ -722,6 +761,7 @@ impl App {
         egui::CentralPanel::default().frame(egui::Frame::none().fill(BG).inner_margin(Margin::same(20.0))).show(ctx, |ui| {
             match focus {
                 Some(cid) => {
+                    if cs.is_some(){self.pick_board(ui,meta,self.preview_champ.unwrap_or(cid));}
                     let import_ok = cs.as_ref().map(|c| c.my_champ == cid).unwrap_or(false) && !demo;
                     self.champion_detail(ui, meta, cid, import_ok)
                 }
@@ -735,43 +775,109 @@ impl App {
     }
 
     fn champ_select_side(&mut self, ui: &mut Ui, meta: &Arc<Meta>, cs: &ChampSelectState) {
-        let mine = crate::insights::recommend(meta, &self.cfg, cs.my_champ, &cs.teammates);
-        ui.heading("Your pick");
+        self.load_history(false);
+        let mut records = HashMap::<u32, crate::history::Summary>::new();
+        for game in &self.history_records {
+            records.entry(game.champion).or_default().add(game);
+        }
+        self.load_challenges();
+        let challenges=self.challenges.clone();
+        let tracked=self.tracked_challenge.filter(|_|self.cfg.show_champion_challenges);
+        let levels = self.shared.read().unwrap().mastery.clone();
+        if self.cfg.bench_mode.is_empty() {
+            self.cfg.bench_mode=if self.cfg.personal_bench {"Balanced"} else {"Team"}.into();
+        }
+        let recommend = |cid, cfg: &Config| {
+            let mut r = match crate::insights::recommend(meta,cfg,cid,&cs.teammates){
+                Some(r)=>r,
+                None if cfg.bench_mode=="Challenges"=>crate::insights::Recommendation::default(),
+                None=>return None,
+            };
+            let record = records.get(&cid).copied().unwrap_or_default();
+            let mut personal=crate::insights::Recommendation::default();
+            crate::insights::personalize(&mut personal,record,meta.champs.get(&cid.to_string()).map(|c|c.wr).unwrap_or(0.5),levels.get(&cid).copied());
+            let missing=challenges.as_ref().map(|s|challenges::available(s,cid,tracked)).unwrap_or(0);
+            let fav=cfg.favorites.contains(&cid);
+            let presets=cfg.plans.iter().filter(|p|p.champion==cid || (p.champion==0 && meta.champs.get(&cid.to_string()).is_some_and(|c|c.tags.contains(&p.role)))).count();
+            r.score=match cfg.bench_mode.as_str(){
+                "Meta"=>r.base,
+                "Team"=>r.score,
+                "Personal"=>personal.score,
+                "Challenges"=>missing as f64,
+                "Fun"=>(if fav{5.}else{0.}) + presets.min(4) as f64,
+                _=>cfg.bench_weights[0]*r.base+cfg.bench_weights[1]*(r.synergy+r.composition)+cfg.bench_weights[2]*personal.score,
+            };
+            r.reasons.extend(personal.reasons);
+            if fav { r.reasons.push("Favourite champion".into()); }
+            if presets>0 { r.reasons.push(format!("Matching presets   {presets}")); }
+            Some(r)
+        };
+        ui.horizontal(|ui|{
+            ui.label(RichText::new("Your pick").font(bold(19.)));
+            if let Some(n)=cs.rerolls{
+                ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
+                    let b=egui::Button::new(RichText::new(format!("⟳  Reroll  ({n} left)")).font(semi(13.5)));
+                    if ui.add_enabled(n>0,b).clicked(){let _=self.tx.send(Msg::Ui(UiCmd::Reroll));}
+                });
+            }
+        });
         ui.add_space(4.0);
         if cs.my_champ > 0 {
-            let (resp, tip) = self.champ_row_with(ui, meta, cs.my_champ, 56.0, true, None, true);
-            if let Some(tip) = tip {
-                resp.on_hover_text(tip);
-            }
-        }
-        if let Some(n) = cs.rerolls {
-            ui.add_space(4.0);
-            let b = egui::Button::new(RichText::new(format!("⟳  Reroll  ({n} left)")).font(semi(13.5)));
-            if ui.add_enabled(n > 0, b).clicked() {
-                let _ = self.tx.send(Msg::Ui(UiCmd::Reroll));
-            }
+            let reasons=recommend(cs.my_champ,&self.cfg).map(|r|r.reasons.join("\n")).unwrap_or_default();
+            self.picker_row(ui,meta,cs.my_champ,true,None,&reasons);
         }
         if cs.bench_enabled && !cs.bench.is_empty() {
-            ui.add_space(14.0);
-            ui.label(RichText::new("Bench").font(bold(18.)).color(ACCENT));
-            ui.add_space(2.0);
-            let mut bench: Vec<_> = cs.bench.iter().map(|cid| (*cid, crate::insights::recommend(meta, &self.cfg, *cid, &cs.teammates))).collect();
+            ui.add_space(10.);
+            let before=self.cfg.bench_mode.clone();
+            ui.horizontal(|ui|{
+                ui.label(RichText::new(format!("Bench   {}",cs.bench.len())).font(bold(18.)).color(ACCENT));
+                ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
+                    egui::ComboBox::from_id_salt("bench-mode").width(135.).selected_text(&before).show_ui(ui,|ui|{
+                        for mode in ["Balanced","Meta","Team","Personal","Challenges","Fun"]{
+                            ui.selectable_value(&mut self.cfg.bench_mode,mode.into(),mode);
+                        }
+                    });
+                });
+            });
+            if before!=self.cfg.bench_mode{self.save_preferences();}
+            ui.small(match self.cfg.bench_mode.as_str(){
+                "Meta"=>"Global champion strength",
+                "Team"=>"Strength, teammate pairings and roles",
+                "Personal"=>"Your results and mastery",
+                "Challenges" if tracked.is_some()=>"Prioritising the selected goal",
+                "Challenges"=>"Unfinished champion goals",
+                "Fun"=>"Favourite champions and saved presets",
+                _=>"Team fit plus your results and mastery",
+            });
+            if self.cfg.bench_mode=="Balanced" {
+                let old=self.cfg.bench_weights;
+                ui.collapsing("Ranking weights",|ui|{
+                    for (i,k) in ["Meta","Team","Personal"].iter().enumerate(){
+                        ui.add(egui::Slider::new(&mut self.cfg.bench_weights[i],0.0..=2.0).text(*k).suffix("×"));
+                    }
+                    if ui.small_button("Reset weights").clicked(){self.cfg.bench_weights=[1.;3];}
+                });
+                if old!=self.cfg.bench_weights{self.save_preferences();}
+            }
+            let mine = recommend(cs.my_champ,&self.cfg);
+            let mut bench: Vec<_> = cs.bench.iter().map(|cid| (*cid, recommend(*cid, &self.cfg))).collect();
             bench.sort_by(|a,b| b.1.as_ref().map(|r|r.score).unwrap_or(f64::NEG_INFINITY).total_cmp(&a.1.as_ref().map(|r|r.score).unwrap_or(f64::NEG_INFINITY)).then(a.0.cmp(&b.0)));
             for (index,(cid,recommendation)) in bench.into_iter().enumerate() {
                 let extra=match (recommendation.as_ref(),mine.as_ref()) {
                     (Some(r),Some(m)) => {let delta=r.score-m.score;Some((format!("{delta:+.1} fit"),if delta>=0.0 {GOOD} else {BAD}))},
                     _ => None,
                 };
-                let (resp,tip)=self.champ_row_with(ui,meta,cid,46.0,false,extra,true);
-                let explanation=recommendation.as_ref().map(|r|format!("Team recommendation score: {:.1} points\nChampion strength: {:+.1} · Pairings: {:+.1} · Team roles: {:+.1}\n{}\n\nHeuristic points, not a predicted win rate. Click to swap.",r.score,r.base,r.synergy,r.composition,r.reasons.join("\n")))
-                    .unwrap_or_else(||"No current statistics for this champion. Click to swap.".into());
-                let explanation=match tip {Some(tip)=>format!("{explanation}\n\n{tip}"),None=>explanation};
-                if resp.on_hover_text(explanation).clicked() {let _=self.tx.send(Msg::Ui(UiCmd::SwapBench(cid)));}
+                let extra=if self.cfg.bench_mode=="Challenges"&&self.cfg.show_champion_challenges{None}else{extra};
+                let explanation=recommendation.as_ref().map(|r|format!("Bench score {:.1}   ·   Strength {:+.1}   ·   Pairings {:+.1}   ·   Roles {:+.1}\n{}",r.score,r.base,r.synergy,r.composition,r.reasons.join("\n")))
+                    .unwrap_or_else(||"No current statistics for this champion.".into());
+                if self.picker_row(ui,meta,cid,false,extra,&explanation).clicked(){
+                    let _=self.tx.send(Msg::Ui(UiCmd::SwapBench(cid)));
+                }
                 if index==0 && recommendation.as_ref().zip(mine.as_ref()).is_some_and(|(r,m)|r.score>m.score) {
-                    ui.label(RichText::new("Best available team fit").font(reg(11.5)).color(GOOD));
+                    ui.label(RichText::new("Highest ranked alternative").font(reg(11.5)).color(GOOD));
                 }
             }
-            ui.label(RichText::new("Fit compares each champion with your pick. Hover for team pairings, role gaps and challenge progress.").font(reg(11.5)).color(FAINT));
+            ui.label(RichText::new("Hover to preview goals and team fit. Click a bench champion to swap.").font(reg(11.5)).color(FAINT));
         }
         if !cs.teammates.is_empty() {
             ui.add_space(14.0);
@@ -788,13 +894,34 @@ impl App {
 
     fn in_game_side(&mut self, ui: &mut Ui, meta: &Arc<Meta>, g: &GameState, cards: &[Badge]) {
         ui.add_space(10.0);
+        self.load_history(false);
         ui.heading("In game");
+        ui.small(format!("Session   {}",crate::collection::record(crate::collection::session(&self.history_records,crate::collection::now_ms()))));
         ui.add_space(4.0);
         if let Some(cid) = g.champ {
             self.champ_row(ui, meta, cid, 50.0, true, Some((format!("Lv {}", g.level), DIM)));
         }
         ui.add_space(6.0);
         ui.label(RichText::new(format!("Next augment: pick {}", g.round)).font(semi(13.5)));
+        let health=self.shared.read().unwrap().scan_health.clone();
+        ui.colored_label(ACCENT,&health.summary);
+        if ui.button(format!("Rescan cards · {}",self.cfg.rescan_hotkey)).clicked(){let _=self.tx.send(Msg::Ui(UiCmd::Rescan));}
+        if !health.inferred.is_empty(){
+            ui.collapsing("Correct inferred picks",|ui|{
+                ui.text_edit_singleline(&mut self.lab.correction);
+                for (index,id) in health.inferred.iter().enumerate(){
+                    let name=id.map(|id|crate::combos::name(meta,id)).unwrap_or("Unknown".into());
+                    egui::ComboBox::from_id_salt(("correct",index)).selected_text(format!("R{} · {name}",index+1)).show_ui(ui,|ui|{
+                        let q=norm(&self.lab.correction);
+                        for row in self.aug_rows.iter().filter(|r|r.key.contains(&q)){
+                            if ui.selectable_label(Some(row.id)==*id,&row.name).clicked(){
+                                let _=self.tx.send(Msg::Ui(UiCmd::Correct{start:health.start,index,id:row.id}));
+                            }
+                        }
+                    });
+                }
+            });
+        }
         let build = if g.build.is_empty() { "unknown".to_string() } else { g.build.join(" + ") };
         ui.label(RichText::new(format!("Build{}: {build}", if g.build_expected { " (expected)" } else { "" })).font(reg(13.0)).color(DIM));
         for (title, value) in &g.advice {
@@ -861,6 +988,16 @@ impl App {
         }
     }
 
+    fn sample_filter(&mut self,ui:&mut Ui){
+        let old=self.cfg.min_sample;
+        egui::ComboBox::from_id_salt("minimum-games").width(112.).selected_text(if old==0{"All samples".into()}else{format!("{old}+ games")}).show_ui(ui,|ui|{
+            for n in [0,100,200,500,1000,5000]{
+                ui.selectable_value(&mut self.cfg.min_sample,n,if n==0{"All samples".into()}else{format!("{n}+ games")});
+            }
+        });
+        if old!=self.cfg.min_sample {self.save_preferences();}
+    }
+
     fn tab_champions(&mut self, ctx: &egui::Context, meta: &Arc<Meta>) {
         egui::SidePanel::left("champ_list")
             .exact_width(330.0)
@@ -868,6 +1005,7 @@ impl App {
             .frame(egui::Frame::none().fill(PANEL).inner_margin(Margin::same(14.0)).stroke(Stroke::new(1.0_f32, BORDER)))
             .show(ctx, |ui| {
                 ui.heading("Champions");
+                self.sample_filter(ui);
                 ui.add_space(5.);
                 ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search champions").desired_width(f32::INFINITY));
                 ui.horizontal(|ui| {
@@ -883,7 +1021,7 @@ impl App {
                 let mut rows: Vec<(u32, Rating, String)> = self
                     .champ_rows
                     .iter()
-                    .filter(|r| q.is_empty() || r.key.contains(&q))
+                    .filter(|r| r.rating.games >= self.cfg.min_sample as f64 && (q.is_empty() || r.key.contains(&q)))
                     .map(|r| (r.cid, r.rating, r.name.clone()))
                     .collect();
                 match self.sort {
@@ -928,6 +1066,18 @@ impl App {
             });
         egui::CentralPanel::default().frame(egui::Frame::none().fill(BG).inner_margin(Margin::same(18.0))).show(ctx, |ui| {
             ui.heading("Augments");
+            if !self.cfg.augment_goal.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(ACCENT, format!("My set · {}/4", self.cfg.augment_goal.len()));
+                    for id in self.cfg.augment_goal.clone() {
+                        if ui.small_button(crate::combos::name(meta,id)).clicked() { self.aug_selected = Some(id); }
+                        if ui.small_button("×").on_hover_text("Remove from set").clicked() {
+                            self.cfg.augment_goal.retain(|v| *v != id);
+                            self.save_preferences();
+                        }
+                    }
+                });
+            }
             ui.add_space(5.);
             ui.horizontal(|ui| {
                 ui.add(egui::TextEdit::singleline(&mut self.aug_search).hint_text("Search augments").desired_width((ui.available_width()-300.).clamp(140.,320.)));
@@ -951,6 +1101,7 @@ impl App {
                     }
                 });
                 ui.checkbox(&mut self.starred, "★ Favourites only");
+                self.sample_filter(ui);
             });
             ui.add_space(4.0);
             let q = norm(&self.aug_search);
@@ -958,6 +1109,7 @@ impl App {
                 .aug_rows
                 .iter()
                 .enumerate()
+                .filter(|(_, r)|r.rating.games>=self.cfg.min_sample as f64)
                 .filter(|(_, r)| !self.starred || self.cfg.augment_stars.contains_key(&r.id))
                 .filter(|(_, r)| self.aug_rarity[r.rarity])
                 .filter(|(_, r)| q.is_empty() || r.key.contains(&q))
@@ -1033,6 +1185,24 @@ impl App {
                 }
             }
         });
+        let tracked = self.cfg.augment_goal.contains(&id);
+        if ui.add_enabled(tracked || self.cfg.augment_goal.len() < 4,
+            egui::Button::new(if tracked { "Remove from my set" } else { "+ Add to my set" })).clicked() {
+            if tracked { self.cfg.augment_goal.retain(|x| *x != id); } else { self.cfg.augment_goal.push(id); }
+            self.save_preferences();
+        }
+        ui.small("Personal goal · no in-game set bonus");
+        let partners = crate::combos::pairs(meta, &[id]);
+        if !partners.is_empty() {
+            ui.label(RichText::new("Possible pairs").font(semi(13.)).color(ACCENT));
+            ui.horizontal_wrapped(|ui| {
+                for pair in partners {
+                    if ui.small_button(crate::combos::name(meta,pair.partner)).on_hover_text(pair.kind).clicked() {
+                        self.aug_selected = Some(pair.partner);
+                    }
+                }
+            });
+        }
         ui.add(egui::Label::new(desc.as_str()).wrap());
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
@@ -1107,6 +1277,7 @@ impl eframe::App for App {
             self.placed = true;
             if let Some(hwnd) = placement::own_window(crate::overlay::COMPANION_TITLE) {
                 placement::restore(hwnd);
+                placement::move_to(hwnd,&self.cfg.companion_monitor);
                 placement::keep_saved(hwnd);
             }
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
@@ -1139,6 +1310,18 @@ impl eframe::App for App {
         let meta = cached.unwrap();
         self.refresh_tables(&meta);
         self.apply_open(&meta);
+        if self.cfg.dashboard {
+            let (ended,playing)={
+                let state=self.shared.read().unwrap();
+                (matches!(state.phase.as_str(),"EndOfGame"|"PreEndOfGame"|"WaitingForStats"|"Lobby"),state.game.is_some())
+            };
+            if self.was_live && self.tab==Tab::ChampSelect && ended{
+                self.tab=Tab::History;
+                self.open_latest();
+                self.was_live=false;
+            }
+            if playing{self.was_live=true;}
+        }
         if std::mem::take(&mut self.shared.write().unwrap().show_champ_select) {
             self.tab = Tab::ChampSelect;
         }
@@ -1150,6 +1333,7 @@ impl eframe::App for App {
             Tab::Settings => self.tab_settings(ctx),
             Tab::History => self.tab_history(ctx, Some(&meta)),
             Tab::Challenges => self.tab_challenges(ctx, Some(&meta)),
+            Tab::Lab => self.tab_lab(ctx, &meta),
             Tab::Changes => self.tab_changes(ctx, &meta),
         }
     }
@@ -1158,16 +1342,10 @@ impl eframe::App for App {
 fn layout_editor(ui: &mut Ui, cfg: &mut Config) -> bool {
     let mut changed = false;
     ui.collapsing("Overlay layout", |ui| {
-        use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
-        let (sw, sh, dpi) = unsafe {
-            (
-                GetSystemMetrics(SM_CXSCREEN) as f32,
-                GetSystemMetrics(SM_CYSCREEN) as f32,
-                windows::Win32::UI::HiDpi::GetDpiForSystem() as f32 / 96.,
-            )
-        };
+        let view = crate::capture::display(&cfg.overlay_monitor).or_else(crate::capture::View::game).unwrap_or_else(crate::capture::View::primary);
+        let (sw, sh, dpi) = (view.width as f32, view.height as f32, view.dpi as f32 / 96.);
         let scale = (ui.available_width().min(500.) / sw).min(240. / sh);
-        ui.label("Drag the F8 panel on this approximate primary screen preview.");
+        ui.label("Drag the F8 panel on the preview. It follows the game window.");
         let (screen, _) = ui.allocate_exact_size(vec2(sw * scale, sh * scale), Sense::hover());
         ui.painter().rect_filled(screen, 4., BG);
         let size = vec2(880., 565.) * (dpi * cfg.panel_scale * scale);

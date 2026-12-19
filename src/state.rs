@@ -44,6 +44,7 @@ pub enum ScanMode {
 #[derive(Default)]
 pub struct ScanCtl {
     pub mode: ScanMode,
+    pub worker: Option<std::thread::Thread>,
     pub meta: Option<Arc<Meta>>,
     pub ratings: Arc<HashMap<u32, AugRating>>,
     /// Augment rounds unlocked by level.
@@ -53,11 +54,14 @@ pub struct ScanCtl {
     pub review_path: Option<std::path::PathBuf>,
     pub owned: Vec<u32>,
     pub enemy: crate::advisor::Opposition,
+    pub goal: Vec<u32>,
     pub stars: HashMap<u32, u8>,
     pub reference: crate::advisor::Reference,
 
     pub build: BuildProfile,
     pub error: Option<String>,
+    pub rescan: bool,
+    pub settings: Option<crate::config::Config>,
 }
 
 fn picks_file() -> std::path::PathBuf {
@@ -65,6 +69,15 @@ fn picks_file() -> std::path::PathBuf {
 }
 
 impl ScanCtl {
+    pub fn set_mode(&mut self, mode: ScanMode) {
+        if self.mode != mode {
+            self.mode = mode;
+            if let Some(worker) = &self.worker {
+                worker.unpark();
+            }
+        }
+    }
+
     pub fn save_picks(&self) {
         if self.journal.start <= 0. {
             return;
@@ -153,9 +166,11 @@ pub struct Shared {
     pub last_champ: Option<u32>,
     pub status: String,
     pub update_status: String,
+    pub mastery: std::collections::HashMap<u32, u32>,
     pub history_account: String,
     pub history_revision: u64,
     pub history_status: String,
+    pub scan_health: ScanHealth,
     pub cards: Vec<Badge>,
     /// Engine asks the UI to jump to the champ select tab.
     pub show_champ_select: bool,
@@ -178,6 +193,10 @@ pub fn repaint() {
 /// Commands from the companion UI to the engine.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum UiCmd {
+    Sleep { until_next: bool },
+    Resume,
+    Rescan,
+    Correct { start: f64, index: usize, id: u32 },
     ReloadSettings,
     CheckUpdates,
     RefreshData,
@@ -211,11 +230,7 @@ impl RelicClock {
     }
 
     pub fn start(&mut self, first_outer: f64, first_inner: f64) {
-        *self = RelicClock {
-            active: true,
-            ready_at: [first_inner, first_outer, first_outer, first_inner],
-            ..*self
-        };
+        *self = RelicClock { active: true, ready_at: [first_inner, first_outer, first_outer, first_inner], ..*self };
         self.marked = [None; 4];
     }
 }
@@ -263,4 +278,12 @@ mod nan_as_null {
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
         Ok(Option::<f64>::deserialize(d)?.unwrap_or(f64::NAN))
     }
+}
+
+#[derive(Default, Debug, Clone, Serialize, Deserialize)]
+pub struct ScanHealth {
+    pub last_ms: u64,
+    pub summary: String,
+    pub start: f64,
+    pub inferred: Vec<Option<u32>>,
 }

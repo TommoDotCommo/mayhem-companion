@@ -64,10 +64,27 @@ pub struct Config {
     pub badge_scale: f32,
     pub panel_scale: f32,
     pub hide_from_capture: bool,
-    /// Negative x = distance from the right edge of the primary screen.
+    /// Negative x = distance from the right edge of the game window.
     pub panel_x: i32,
     pub panel_y: i32,
     pub saved_builds: Vec<(u32, Vec<u32>)>,
+    pub augment_goal: Vec<u32>,
+    pub personal_bench: bool,
+    pub bench_mode: String,
+    pub bench_weights: [f64; 3],
+    pub favorites: Vec<u32>,
+    pub plans: Vec<Plan>,
+    pub min_sample: u32,
+    pub badge_mode: String,
+    pub badge_lines: [bool; 6],
+    pub rescan_hotkey: String,
+    pub performance: String,
+    pub battery_saver: bool,
+    pub idle_updates: bool,
+    pub trim_on_idle: bool,
+    pub dashboard: bool,
+    pub overlay_monitor: String,
+    pub companion_monitor: String,
     pub augment_stars: std::collections::HashMap<u32, u8>,
     pub aramkit: bool,
     pub panel_rows: usize,
@@ -108,22 +125,8 @@ impl Default for Config {
             show_champion_challenges: true,
             close_companion_in_game: true,
             mayhem_queue_ids: vec![2400],
-            tier_cutoffs: Cutoffs {
-                s_plus: 0.035,
-                s: 0.02,
-                a: 0.008,
-                b: -0.01,
-                c: -0.025,
-                d: -0.04,
-            },
-            champion_tier_cutoffs: Cutoffs {
-                s_plus: 0.05,
-                s: 0.03,
-                a: 0.012,
-                b: -0.01,
-                c: -0.025,
-                d: -0.04,
-            },
+            tier_cutoffs: Cutoffs { s_plus: 0.035, s: 0.02, a: 0.008, b: -0.01, c: -0.025, d: -0.04 },
+            champion_tier_cutoffs: Cutoffs { s_plus: 0.05, s: 0.03, a: 0.012, b: -0.01, c: -0.025, d: -0.04 },
             smoothing_games: 300.0,
             champion_smoothing_games: 2000.0,
             scan_cards: true,
@@ -138,6 +141,23 @@ impl Default for Config {
             panel_x: -24,
             panel_y: 140,
             saved_builds: vec![],
+            augment_goal: vec![],
+            personal_bench: true,
+            bench_mode: String::new(),
+            bench_weights: [1.; 3],
+            favorites: vec![],
+            plans: vec![],
+            min_sample: 0,
+            badge_mode: "Standard".into(),
+            badge_lines: [true; 6],
+            rescan_hotkey: "F10".into(),
+            performance: "Balanced".into(),
+            battery_saver: false,
+            idle_updates: true,
+            trim_on_idle: false,
+            dashboard: false,
+            overlay_monitor: String::new(),
+            companion_monitor: String::new(),
             augment_stars: Default::default(),
             aramkit: true,
             panel_rows: 8,
@@ -180,5 +200,41 @@ impl Config {
                 cfg
             }
         }
+    }
+}
+
+/// Share codes contain only this structure, never settings or account data.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Plan {
+    pub name: String,
+    pub champion: u32,
+    #[serde(default)]
+    pub role: String,
+    pub items: Vec<u32>,
+    pub augments: Vec<u32>,
+}
+impl Plan {
+    pub fn code(&self) -> String {
+        use base64::Engine;
+        format!("MAY1-{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(serde_json::to_vec(self).unwrap()))
+    }
+    pub fn decode(input: &str, meta: &crate::model::Meta) -> Result<Self, String> {
+        use base64::Engine;
+        let encoded = input.trim().strip_prefix("MAY1-").filter(|s| s.len() <= 2048).ok_or("Expected a MAY1 share code")?;
+        let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(encoded).map_err(|_| "Invalid share code")?;
+        let plan: Self = serde_json::from_slice(&raw).map_err(|_| "Invalid build data")?;
+        if !["", "Mage", "Tank", "Fighter", "Assassin", "Marksman", "Support"].contains(&plan.role.as_str())
+            || plan.name.chars().count() > 48
+            || plan.name.chars().any(char::is_control)
+            || plan.items.len() > 6
+            || plan.augments.len() > 4
+            || (plan.champion != 0 && !meta.champs.contains_key(&plan.champion.to_string()))
+            || plan.augments.iter().enumerate().any(|(i, id)| plan.augments[..i].contains(id) || !meta.augs.contains_key(&id.to_string()))
+            || plan.items.iter().any(|id| !meta.item_lut.contains_key(&id.to_string()))
+        {
+            return Err("Unsupported champion, item, augment or plan size for this patch".into());
+        }
+        Ok(plan)
     }
 }

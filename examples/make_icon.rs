@@ -66,7 +66,19 @@ fn sample(x: f32, y: f32, small: bool) -> Option<Color> {
     Some(color)
 }
 
-fn render(size: u32) -> RgbaImage {
+// A large crescent and the cyan brand gem remain legible at 16 px.
+fn dormant(x: f32, y: f32, _: bool) -> Option<Color> {
+    if (x - 72.).abs() / 12. + (y - 28.).abs() / 16. <= 1. {
+        return Some([98., 251., 255.]);
+    }
+    if (x - 47.).hypot(y - 52.) < 38. && (x - 67.).hypot(y - 33.) > 32. {
+        return Some(mix([232., 245., 255.], [133., 158., 231.], y / 100.));
+    }
+    ((x - 50.).abs().max(27.) - 27.).hypot((y - 50.).abs().max(27.) - 27.)
+        .le(&23.).then_some([14., 21., 43.])
+}
+
+fn render(size: u32, sample: fn(f32, f32, bool) -> Option<Color>) -> RgbaImage {
     const SS: u32 = 6;
     let step = 100. / (size * SS) as f32;
     RgbaImage::from_fn(size, size, |x, y| {
@@ -89,10 +101,15 @@ fn render(size: u32) -> RgbaImage {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    write_icon("app", sample)?;
+    write_icon("dormant", dormant)
+}
+
+fn write_icon(name: &str, shape: fn(f32, f32, bool) -> Option<Color>) -> Result<(), Box<dyn std::error::Error>> {
     let mut frames = vec![];
     for size in [16, 20, 24, 32, 40, 48, 64, 96, 128, 256] {
-        let image = render(size);
-        if size == 128 {
+        let image = render(size, shape);
+        if size == 128 && name == "app" {
             image.save("assets/app.png")?;
         }
         frames.push(IcoFrame::as_png(
@@ -102,6 +119,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ExtendedColorType::Rgba8,
         )?);
     }
-    IcoEncoder::new(File::create("assets/app.ico")?).encode_images(&frames)?;
+    IcoEncoder::new(File::create(format!("assets/{name}.ico"))?).encode_images(&frames)?;
     Ok(())
 }

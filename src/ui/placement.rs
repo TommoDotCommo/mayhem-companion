@@ -75,8 +75,8 @@ fn read(hwnd: isize) -> Option<Saved> {
     let mut wp = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
     unsafe { GetWindowPlacement(HWND(hwnd as _), &mut wp).ok()? };
     let r = wp.rcNormalPosition;
-    let maximized = wp.showCmd == SW_SHOWMAXIMIZED.0 as u32
-        || (wp.showCmd == SW_SHOWMINIMIZED.0 as u32 && wp.flags.0 & WPF_RESTORETOMAXIMIZED.0 != 0);
+    let maximized =
+        wp.showCmd == SW_SHOWMAXIMIZED.0 as u32 || (wp.showCmd == SW_SHOWMINIMIZED.0 as u32 && wp.flags.0 & WPF_RESTORETOMAXIMIZED.0 != 0);
     Some(Saved { left: r.left, top: r.top, right: r.right, bottom: r.bottom, maximized })
 }
 
@@ -101,4 +101,36 @@ pub fn keep_saved(hwnd: isize) {
             }
         })
         .ok();
+}
+
+pub fn move_to(hwnd: isize, name: &str) {
+    let Some(view) = crate::capture::display(name) else { return };
+    let hwnd = HWND(hwnd as _);
+    unsafe {
+        let mut rect = RECT::default();
+        if GetWindowRect(hwnd, &mut rect).is_err() {
+            return;
+        }
+        let w = (rect.right - rect.left).min(view.width);
+        let h = (rect.bottom - rect.top).min(view.height);
+        if rect.left >= view.x && rect.top >= view.y && rect.right <= view.x + view.width && rect.bottom <= view.y + view.height {
+            return;
+        }
+        let maximized = IsZoomed(hwnd).as_bool();
+        if maximized {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        let _ = SetWindowPos(
+            hwnd,
+            HWND::default(),
+            view.x + (view.width - w) / 2,
+            view.y + (view.height - h) / 2,
+            w,
+            h,
+            SWP_NOACTIVATE | SWP_NOZORDER,
+        );
+        if maximized {
+            let _ = ShowWindow(hwnd, SW_SHOWMAXIMIZED);
+        }
+    }
 }

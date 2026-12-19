@@ -3,6 +3,7 @@
 //! Windows are click-through, never take focus, hidden from screen capture, and only
 //! redrawn when their content changes (no render loop, zero idle cost).
 
+use crate::capture::View;
 use crate::config::Config;
 use crate::model::{Fit, Tier};
 use crate::state::{ordinal, rank_band, Badge, RelicRef};
@@ -46,8 +47,31 @@ pub struct PanelContent {
     pub footer: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Activity {
+    Sleeping,
+    UntilNext,
+    Offline,
+    Lobby,
+    Mayhem,
+}
+
+impl Activity {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Sleeping => "Sleeping · Resume from tray",
+            Self::UntilNext => "Paused until next game",
+            Self::Offline => "Dormant · Waiting for League",
+            Self::Lobby => "Dormant · Waiting for Mayhem",
+            Self::Mayhem => "Active · ARAM Mayhem",
+        }
+    }
+}
+
 pub enum OverlayCmd {
-    Layout(i32, i32, f32, f32),
+    Activity(Activity),
+    FollowGame,
+    Configure(Box<Config>),
     Badges(Vec<Badge>),
     Panel(Option<PanelContent>),
     /// Some(show) or None = toggle.
@@ -146,6 +170,8 @@ unsafe impl Sync for TrayData {}
 static TRAY: std::sync::OnceLock<TrayData> = std::sync::OnceLock::new();
 const WM_APP_TRAY: u32 = WM_APP + 2;
 const WM_APP_TRAY_FWD: u32 = WM_APP + 3;
+const WM_APP_RESTORE_TRAY: u32 = WM_APP + 4;
+static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 
 unsafe fn add_tray(hinst: HINSTANCE) -> Option<HWND> {
     let hwnd = CreateWindowExW(
@@ -163,25 +189,32 @@ unsafe fn add_tray(hinst: HINSTANCE) -> Option<HWND> {
         None,
     )
     .ok()?;
-    // Load the matching small-icon frame from the same resource Explorer uses.
-    let size = GetSystemMetrics(SM_CXSMICON);
-    let handle = LoadImageW(hinst, PCWSTR(1usize as *const u16), IMAGE_ICON, size, size, LR_SHARED).ok()?;
-    let icon = HICON(handle.0);
-    let mut nid = NOTIFYICONDATAW {
+    let nid = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: hwnd,
         uID: 1,
         uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
         uCallbackMessage: WM_APP_TRAY,
-        hIcon: icon,
         ..Default::default()
     };
-    for (i, c) in "Mayhem Companion".encode_utf16().enumerate() {
-        nid.szTip[i] = c;
-    }
-    let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+    TASKBAR_CREATED.store(RegisterWindowMessageW(w!("TaskbarCreated")), Ordering::Relaxed);
     let _ = TRAY.set(TrayData(nid));
+    update_tray(hinst, Activity::Offline, NIM_ADD);
     Some(hwnd)
+}
+
+unsafe fn update_tray(hinst: HINSTANCE, activity: Activity, action: NOTIFY_ICON_MESSAGE) {
+    let Some(tray) = TRAY.get() else { return };
+    let mut nid = tray.0;
+    let size = GetSystemMetrics(SM_CXSMICON);
+    let id = if activity == Activity::Mayhem { 1usize } else { 2 };
+    if let Ok(handle) = LoadImageW(hinst, PCWSTR(id as *const u16), IMAGE_ICON, size, size, LR_SHARED) {
+        nid.hIcon = HICON(handle.0);
+    }
+    for (slot, c) in nid.szTip.iter_mut().zip(format!("Mayhem Companion — {}", activity.label()).encode_utf16()) {
+        *slot = c;
+    }
+    let _ = Shell_NotifyIconW(action, &nid);
 }
 
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
@@ -219,10 +252,22 @@ fn set_autostart(on: bool) {
     }
 }
 
-unsafe fn tray_menu(hwnd: HWND) -> u32 {
+unsafe fn tray_menu(hwnd: HWND, activity: Activity) -> u32 {
     let Ok(menu) = CreatePopupMenu() else { return 0 };
+    let label = windows::core::HSTRING::from(activity.label());
+    let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, &label);
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+    let usage = windows::core::HSTRING::from(crate::runtime::usage());
+    let _ = AppendMenuW(menu, MF_GRAYED, 0, &usage);
+    if matches!(activity, Activity::Sleeping | Activity::UntilNext) {
+        let _ = AppendMenuW(menu, MF_STRING, 7, w!("Resume now"));
+    } else {
+        let _ = AppendMenuW(menu, MF_STRING, 5, w!("Sleep until I resume"));
+        let _ = AppendMenuW(menu, MF_STRING, 6, w!("Pause until next game"));
+    }
     let _ = AppendMenuW(menu, MF_STRING, 1, w!("Open companion"));
-    let _ = AppendMenuW(menu, MF_STRING, 2, w!("Show / hide in-game panel"));
+    let flags = if activity == Activity::Mayhem { MF_STRING } else { MF_GRAYED };
+    let _ = AppendMenuW(menu, flags, 2, w!("Show / hide in-game panel"));
     let flags = if autostart_enabled() { MF_STRING | MF_CHECKED } else { MF_STRING };
     let _ = AppendMenuW(menu, flags, 3, w!("Start with Windows"));
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -258,6 +303,9 @@ pub fn parse_hotkey(text: &str) -> Option<(u32, u32)> {
         };
     }
     let vk = if let Some(n) = key.strip_prefix('f').and_then(|n| n.parse::<u32>().ok()) {
+        if !(1..=24).contains(&n) {
+            return None;
+        }
         0x6F + n
     } else {
         match key.as_str() {
@@ -269,7 +317,7 @@ pub fn parse_hotkey(text: &str) -> Option<(u32, u32)> {
             "pageup" => 0x21,
             "pagedown" => 0x22,
             "`" => 0xC0,
-            k if k.len() == 1 => k.to_ascii_uppercase().chars().next()? as u32,
+            k if k.len() == 1 && k.as_bytes()[0].is_ascii_alphanumeric() => k.to_ascii_uppercase().chars().next()? as u32,
             _ => return None,
         }
     };
@@ -331,15 +379,7 @@ impl Painter {
         if !self.formats.contains_key(&key) {
             let f = self
                 .dw
-                .CreateTextFormat(
-                    w!("Segoe UI"),
-                    None,
-                    weight,
-                    DWRITE_FONT_STYLE_NORMAL,
-                    DWRITE_FONT_STRETCH_NORMAL,
-                    size,
-                    w!("en-us"),
-                )
+                .CreateTextFormat(w!("Segoe UI"), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))
                 .expect("text format");
             let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
             self.formats.insert(key, f);
@@ -378,9 +418,21 @@ struct Layer {
     rect: (i32, i32, i32, i32),
 }
 
+impl Drop for Layer {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyWindow(self.hwnd);
+        }
+    }
+}
+
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg == WM_NCHITTEST {
         return LRESULT(HTTRANSPARENT as isize);
+    }
+    if msg >= 0xc000 && msg == TASKBAR_CREATED.load(Ordering::Relaxed) && TRAY.get().is_some_and(|tray| tray.0.hWnd == hwnd) {
+        let _ = PostThreadMessageW(GetCurrentThreadId(), WM_APP_RESTORE_TRAY, wp, lp);
+        return LRESULT(0);
     }
     if msg == WM_APP_TRAY {
         let _ = PostThreadMessageW(GetCurrentThreadId(), WM_APP_TRAY_FWD, wp, lp);
@@ -392,18 +444,124 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 struct Overlay {
     cfg: Config,
     hinst: HINSTANCE,
-    painter: Painter,
+    painter: Option<Painter>,
+    activity: Activity,
+    raise_timer: usize,
+    relic_timer: usize,
+    game_keys: Vec<(i32, String)>,
     badges: Vec<Layer>,
     panel: Option<Layer>,
     panel_content: Option<PanelContent>,
     panel_shown: bool,
     dpi_scale: f32,
+    view: View,
+    follow: bool,
+    suspended: bool,
     relics: RelicRef,
     relic_layer: Option<Layer>,
     relic_key: String,
 }
 
+fn game_bindings(cfg: &Config) -> Vec<(i32, String)> {
+    let mut keys = vec![(1, cfg.panel_hotkey.clone()), (4, cfg.capture_hotkey.clone()), (5, cfg.rescan_hotkey.clone())];
+    keys.extend(cfg.relic_hotkeys.iter().take(4).enumerate().map(|(i, k)| (11 + i as i32, k.clone())));
+    keys
+}
+
+unsafe fn register_key(id: i32, combo: &str) {
+    if combo.trim().is_empty() {
+        return;
+    }
+    match parse_hotkey(combo) {
+        Some((m, vk)) => {
+            if RegisterHotKey(HWND::default(), id, HOT_KEY_MODIFIERS(m), vk).is_err() {
+                log::error!("hotkey {combo} is taken by another app; change it in config.json");
+            }
+        }
+        None => log::error!("can't parse hotkey {combo}"),
+    }
+}
+
 impl Overlay {
+    fn new(cfg: Config, hinst: HINSTANCE, relics: RelicRef, game_keys: Vec<(i32, String)>, dpi_scale: f32) -> Self {
+        Self {
+            cfg,
+            hinst,
+            painter: None,
+            activity: Activity::Offline,
+            raise_timer: 0,
+            relic_timer: 0,
+            game_keys,
+            badges: vec![],
+            panel: None,
+            panel_content: None,
+            panel_shown: false,
+            dpi_scale,
+            view: View::primary(),
+            follow: false,
+            suspended: false,
+            relics,
+            relic_layer: None,
+            relic_key: String::new(),
+        }
+    }
+
+    unsafe fn start_rendering(&mut self) -> windows::core::Result<()> {
+        let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+        let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+        let rt = d2d.CreateDCRenderTarget(&rt_props())?;
+        rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        self.painter = Some(Painter { rt, dw, formats: HashMap::new() });
+        self.raise_timer = SetTimer(HWND::default(), 0, 1500, None);
+        self.relic_timer = SetTimer(HWND::default(), 0, 200, None);
+        if !capturing() {
+            for (id, combo) in &self.game_keys {
+                register_key(*id, combo);
+            }
+        }
+        Ok(())
+    }
+
+    unsafe fn set_activity(&mut self, next: Activity) {
+        if next == self.activity {
+            return;
+        }
+        if next == Activity::Mayhem {
+            if let Err(e) = self.start_rendering() {
+                log::error!("overlay unavailable: {e}");
+                return;
+            }
+        } else if self.activity == Activity::Mayhem {
+            for timer in [self.raise_timer, self.relic_timer] {
+                let _ = KillTimer(HWND::default(), timer);
+            }
+            self.raise_timer = 0;
+            self.relic_timer = 0;
+            for (id, _) in &self.game_keys {
+                let _ = UnregisterHotKey(HWND::default(), *id);
+            }
+            self.badges.clear();
+            self.panel = None;
+            self.panel_shown = false;
+            self.panel_content = None;
+            self.relic_layer = None;
+            self.relic_key.clear();
+            self.follow = false;
+            self.suspended = false;
+            self.view = View::primary();
+            self.dpi_scale = self.view.dpi as f32 / 96.;
+            self.painter = None;
+            crate::scan::OWN_WINDOWS.lock().unwrap().clear();
+        }
+        if self.activity == Activity::Mayhem && self.cfg.trim_on_idle {
+            crate::runtime::trim();
+        }
+        crate::runtime::ACTIVE.store(next == Activity::Mayhem, Ordering::Relaxed);
+        self.activity = next;
+        log::info!("service: {}", next.label());
+        update_tray(self.hinst, next, NIM_MODIFY);
+    }
+
     unsafe fn new_layer(&self) -> Layer {
         let hwnd = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
@@ -451,12 +609,8 @@ impl Overlay {
                     cap.insert(layer.hwnd.0 as isize, (x, y, w, h, px));
                 }
             }
-            let blend = BLENDFUNCTION {
-                BlendOp: AC_SRC_OVER as u8,
-                BlendFlags: 0,
-                SourceConstantAlpha: 255,
-                AlphaFormat: AC_SRC_ALPHA as u8,
-            };
+            let blend =
+                BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
             let _ = UpdateLayeredWindow(
                 layer.hwnd,
                 screen,
@@ -501,6 +655,29 @@ impl Overlay {
 
     // ---- tier badges above the augment cards
 
+    unsafe fn sync_view(&mut self) {
+        if !self.follow {
+            return;
+        }
+        let next = View::game();
+        if next == Some(self.view) && !self.suspended || next.is_none() && self.suspended {
+            return;
+        }
+        self.suspended = next.is_none();
+        self.set_badges(&[]);
+        self.relic_layer = None;
+        self.relic_key.clear();
+        self.panel = None;
+        crate::scan::OWN_WINDOWS.lock().unwrap().clear();
+        if let Some(view) = next {
+            self.view = view;
+            self.dpi_scale = view.dpi as f32 / 96.;
+            if self.panel_shown {
+                self.render_panel();
+            }
+        }
+    }
+
     unsafe fn set_badges(&mut self, badges: &[Badge]) {
         while self.badges.len() < badges.len() {
             let layer = self.new_layer();
@@ -532,7 +709,7 @@ impl Overlay {
                 }
                 continue;
             };
-            let p = &mut self.painter;
+            let Some(p) = self.painter.as_mut() else { return };
             let pad = u * 0.55;
             let tier_t = p.text(b.tier.label(), u * 1.25, DWRITE_FONT_WEIGHT_BOLD);
             let shard = crate::advisor::shard(b.aug_id).is_some();
@@ -551,8 +728,12 @@ impl Overlay {
             };
             let sub = if shard { "estimate".into() } else { sub };
             let sub_t = p.text(&sub, u * 0.62, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-            let rank_t = b.rank.map(|(r, of)| (p.text(&ordinal(r), u * 1.0, DWRITE_FONT_WEIGHT_BOLD), p.text(&format!("of {of}"), u * 0.62, DWRITE_FONT_WEIGHT_SEMI_BOLD)));
-            let fit_t = b.fit.as_ref().map(|(f, cats)| {
+            let lines = self.cfg.badge_lines;
+            let compact = self.cfg.badge_mode == "Compact";
+            let rank_t = b.rank.filter(|_| lines[0]).map(|(r, of)| {
+                (p.text(&ordinal(r), u * 1.0, DWRITE_FONT_WEIGHT_BOLD), p.text(&format!("of {of}"), u * 0.62, DWRITE_FONT_WEIGHT_SEMI_BOLD))
+            });
+            let fit_t = b.fit.as_ref().filter(|_| lines[1] && !compact).map(|(f, cats)| {
                 let head = match f {
                     Fit::Fits => "✓ FITS BUILD",
                     Fit::Off => "✗ OFF-BUILD",
@@ -567,8 +748,25 @@ impl Overlay {
             let content_w = tier_w + pad + wr_t.w.max(sub_t.w) + pad * 2.0 + rank_w;
             let fit_w = fit_t.as_ref().map(|(_, t)| t.w + 2.0 * pad).unwrap_or(0.0);
             let w = card_w.max(content_w).max(fit_w).ceil();
-            let notes: Vec<_> =
-                b.note.split(" · ").filter(|s| !s.is_empty()).map(|s| p.text(s, u * 0.67, DWRITE_FONT_WEIGHT_SEMI_BOLD)).collect();
+            let notes: Vec<_> = b
+                .note
+                .split(" · ")
+                .filter(|s| {
+                    !s.is_empty()
+                        && !compact
+                        && if s.starts_with("Pair") || s.starts_with("My set") {
+                            lines[2]
+                        } else if s.starts_with("★") {
+                            lines[3]
+                        } else if s.starts_with("ARAMKit") || s.starts_with("Low sample") || s.ends_with(" games") {
+                            lines[4]
+                        } else {
+                            lines[5]
+                        }
+                })
+                .take(if self.cfg.badge_mode == "Detailed" { 6 } else { 3 })
+                .map(|s| p.text(s, u * 0.67, DWRITE_FONT_WEIGHT_SEMI_BOLD))
+                .collect();
             let note_h = notes.len() as f32 * u * 0.95;
             let h = (note_h + row1 + row2 + 6.0 + if row2 > 0.0 { 3.0 } else { 0.0 }).ceil();
             let x = (b.x + b.w / 2.0 - w / 2.0) as i32;
@@ -581,7 +779,7 @@ impl Overlay {
                 _ => tier.rgb(),
             };
             let band = b.rank.map(|(r, of)| rank_band(r, of)).unwrap_or(0);
-            Self::present(p, layer, x, y, w as i32, h as i32, |p| {
+            Self::present(p, layer, x + self.view.x, y + self.view.y, w as i32, h as i32, |p| {
                 p.fill(0.5, 0.5, w - 1.0, h - 1.0, 7.0, BG, 0.95);
                 // tier block
                 p.fill(3.0, 3.0, tier_w, row1, 5.0, tier.rgb(), 1.0);
@@ -630,6 +828,9 @@ impl Overlay {
     // ---- the F8 panel
 
     unsafe fn render_panel(&mut self) {
+        if self.suspended {
+            return;
+        }
         let Some(c) = self.panel_content.clone() else {
             if let Some(l) = self.panel.as_mut() {
                 Self::show(l, false);
@@ -640,10 +841,10 @@ impl Overlay {
         if self.panel.is_none() {
             self.panel = Some(self.new_layer());
         }
-        let p = &mut self.painter;
-        let s = (15.0 * self.dpi_scale * self.cfg.panel_scale)
-            .min(GetSystemMetrics(SM_CXSCREEN) as f32 / 78.)
-            .min(GetSystemMetrics(SM_CYSCREEN) as f32 / 42.);
+        let Some(p) = self.painter.as_mut() else { return };
+        let view = crate::capture::display(&self.cfg.overlay_monitor).unwrap_or(self.view);
+        let dpi = view.dpi as f32 / 96.;
+        let s = (15.0 * dpi * self.cfg.panel_scale).min(view.width as f32 / 78.).min(view.height as f32 / 42.);
         let pad = s;
         let title = p.text(&c.title, s * 1.45, DWRITE_FONT_WEIGHT_BOLD);
         let sub = p.text(&c.subtitle, s * 0.85, DWRITE_FONT_WEIGHT_NORMAL);
@@ -671,11 +872,8 @@ impl Overlay {
                     )
                 })
                 .collect();
-            let avoid: Vec<_> = col
-                .avoid
-                .iter()
-                .map(|(t, n)| p.text(&format!("✗ {}  {n}", t.label()), s * 0.8, DWRITE_FONT_WEIGHT_NORMAL))
-                .collect();
+            let avoid: Vec<_> =
+                col.avoid.iter().map(|(t, n)| p.text(&format!("✗ {}  {n}", t.label()), s * 0.8, DWRITE_FONT_WEIGHT_NORMAL)).collect();
             let name_w = rows.iter().map(|r| r.2.w).fold(0.0, f32::max);
             let wr_w = rows.iter().map(|r| r.3.w).fold(0.0, f32::max);
             let w = (s * 1.9 + name_w + s * 0.8 + wr_w).max(avoid.iter().map(|a| a.w).fold(head.w, f32::max));
@@ -695,19 +893,25 @@ impl Overlay {
         let max_avoid = cols.iter().map(|c| c.avoid.len()).max().unwrap_or(0) as f32;
         let inner_w = cols_w.max(title.w + s + sub.w).max(builds_w).max(footer.w);
         let w = (inner_w + 2.0 * pad).ceil();
-        let h = (pad + title.h + s * 0.5 + s * 1.3 + max_rows * row_h + max_avoid * s * 1.15 + s * 0.6
+        let h = (pad
+            + title.h
+            + s * 0.5
+            + s * 1.3
+            + max_rows * row_h
+            + max_avoid * s * 1.15
+            + s * 0.6
             + builds.len() as f32 * s * 1.35
             + s * 0.5
             + footer.h
             + pad)
             .ceil();
-        let (sw, _) = (GetSystemMetrics(SM_CXSCREEN), 0);
+        let (sw, _) = (view.width, 0);
         let x = if self.cfg.panel_x < 0 { sw - w as i32 + self.cfg.panel_x } else { self.cfg.panel_x };
-        let y = (self.cfg.panel_y as f32 * self.dpi_scale) as i32;
+        let y = (self.cfg.panel_y as f32 * dpi) as i32;
         let x = x.clamp(0, (sw - w as i32).max(0));
-        let y = y.clamp(0, (GetSystemMetrics(SM_CYSCREEN) - h as i32).max(0));
+        let y = y.clamp(0, (view.height - h as i32).max(0));
         let layer = self.panel.as_mut().unwrap();
-        Self::present(p, layer, x, y, w as i32, h as i32, |p| {
+        Self::present(p, layer, x + view.x, y + view.y, w as i32, h as i32, |p| {
             p.fill(0.5, 0.5, w - 1.0, h - 1.0, 8.0, BG, 0.94);
             p.stroke(0.5, 0.5, w - 1.0, h - 1.0, 8.0, [0x2a, 0x33, 0x40], 1.0);
             let mut y = pad;
@@ -761,6 +965,10 @@ impl Overlay {
     // ---- heal relic timers, on the minimap over each relic
 
     unsafe fn render_relics(&mut self) {
+        self.sync_view();
+        if self.suspended {
+            return;
+        }
         let c = *self.relics.lock().unwrap();
         let minimap = self.cfg.relic_minimap.map(|m| (m[0], m[1], m[2])).or(c.minimap);
         match minimap.filter(|_| c.active) {
@@ -807,13 +1015,13 @@ impl Overlay {
         if self.relic_layer.is_none() {
             self.relic_layer = Some(self.new_layer());
         }
-        let p = &mut self.painter;
+        let Some(p) = self.painter.as_mut() else { return };
         let s = (ms * 0.042).clamp(11.0, 28.0) * self.cfg.panel_scale;
         let texts: Vec<Option<(Text, f64)>> =
             labels.iter().map(|l| l.as_ref().map(|(t, rem)| (p.text(t, s, DWRITE_FONT_WEIGHT_BOLD), *rem))).collect();
         let size = ms.round() as i32;
         let layer = self.relic_layer.as_mut().unwrap();
-        Self::present(p, layer, mx.round() as i32, my.round() as i32, size, size, |p| {
+        Self::present(p, layer, self.view.x + mx.round() as i32, self.view.y + my.round() as i32, size, size, |p| {
             for (i, t) in texts.iter().enumerate() {
                 let Some((t, rem)) = t else { continue };
                 let (cx, cy) = (RELIC_UV[i].0 * ms, RELIC_UV[i].1 * ms);
@@ -855,14 +1063,45 @@ impl Overlay {
 
     unsafe fn handle(&mut self, cmd: OverlayCmd) {
         match cmd {
-            OverlayCmd::Layout(x, y, panel, badges) => {
-                self.cfg.panel_x = x;
-                self.cfg.panel_y = y;
-                self.cfg.panel_scale = panel;
-                self.cfg.badge_scale = badges;
+            OverlayCmd::Activity(next) => self.set_activity(next),
+            OverlayCmd::Configure(cfg) => {
+                let keys = game_bindings(&cfg);
+                if !capturing() {
+                    if self.cfg.companion_hotkey != cfg.companion_hotkey
+                        || self.cfg.quit_hotkey != cfg.quit_hotkey
+                        || keys != self.game_keys
+                    {
+                        for id in [2, 3] {
+                            let _ = UnregisterHotKey(HWND::default(), id);
+                        }
+                        if self.activity == Activity::Mayhem {
+                            for (id, _) in &self.game_keys {
+                                let _ = UnregisterHotKey(HWND::default(), *id);
+                            }
+                            for (id, key) in &keys {
+                                register_key(*id, key);
+                            }
+                        }
+                        register_key(2, &cfg.companion_hotkey);
+                        register_key(3, &cfg.quit_hotkey);
+                    }
+                }
+                self.game_keys = keys;
+                self.cfg = *cfg;
                 self.render_panel();
             }
-            OverlayCmd::Badges(b) => self.set_badges(&b),
+            // Ignore any final scanner results queued just as the game ended.
+            _ if self.activity != Activity::Mayhem => {}
+            OverlayCmd::FollowGame => {
+                self.follow = true;
+                self.sync_view();
+            }
+            OverlayCmd::Badges(b) => {
+                self.sync_view();
+                if !self.suspended {
+                    self.set_badges(&b);
+                }
+            }
             OverlayCmd::Panel(c) => {
                 self.panel_content = c;
                 if self.panel_shown {
@@ -892,57 +1131,22 @@ unsafe fn run(cfg: Config, rx: Receiver<OverlayCmd>, tid: Arc<AtomicU32>, relics
     tid.store(GetCurrentThreadId(), Ordering::Release);
 
     let hinst: HINSTANCE = GetModuleHandleW(None)?.into();
-    let class = WNDCLASSW {
-        lpfnWndProc: Some(wndproc),
-        hInstance: hinst,
-        lpszClassName: w!("AramOverlayLayer"),
-        ..Default::default()
-    };
+    let class = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: hinst, lpszClassName: w!("AramOverlayLayer"), ..Default::default() };
     RegisterClassW(&class);
 
-    let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
-    let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-    let rt = d2d.CreateDCRenderTarget(&rt_props())?;
-    rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-
     let dpi_scale = GetDpiForSystem() as f32 / 96.0;
-    let hotkeys = [
-        (1, cfg.panel_hotkey.clone()),
-        (2, cfg.companion_hotkey.clone()),
-        (3, cfg.quit_hotkey.clone()),
-        (4, cfg.capture_hotkey.clone()),
-    ];
-    let relic_keys: Vec<(i32, String)> =
-        cfg.relic_hotkeys.iter().take(4).enumerate().map(|(i, k)| (11 + i as i32, k.clone())).collect();
     let debug = capturing();
-    for (id, combo) in hotkeys.iter().chain(relic_keys.iter()).filter(|_| !debug) {
-        match parse_hotkey(combo) {
-            Some((m, vk)) => {
-                if RegisterHotKey(HWND::default(), *id, HOT_KEY_MODIFIERS(m), vk).is_err() {
-                    log::error!("hotkey {combo} is taken by another app; change it in config.json");
-                }
-            }
-            None => log::error!("can't parse hotkey {combo}"),
-        }
+    let game_keys = game_bindings(&cfg);
+    if !debug {
+        register_key(2, &cfg.companion_hotkey);
+        register_key(3, &cfg.quit_hotkey);
     }
-    // thread timers (no window) get IDs assigned by Windows: keep the ones it returns
-    let raise_timer = SetTimer(HWND::default(), 0, 1500, None);
-    let relic_timer = SetTimer(HWND::default(), 0, 200, None); // relic tick; redraws only when a digit changes
     let tray = if debug { Default::default() } else { add_tray(hinst) };
 
-    let mut ov = Overlay {
-        cfg,
-        hinst,
-        painter: Painter { rt, dw, formats: HashMap::new() },
-        badges: vec![],
-        panel: None,
-        panel_content: None,
-        panel_shown: false,
-        dpi_scale,
-        relics,
-        relic_layer: None,
-        relic_key: String::new(),
-    };
+    let mut ov = Overlay::new(cfg, hinst, relics, game_keys, dpi_scale);
+    if debug {
+        ov.handle(OverlayCmd::Activity(Activity::Mayhem));
+    }
     while let Ok(cmd) = rx.try_recv() {
         ov.handle(cmd);
     }
@@ -957,26 +1161,30 @@ unsafe fn run(cfg: Config, rx: Receiver<OverlayCmd>, tid: Arc<AtomicU32>, relics
                 1 => ov.handle(OverlayCmd::PanelVisible(None)),
                 2 => toggle_companion(),
                 3 => quit(),
-                4 => crate::diagnostics::REQUESTED.store(true, Ordering::Relaxed),
+                4 if ov.activity == Activity::Mayhem => crate::diagnostics::REQUESTED.store(true, Ordering::Relaxed),
+                5 if ov.activity == Activity::Mayhem => crate::runtime::send(crate::state::UiCmd::Rescan),
                 id @ 11..=14 => ov.mark_relic(id - 11),
                 _ => {}
             },
+            WM_APP_RESTORE_TRAY => update_tray(hinst, ov.activity, NIM_ADD),
             WM_APP_TRAY_FWD => match (msg.lParam.0 as u32) & 0xffff {
                 WM_LBUTTONUP => ensure_companion(),
                 WM_RBUTTONUP => {
-                    let cmd = tray.map(|h| tray_menu(h)).unwrap_or(0);
+                    let cmd = tray.map(|h| tray_menu(h, ov.activity)).unwrap_or(0);
                     match cmd {
                         1 => ensure_companion(),
                         2 => ov.handle(OverlayCmd::PanelVisible(None)),
                         3 => set_autostart(!autostart_enabled()),
                         4 => quit(),
+                        5 | 6 => crate::runtime::send(crate::state::UiCmd::Sleep { until_next: cmd == 6 }),
+                        7 => crate::runtime::send(crate::state::UiCmd::Resume),
                         _ => {}
                     }
                 }
                 _ => {}
             },
-            WM_TIMER if msg.wParam.0 == relic_timer => ov.render_relics(),
-            WM_TIMER if msg.wParam.0 == raise_timer => {
+            WM_TIMER if msg.wParam.0 == ov.relic_timer => ov.render_relics(),
+            WM_TIMER if msg.wParam.0 == ov.raise_timer => {
                 // borderless games can push themselves above us; reassert topmost
                 for l in ov.badges.iter().chain(ov.panel.iter()).chain(ov.relic_layer.iter()) {
                     if l.visible {
@@ -991,4 +1199,39 @@ unsafe fn run(cfg: Config, rx: Receiver<OverlayCmd>, tid: Arc<AtomicU32>, relics
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dormant_releases_renderer_and_timers_and_can_wake_again() {
+        unsafe {
+            // No tray, visible windows or registered keys in this test.
+            let hinst = GetModuleHandleW(None).unwrap().into();
+            let mut ov = Overlay::new(Config::default(), hinst, Default::default(), vec![], 1.);
+            assert!(ov.painter.is_none());
+            for idle in [Activity::Lobby, Activity::Offline] {
+                ov.handle(OverlayCmd::Activity(Activity::Mayhem));
+                assert!(ov.painter.is_some());
+                assert_ne!(ov.raise_timer, 0);
+                assert_ne!(ov.relic_timer, 0);
+                let timer = ov.relic_timer;
+                ov.handle(OverlayCmd::Activity(Activity::Mayhem));
+                assert_eq!(timer, ov.relic_timer);
+                ov.handle(OverlayCmd::Panel(Some(PanelContent::default())));
+                ov.handle(OverlayCmd::Activity(idle));
+                ov.handle(OverlayCmd::PanelVisible(Some(true)));
+                assert_eq!((ov.raise_timer, ov.relic_timer), (0, 0));
+                assert!(ov.painter.is_none() && ov.panel_content.is_none() && !ov.panel_shown);
+                assert!(ov.activity.label().starts_with("Dormant"));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+pub fn test_handle() -> OverlayHandle {
+    OverlayHandle { tx: channel().0, tid: Default::default() }
 }

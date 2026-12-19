@@ -159,3 +159,37 @@ mod schema_tests {
         assert!(serde_json::from_value::<Meta>(json!({})).unwrap().patch_changes.hero_risers.is_empty());
     }
 }
+
+/// A bounded familiarity adjustment, expressed in the same points as team fit.
+/// Shrink champion results toward their global rate with 24 prior games.
+pub fn personalize(r: &mut Recommendation, record: crate::history::Summary, global: f64, mastery: Option<u32>) {
+    let results = if record.games >= 3 {
+        ((record.wins as f64 - global * record.games as f64) / (record.games as f64 + 24.) * 16.).clamp(-3., 3.)
+    } else { 0. };
+    let comfort = f64::from(mastery.unwrap_or(0).min(10)) * 0.1;
+    r.score += results + comfort;
+    if record.games > 0 {
+        r.reasons.push(format!("Your record {}W / {}L ({results:+.1} pts){}", record.wins, record.games-record.wins,
+            if record.games < 3 { " · need 3 games" } else { "" }));
+    } else {
+        r.reasons.push("No Mayhem games saved for this champion".into());
+    }
+    if let Some(level) = mastery {
+        r.reasons.push(format!("Mastery {level} ({comfort:+.1} pts)"));
+    }
+}
+
+#[test]
+fn personal_scores_are_bounded_and_cold_start_is_neutral() {
+    use crate::history::Summary;
+    let score = |games,wins,level| {
+        let mut r=Recommendation::default();
+        personalize(&mut r, Summary{games,wins,..Default::default()}, 0.5, level);
+        r.score
+    };
+    assert_eq!(score(2,2,None),0.);
+    assert_eq!(score(0,0,Some(52)),1.);
+    assert_eq!(score(100,100,Some(10)),4.);
+    assert_eq!(score(100,0,None),-3.);
+    assert!(score(3,3,None)<score(9,9,None));
+}

@@ -69,26 +69,46 @@ pub fn spawn(league_dir: String, tx: Sender<crate::engine::Msg>) {
     std::thread::Builder::new()
         .name("lcu".into())
         .spawn(move || {
-            let mut connected = false;
             loop {
-                if let Some(lcu) = Lcu::from_lockfile(&league_dir) {
-                    match listen(&lcu, &tx) {
-                        Ok(()) => {}
-                        Err(e) => log::debug!("lcu websocket: {e}"),
-                    }
-                    connected = true;
+                let Some(lcu) = Lcu::from_lockfile(&league_dir) else {
+                    wait_for_client(&league_dir);
+                    continue;
+                };
+                let mut connected = false;
+                if let Err(e) = listen(&lcu, &tx, &mut connected) {
+                    log::debug!("lcu websocket: {e}");
                 }
                 if connected {
-                    connected = false;
                     let _ = tx.send(crate::engine::Msg::Lcu(LcuEvent::Disconnected));
                 }
+                // A partially written or stale lockfile must not cause a busy loop.
                 std::thread::sleep(Duration::from_secs(2));
             }
         })
         .expect("spawn lcu");
 }
 
-fn listen(lcu: &Lcu, tx: &Sender<crate::engine::Msg>) -> Result<(), String> {
+// Arm the directory notification before checking again so a launch cannot be lost.
+fn wait_for_client(dir: &str) {
+    use windows::Win32::Foundation::WAIT_OBJECT_0;
+    use windows::Win32::Storage::FileSystem::*;
+    use windows::Win32::System::Threading::{WaitForSingleObject, INFINITE};
+    let path = PathBuf::from(dir).join("lockfile");
+    let name = windows::core::HSTRING::from(dir);
+    unsafe {
+        if let Ok(handle) = FindFirstChangeNotificationW(&name, false, FILE_NOTIFY_CHANGE_FILE_NAME) {
+            let ready = path.exists() || WaitForSingleObject(handle, INFINITE) == WAIT_OBJECT_0;
+            let _ = FindCloseChangeNotification(handle);
+            if ready && (!path.exists() || Lcu::from_lockfile(dir).is_some()) {
+                return;
+            }
+        }
+    }
+    // Missing installation, unsupported filesystem, or incomplete lockfile.
+    std::thread::sleep(Duration::from_secs(3));
+}
+
+fn listen(lcu: &Lcu, tx: &Sender<crate::engine::Msg>, connected: &mut bool) -> Result<(), String> {
     let mut req = format!("wss://127.0.0.1:{}/", lcu.port).into_client_request().map_err(|e| e.to_string())?;
     req.headers_mut().insert("Authorization", lcu.auth.parse().map_err(|_| "auth header")?);
     let tcp = TcpStream::connect(("127.0.0.1", lcu.port)).map_err(|e| e.to_string())?;
@@ -101,6 +121,7 @@ fn listen(lcu: &Lcu, tx: &Sender<crate::engine::Msg>) -> Result<(), String> {
     log::info!("connected to League client on port {}", lcu.port);
     let send = |e| tx.send(crate::engine::Msg::Lcu(e)).map_err(|_| "engine gone".to_string());
     send(LcuEvent::Connected(lcu.clone()))?;
+    *connected = true;
     // initial state (events only fire on change)
     if let Some(Value::String(phase)) = lcu.get("/lol-gameflow/v1/gameflow-phase") {
         send(LcuEvent::Phase(phase))?;
@@ -130,5 +151,27 @@ fn listen(lcu: &Lcu, tx: &Sender<crate::engine::Msg>) -> Result<(), String> {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dormant_wakes_when_league_creates_its_lockfile() {
+        let root = std::env::temp_dir().join(format!("mayhem-wake-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let dir = root.clone();
+        let watcher = std::thread::spawn(move || {
+            wait_for_client(dir.to_str().unwrap());
+            tx.send(()).unwrap();
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+        std::fs::write(root.join("lockfile"), "LeagueClient:1:12345:test:https").unwrap();
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        watcher.join().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

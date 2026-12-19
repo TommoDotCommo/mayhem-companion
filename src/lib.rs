@@ -12,3 +12,5 @@ pub mod facts;
 pub mod challenges;
 pub mod diagnostics;
 pub mod advisor;
+pub mod combos;
+pub mod collection;

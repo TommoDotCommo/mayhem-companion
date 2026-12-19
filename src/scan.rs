@@ -5,6 +5,7 @@
 //! is remembered per resolution, and unchanged pixels skip OCR entirely.
 
 use crate::advisor::{self, Offer};
+use crate::capture::View;
 use crate::config::{data_dir, Config};
 use crate::model::{augment_fit, norm, Meta};
 use crate::overlay::{OverlayCmd, OverlayHandle};
@@ -17,7 +18,6 @@ use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapPixelFormat, SoftwareBit
 use windows::Media::Ocr::OcrEngine;
 use windows::Security::Cryptography::CryptographicBuffer;
 use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
-use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
 
 /// One OCR word: text + screen rectangle.
 #[derive(Clone, Debug)]
@@ -90,7 +90,10 @@ mod tests {
     fn titles_stand_alone() {
         use super::{Matcher, Word};
         let w = |t: &str, x: f32, wd: f32| Word { text: t.into(), x, y: 582.0, w: wd, h: 20.0 };
-        let names = [("power", 1), ("crimsoncobalt", 2), ("escapeplan", 3)].into_iter().map(|(n, id)| (n.to_string(), id)).collect::<std::collections::HashMap<_, _>>();
+        let names = [("power", 1), ("crimsoncobalt", 2), ("escapeplan", 3)]
+            .into_iter()
+            .map(|(n, id)| (n.to_string(), id))
+            .collect::<std::collections::HashMap<_, _>>();
         let m = Matcher { keys: names.keys().cloned().collect(), names };
         let ids = |lines: &[Vec<Word>]| m.find(lines, &[]).iter().map(|h| h.id).collect::<Vec<_>>();
         // an item tooltip: POWER is part of a phrase
@@ -98,7 +101,13 @@ mod tests {
         assert!(ids(&[vec![w("Power", 900.0, 60.0), w("Spike", 968.0, 60.0)]]).is_empty());
         // a title alone on its line, and neighbouring titles OCR merged into one line
         assert_eq!(ids(&[vec![w("POWER", 900.0, 70.0)]]), vec![1]);
-        let merged = vec![w("POWER", 500.0, 70.0), w("CRIMSON", 1159.0, 124.0), w("COBALT", 1291.0, 110.0), w("Escape", 1900.0, 70.0), w("Plan", 1978.0, 50.0)];
+        let merged = vec![
+            w("POWER", 500.0, 70.0),
+            w("CRIMSON", 1159.0, 124.0),
+            w("COBALT", 1291.0, 110.0),
+            w("Escape", 1900.0, 70.0),
+            w("Plan", 1978.0, 50.0),
+        ];
         assert_eq!(ids(&[merged]), vec![1, 2, 3]);
     }
 
@@ -153,19 +162,25 @@ pub struct Reader {
     capture: crate::capture::Grabber,
     last_print: u64,
     pub screen: (i32, i32),
+    view: View,
 }
 
 impl Reader {
     pub fn new(language: &str) -> Result<Reader, String> {
-        unsafe {
-            let _ = RoInitialize(RO_INIT_MULTITHREADED);
+        Self::at(language, View::primary())
+    }
+
+    fn at(language: &str, view: View) -> Result<Reader, String> {
+        thread_local! {
+            static INITIALIZED: () = unsafe { let _ = RoInitialize(RO_INIT_MULTITHREADED); };
         }
+        INITIALIZED.with(|_| ());
         let engine = Language::CreateLanguage(&HSTRING::from(language))
             .and_then(|l| OcrEngine::TryCreateFromLanguage(&l))
             .or_else(|_| OcrEngine::TryCreateFromUserProfileLanguages())
             .map_err(|e| format!("Windows OCR unavailable for {language}: {e}"))?;
-        let screen = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
-        Ok(Reader { engine, capture: crate::capture::Grabber::new(), last_print: 0, screen })
+        let screen = (view.width, view.height);
+        Ok(Reader { view, engine, capture: crate::capture::Grabber::new(view), last_print: 0, screen })
     }
 
     /// Capture a rectangle; returns its fingerprint and lets OCR run on demand.
@@ -208,9 +223,8 @@ impl Reader {
     fn ocr_last(&mut self, x: i32, y: i32) -> Result<Vec<Vec<Word>>, String> {
         let (w, h) = self.capture.size;
         let buf = CryptographicBuffer::CreateFromByteArray(&self.capture.buf).map_err(|e| e.to_string())?;
-        let bmp =
-            SoftwareBitmap::CreateCopyWithAlphaFromBuffer(&buf, BitmapPixelFormat::Bgra8, w, h, BitmapAlphaMode::Ignore)
-                .map_err(|e| e.to_string())?;
+        let bmp = SoftwareBitmap::CreateCopyWithAlphaFromBuffer(&buf, BitmapPixelFormat::Bgra8, w, h, BitmapAlphaMode::Ignore)
+            .map_err(|e| e.to_string())?;
         let result = self.engine.RecognizeAsync(&bmp).and_then(|op| op.get()).map_err(|e| e.to_string())?;
         let mut lines = Vec::new();
         for line in result.Lines().map_err(|e| e.to_string())? {
@@ -396,7 +410,7 @@ pub static OWN_WINDOWS: std::sync::Mutex<Vec<(f32, f32, f32, f32)>> = std::sync:
 
 /// Our windows the OCR must not read: the overlay panel, plus the companion window
 /// when it's in front (it lists augment names too). Behind the game it's invisible anyway.
-fn own_windows() -> Vec<(f32, f32, f32, f32)> {
+fn own_windows(view: View) -> Vec<(f32, f32, f32, f32)> {
     use windows::Win32::Foundation::RECT;
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId};
     let mut out = OWN_WINDOWS.lock().map(|v| v.clone()).unwrap_or_default();
@@ -405,9 +419,18 @@ fn own_windows() -> Vec<(f32, f32, f32, f32)> {
         let mut pid = 0u32;
         GetWindowThreadProcessId(fg, Some(&mut pid));
         let mut r = RECT::default();
-        if pid == std::process::id() && GetWindowRect(fg, &mut r).is_ok() {
+        let companion = windows::Win32::UI::WindowsAndMessaging::FindWindowW(
+            windows::core::PCWSTR::null(),
+            &HSTRING::from(crate::overlay::COMPANION_TITLE),
+        )
+        .ok();
+        if (pid == std::process::id() || Some(fg) == companion) && GetWindowRect(fg, &mut r).is_ok() {
             out.push((r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32));
         }
+    }
+    for rect in &mut out {
+        rect.0 -= view.x as f32;
+        rect.1 -= view.y as f32;
     }
     out
 }
@@ -432,10 +455,8 @@ impl Layout {
         self.save_key(&Self::key(screen), band)
     }
     fn save_key(&self, key: &str, value: (i32, i32)) {
-        let mut map: HashMap<String, (i32, i32)> = std::fs::read_to_string(&self.path)
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default();
+        let mut map: HashMap<String, (i32, i32)> =
+            std::fs::read_to_string(&self.path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         map.insert(key.to_string(), value);
         let _ = std::fs::write(&self.path, serde_json::to_string(&map).unwrap_or_default());
     }
@@ -487,7 +508,11 @@ pub struct Scanner {
 
 impl Scanner {
     pub fn new(cfg: &Config) -> Result<Scanner, String> {
-        let reader = Reader::new(&cfg.ocr_language)?;
+        Self::at(cfg, View::game().unwrap_or_else(View::primary))
+    }
+
+    fn at(cfg: &Config, view: View) -> Result<Scanner, String> {
+        let reader = Reader::at(&cfg.ocr_language, view)?;
         let layout = Layout { path: data_dir().join("layout.json") };
         let band = layout.load(reader.screen);
         let relic_band = layout.load_key(&format!("relics:{}", Layout::key(reader.screen)));
@@ -554,7 +579,7 @@ impl Scanner {
 
     /// Scan the remembered strip (cheap) or sweep the screen (only when needed).
     pub fn scan(&mut self, meta: &std::sync::Arc<Meta>, full: bool) -> Vec<Hit> {
-        let ignore = own_windows();
+        let ignore = own_windows(self.reader.view);
         if !full {
             let Some((top, bottom)) = self.band else { return vec![] };
             let (x0, w) = self.x_range();
@@ -713,14 +738,22 @@ impl Scanner {
                         let d = start - v;
                         if (-3.0..3.0).contains(&d) {
                             self.cal.offset.add(d);
-                            log::info!("relic {k}: + vanished -> timer start {d:+.2}s; using {:+.2}s ({} samples)", self.cal.offset.v, self.cal.offset.n);
+                            log::info!(
+                                "relic {k}: + vanished -> timer start {d:+.2}s; using {:+.2}s ({} samples)",
+                                self.cal.offset.v,
+                                self.cal.offset.n
+                            );
                         }
                     }
                     if let Some(t) = self.relic_reach[k].take() {
                         let d = start - t;
                         if (0.0..6.0).contains(&d) {
                             self.cal.beam.add(d);
-                            log::info!("relic {k}: icon reached -> timer start {d:.2}s; using {:.2}s ({} samples)", self.cal.beam.v, self.cal.beam.n);
+                            log::info!(
+                                "relic {k}: icon reached -> timer start {d:.2}s; using {:.2}s ({} samples)",
+                                self.cal.beam.v,
+                                self.cal.beam.n
+                            );
                         }
                     }
                     self.cal.save();
@@ -888,9 +921,7 @@ impl Scanner {
                         let first = self.relic_gone_frame[i].take();
                         self.debug_shot(i, "taken-first-gone", first.as_deref().unwrap_or(&buf), w, h);
                         self.debug_shot(i, "taken-confirmed", &buf, w, h);
-                        log::info!(
-                            "relic {i}: heal landed at {since:.1}s ({how}; covered from {hidden_at:.1}s, gone at {gone_at:.1}s)"
-                        );
+                        log::info!("relic {i}: heal landed at {since:.1}s ({how}; covered from {hidden_at:.1}s, gone at {gone_at:.1}s)");
                         self.relic_gone[i] = 0;
                         self.relic_left[i] = None;
                         self.relic_gone_at[i] = None;
@@ -960,7 +991,7 @@ impl Scanner {
             "champion": champ,
             "picks": picks,
             "round": round,
-            "ignored_windows": own_windows().iter().map(|r| rect(r.0, r.1, r.2, r.3)).collect::<Vec<_>>(),
+            "ignored_windows": own_windows(self.reader.view).iter().map(|r| rect(r.0, r.1, r.2, r.3)).collect::<Vec<_>>(),
             "badges": badges.iter().map(|b| serde_json::json!({
                 "id": b.aug_id, "name": b.name, "tier": b.tier.label(), "rect": rect(b.x, b.y, b.w, b.h),
             })).collect::<Vec<_>>(),
@@ -1059,8 +1090,9 @@ pub fn anvil_rarity(hits: &[Hit], mut read: impl FnMut(i32, i32, i32, i32) -> Ve
 /// Rate detected cards for the current champion, pick round and build.
 pub fn make_badges(hits: &[Hit], meta: &Meta, ctl: &crate::state::ScanCtl) -> Vec<Badge> {
     let round = ctl.round();
-    hits
-        .iter()
+    let taken: Vec<_> = ctl.journal.picked().collect();
+    let pairs = crate::combos::pairs(meta, &taken);
+    hits.iter()
         .map(|h| {
             if let Some((name, _)) = advisor::shard(h.id) {
                 let (tier, note) = advisor::shard_fit(h.id, &ctl.build, &ctl.enemy);
@@ -1091,15 +1123,10 @@ pub fn make_badges(hits: &[Hit], meta: &Meta, ctl: &crate::state::ScanCtl) -> Ve
                 }
                 None => (None, None, false),
             };
-            let fit = info.and_then(|a| augment_fit(&a.cats, &ctl.build)).map(|(f, cats)| {
-                (f, cats.iter().map(|c| meta.cat_label(c)).collect::<Vec<_>>())
-            });
-            let r = rating.unwrap_or(crate::model::Rating {
-                tier: crate::model::Tier::B,
-                wr: f64::NAN,
-                delta: f64::NAN,
-                games: 0.0,
-            });
+            let fit = info
+                .and_then(|a| augment_fit(&a.cats, &ctl.build))
+                .map(|(f, cats)| (f, cats.iter().map(|c| meta.cat_label(c)).collect::<Vec<_>>()));
+            let r = rating.unwrap_or(crate::model::Rating { tier: crate::model::Tier::B, wr: f64::NAN, delta: f64::NAN, games: 0.0 });
             // rank against every augment of the same rarity (one offer = one rarity)
             let rank = info.filter(|_| r.delta.is_finite()).map(|info| {
                 let (mut of, mut above) = (0u32, 0u32);
@@ -1118,14 +1145,27 @@ pub fn make_badges(hits: &[Hit], meta: &Meta, ctl: &crate::state::ScanCtl) -> Ve
                 (above + 1, of.max(above + 1))
             });
             let mut notes = info.map(|a| advisor::links(meta, &ctl.journal, a, &ctl.owned)).unwrap_or_default();
+            if let Some(pair) = pairs.iter().find(|p| !p.complete && p.partner == h.id) {
+                notes.retain(|line| !line.starts_with("Shared tags") && !line.ends_with(&crate::combos::name(meta, pair.have)));
+                notes.insert(0, format!("Pair with {}", crate::combos::name(meta, pair.have)));
+            }
+            if ctl.goal.contains(&h.id) && !taken.contains(&h.id) {
+                let next = crate::combos::progress(&ctl.goal, &taken).0 + 1;
+                notes.insert(0, format!("My set → {next}/{}", ctl.goal.len()));
+            }
             if let Some(n) = ctl.stars.get(&h.id) {
                 notes.push(format!("★ {n}/5"));
             }
             if let Some(wr) = ctl.reference.win_rates.get(&h.id) {
                 notes.push(format!("ARAMKit all {:.1}%", wr * 100.));
             }
-            if rating.is_some() && !global && r.games < 100. {
-                notes.push("Low sample".into());
+            if rating.is_some() {
+                let min = ctl.settings.as_ref().map_or(100, |cfg| cfg.min_sample.max(100));
+                if r.games < min as f64 {
+                    notes.insert(0, format!("Low sample · {:.0} games", r.games));
+                } else if ctl.settings.as_ref().is_some_and(|c| c.badge_mode == "Detailed") {
+                    notes.push(format!("{:.0} games", r.games));
+                }
             }
             Badge {
                 note: notes.join(" · "),
@@ -1282,13 +1322,21 @@ fn key_held(vk: u32) -> bool {
 }
 
 pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, relics: RelicRef, overlay: OverlayHandle) {
-    let scoreboard_vk = crate::overlay::parse_hotkey(&cfg.scoreboard_key).map(|(_, vk)| vk).unwrap_or(0x09);
+    let mut scoreboard_vk = crate::overlay::parse_hotkey(&cfg.scoreboard_key).map(|(_, vk)| vk).unwrap_or(0x09);
     std::thread::Builder::new()
         .name("scanner".into())
         .spawn(move || {
             // the OCR engine costs ~15 MB: create it when a game needs it, release it after
             let mut scanner: Option<Scanner> = None;
-            let mut off_since = Instant::now();
+            let mut cfg = cfg;
+            {
+                let mut c = ctl.lock().unwrap();
+                c.worker = Some(std::thread::current());
+                c.settings.get_or_insert_with(|| cfg.clone());
+            }
+            let mut check_power = Instant::now();
+            let mut battery = false;
+            let mut health_at = Instant::now();
             let mut shown: Vec<(u32, i32, i32)> = vec![];
             // the offer that last closed: if it comes straight back, it wasn't a pick
             let mut offer = Offer::default();
@@ -1303,24 +1351,76 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, relics: RelicRef, ove
             let mut last_full = Instant::now() - Duration::from_secs(60);
             let mut last_minimap = Instant::now() - Duration::from_secs(60);
             loop {
-                let (mode, meta) = {
-                    let c = ctl.lock().unwrap();
-                    (c.mode, c.meta.clone())
+                let (mode, meta, requested) = {
+                    let mut c = ctl.lock().unwrap();
+                    let requested = std::mem::take(&mut c.rescan);
+                    if requested || scanner.is_none() {
+                        if let Some(settings) = &c.settings {
+                            cfg = settings.clone();
+                            scoreboard_vk = crate::overlay::parse_hotkey(&cfg.scoreboard_key).map(|(_, vk)| vk).unwrap_or(9);
+                        }
+                    }
+                    (c.mode, c.meta.clone(), requested)
                 };
                 let interval = match mode {
                     ScanMode::Fast => cfg.scan_interval_fast_ms,
                     ScanMode::Slow => cfg.scan_interval_slow_ms,
                     ScanMode::Off => 0,
                 };
-                if interval == 0 && scanner.is_some() && off_since.elapsed() > Duration::from_secs(60) {
+                if mode == ScanMode::Off {
+                    // Drop DXGI, OCR and all offer state before sleeping. An unpark
+                    // token survives a mode change racing with this cleanup.
                     scanner = None;
-                    log::info!("released OCR engine");
+                    offer = Offer::default();
+                    click = None;
+                    pressed = false;
+                    rarity = None;
+                    partial_since = None;
+                    misses = 0;
+                    last_closed.clear();
+                    if !shown.is_empty() {
+                        shown.clear();
+                        overlay.send(OverlayCmd::Badges(vec![]));
+                        shared.write().unwrap().cards.clear();
+                        repaint();
+                    }
+                    crate::diagnostics::REQUESTED.store(false, std::sync::atomic::Ordering::Relaxed);
+                    std::thread::park();
+                    continue;
                 }
-                if interval > 0 {
-                    off_since = Instant::now();
+                if check_power <= Instant::now() {
+                    battery = crate::runtime::battery();
+                    check_power = Instant::now() + Duration::from_secs(30);
                 }
+                let interval = if cfg.performance == "Eco" || (battery && cfg.battery_saver) {
+                    interval.saturating_mul(2)
+                } else if cfg.performance == "Responsive" {
+                    (interval / 2).max(100)
+                } else {
+                    interval
+                };
+                let demo = shared.read().unwrap().demo;
+                let view = if demo { Some(View::primary()) } else { View::game() };
+                if scanner.as_ref().is_some_and(|s| Some(s.reader.view) != view) {
+                    scanner = None;
+                    shown.clear();
+                    overlay.send(OverlayCmd::Badges(vec![]));
+                    shared.write().unwrap().cards.clear();
+                    relics.lock().unwrap().minimap = None;
+                    last_minimap = Instant::now() - Duration::from_secs(60);
+                    repaint();
+                }
+                let Some(view) = view else {
+                    if health_at <= Instant::now() {
+                        shared.write().unwrap().scan_health.summary = "Waiting for the game window".into();
+                        health_at = Instant::now() + Duration::from_secs(2);
+                        repaint();
+                    }
+                    std::thread::park_timeout(Duration::from_millis(250));
+                    continue;
+                };
                 if interval > 0 && scanner.is_none() && ctl.lock().unwrap().error.is_none() {
-                    match Scanner::new(&cfg) {
+                    match Scanner::at(&cfg, view) {
                         Ok(s) => scanner = Some(s),
                         Err(e) => {
                             log::warn!("card scanning unavailable: {e}");
@@ -1365,15 +1465,45 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, relics: RelicRef, ove
                 }
                 let t0 = Instant::now();
                 // a full sweep reads ~13 strips, so only fall back to it now and then
-                let full = (!scanner.has_band() && last_full.elapsed() > Duration::from_secs(2))
+                let full = requested
+                    || (!scanner.has_band() && last_full.elapsed() > Duration::from_secs(2))
                     || (misses >= 6 && last_full.elapsed() > Duration::from_secs(3));
                 if full {
                     last_full = Instant::now();
                 }
                 let hits = if full || scanner.has_band() { scanner.scan(&meta, full) } else { vec![] };
-                let partial = !hits.is_empty()
-                    && hits.len() < shown.len()
-                    && hits.iter().all(|h| shown.iter().any(|s| s.0 == h.id));
+                if requested || health_at <= Instant::now() || !hits.is_empty() && shown.is_empty() {
+                    let similarity = hits
+                        .iter()
+                        .filter_map(|hit| {
+                            let name = norm(&meta.augs.get(&hit.id.to_string())?.name_en);
+                            let text = scanner
+                                .last_lines
+                                .iter()
+                                .flatten()
+                                .filter(|w| w.x >= hit.x - 1. && w.x < hit.x + hit.w && w.y >= hit.y - 1. && w.y < hit.y + hit.h)
+                                .map(|w| norm(&w.text))
+                                .collect::<String>();
+                            Some(strsim::normalized_levenshtein(&name, &text))
+                        })
+                        .reduce(f64::min);
+                    let confidence = similarity.map(|s| format!(" · {:.0}% min text match", 100. * s)).unwrap_or_default();
+                    let mut state = shared.write().unwrap();
+                    state.scan_health.last_ms = crate::collection::now_ms();
+                    state.scan_health.summary = format!(
+                        "{} · {}×{} · {} cards{} · {} ms",
+                        scanner.reader.backend(),
+                        view.width,
+                        view.height,
+                        hits.len(),
+                        confidence,
+                        t0.elapsed().as_millis()
+                    );
+                    drop(state);
+                    health_at = Instant::now() + Duration::from_secs(2);
+                    repaint();
+                }
+                let partial = !hits.is_empty() && hits.len() < shown.len() && hits.iter().all(|h| shown.iter().any(|s| s.0 == h.id));
                 let hold = partial && partial_since.get_or_insert_with(Instant::now).elapsed() < Duration::from_millis(1500);
                 if !partial {
                     partial_since = None;
@@ -1415,7 +1545,7 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, relics: RelicRef, ove
                             b.note = format!("{t} · {}", b.note);
                         }
                     }
-                    let changed = key != shown || {
+                    let changed = requested || key != shown || {
                         let s = shared.read().unwrap();
                         s.cards
                             .iter()
@@ -1490,23 +1620,35 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, relics: RelicRef, ove
                 // sleep until the next scan, but wake early for the scoreboard key
                 let interval = if shown.is_empty() { interval } else { interval.min(220) };
                 let deadline = t0 + Duration::from_millis(interval).max(Duration::from_millis(30));
+                let mut check_view = Instant::now();
                 while Instant::now() < deadline {
                     if !shown.is_empty() {
                         let down = key_held(1);
                         if down && !pressed && league_in_front() {
                             let mut pt = windows::Win32::Foundation::POINT::default();
                             if unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) }.is_ok() {
+                                let (px, py) = view.local(pt.x, pt.y);
                                 let s = shared.read().unwrap();
                                 click = s
                                     .cards
                                     .iter()
-                                    .find(|b| advisor::on_card(pt.x as f32, pt.y as f32, b.x + b.w / 2., b.y, b.h))
+                                    .find(|b| advisor::on_card(px as f32, py as f32, b.x + b.w / 2., b.y, b.h))
                                     .map(|b| (b.aug_id, Instant::now()));
                             }
                         }
                         pressed = down;
                     }
-                    std::thread::sleep(Duration::from_millis(if shown.is_empty() { 40 } else { 15 }));
+                    std::thread::park_timeout(Duration::from_millis(if shown.is_empty() { 40 } else { 15 }));
+                    if Instant::now() >= check_view {
+                        let stop = {
+                            let c = ctl.lock().unwrap();
+                            c.mode == ScanMode::Off || c.rescan
+                        };
+                        if stop || (!demo && View::game() != Some(view)) {
+                            break;
+                        }
+                        check_view = Instant::now() + Duration::from_millis(160);
+                    }
                     if cfg.relic_timers {
                         scanner.watch_relics(&relics, &cfg, dead());
                     }
@@ -1518,4 +1660,22 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, relics: RelicRef, ove
             }
         })
         .expect("spawn scanner");
+}
+
+#[test]
+fn offer_notes_preview_set_progress_without_counting_a_reroll() {
+    let mut meta = Meta::default();
+    for (id, name) in [(1048, "Jeweled Gauntlet"), (1077, "Soul Siphon")] {
+        meta.augs.entry(id.to_string()).or_default().name_en = name.into();
+    }
+    let mut ctl = crate::state::ScanCtl { goal: vec![1048, 1077], ..Default::default() };
+    ctl.journal.offers.push(advisor::Offer { picked: Some(1048), ..Default::default() });
+    let hit = Hit { id: 1077, x: 0., y: 0., w: 80., h: 30. };
+    let badges = make_badges(std::slice::from_ref(&hit), &meta, &ctl);
+    assert!(badges[0].note.contains("2/2"));
+    assert!(badges[0].note.contains("Pair with Jeweled Gauntlet"));
+    ctl.journal.offers.clear();
+    let badges = make_badges(&[hit], &meta, &ctl);
+    assert!(badges[0].note.contains("1/2"));
+    assert!(!badges[0].note.contains("Pair with"));
 }

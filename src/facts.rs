@@ -368,6 +368,9 @@ mod tests {
             augments,
             offers: vec![],
             suggested_core: vec![],
+            inventory: vec![],
+            goal: vec![],
+        challenge_gains: vec![],
         }
     }
     fn meta() -> Meta {

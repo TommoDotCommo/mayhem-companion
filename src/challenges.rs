@@ -352,3 +352,31 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
+
+/// Only report comparable counters across consecutive snapshots.
+pub fn gains(before:&Snapshot, after:&Snapshot)->Vec<String> {
+    let mut changes=Vec::new();
+    for c in after.challenges.iter().chain(&after.other_aram).chain(&after.any_mode) {
+        if c.capstone || c.name.is_empty(){continue;}
+        let Some(old)=before.challenges.iter().chain(&before.other_aram).chain(&before.any_mode).find(|v|v.id==c.id) else { continue; };
+        if rank(&c.level)>rank(&old.level) {
+            changes.push(format!("{} → {}",c.name,c.level));
+        }else if c.value>old.value && !c.reverse && c.level==old.level {
+            changes.push(format!("{} +{}",c.name,c.value-old.value));
+        }else if c.per_champion() && c.completed_ids.iter().any(|id|!old.completed_ids.contains(id)){
+            changes.push(format!("{} · new champion",c.name));
+        }
+    }
+    changes
+}
+
+#[test]
+fn gains_exclude_resets_and_missing_baselines(){
+    let mut before=Snapshot::default();
+    before.challenges.push(Challenge{id:4,name:"Wins".into(),value:2.,..Default::default()});
+    let mut after=before.clone();
+    after.challenges[0].value=3.;
+    assert_eq!(gains(&before,&after),vec!["Wins +1"]);
+    assert!(gains(&after,&before).is_empty());
+    assert!(gains(&Snapshot::default(),&after).is_empty());
+}

@@ -21,9 +21,24 @@ pub struct Journal {
     pub offers: Vec<Offer>,
     #[serde(default)]
     pub core: Vec<u32>,
+    #[serde(default)]
+    pub inventory: Vec<(u32, Vec<u32>)>,
+    #[serde(default)]
+    pub goal: Vec<u32>,
 }
 
 impl Journal {
+    /// Samples are observed inventories, not an exact transaction log.
+    pub fn observe_inventory(&mut self, seconds: u32, items: &[u32]) -> bool {
+        let mut snapshot = items.to_vec();
+        snapshot.sort_unstable();
+        if let Some((time, previous)) = self.inventory.last() {
+            if seconds < *time || &snapshot == previous { return false; }
+        } else if snapshot.is_empty() { return false; }
+        self.inventory.push((seconds, snapshot));
+        true
+    }
+
     pub fn picked(&self) -> impl Iterator<Item = u32> + '_ {
         self.offers.iter().filter_map(|o| o.picked)
     }
@@ -443,4 +458,15 @@ mod tests {
         assert_eq!(remaining(&dd, 3, &[2, 1], 100.), Some(700));
         assert_eq!(remaining(&dd, 3, &[2, 1], 810.), Some(0));
     }
+}
+
+#[test]
+fn inventory_tracks_changes_and_ignores_slot_order_and_rewinds() {
+    let mut j: Journal = serde_json::from_str(r#"{"start":1,"picks":0}"#).unwrap();
+    assert!(!j.observe_inventory(1,&[]));
+    assert!(j.observe_inventory(3,&[4,2,2]));
+    assert!(!j.observe_inventory(5,&[2,4,2]));
+    assert!(!j.observe_inventory(2,&[2]));
+    assert!(j.observe_inventory(7,&[4,2]));
+    assert_eq!(j.inventory.len(),2);
 }

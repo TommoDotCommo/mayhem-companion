@@ -6,12 +6,15 @@ use crate::config::Config;
 use crate::data::Data;
 use crate::lcu::{Lcu, LcuEvent};
 use crate::model::*;
-use crate::overlay::{OverlayCmd, OverlayHandle, PanelCol, PanelContent};
+use crate::overlay::{Activity, OverlayCmd, OverlayHandle, PanelCol, PanelContent};
 use crate::state::*;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::sync::{Arc, atomic::{AtomicBool, AtomicU64, Ordering}};
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    Arc,
+};
 use std::time::{Duration, Instant};
 
 pub enum Msg {
@@ -30,6 +33,7 @@ pub struct Engine {
     overlay: OverlayHandle,
     lcu: Option<Lcu>,
     phase: String,
+    paused: Option<bool>,
     mayhem: Option<bool>,
     /// Champion we imported for in this champ select.
     imported: Option<u32>,
@@ -67,6 +71,7 @@ impl Engine {
             overlay,
             lcu: None,
             phase: String::new(),
+            paused: None,
             mayhem: None,
             imported: None,
             spells: (0, 0),
@@ -88,18 +93,20 @@ impl Engine {
 
     pub fn run(mut self, rx: Receiver<Msg>) {
         loop {
-            let wait = if self.in_game() {
-                Duration::from_millis(250)
+            let message = if self.in_game() {
+                rx.recv_timeout(Duration::from_millis(250))
+            } else if self.can_sync_history() {
+                rx.recv_timeout(self.next_history.saturating_duration_since(Instant::now()))
             } else {
-                Duration::from_secs(5)
+                rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
             };
-            match rx.recv_timeout(wait) {
+            match message {
                 Ok(Msg::Lcu(e)) => self.on_lcu(e),
                 Ok(Msg::Ui(c)) => self.on_ui(c),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
-            if self.lcu.is_some() && !matches!(self.phase.as_str(), "ChampSelect" | "GameStart" | "InProgress" | "Reconnect") && Instant::now() >= self.next_history {
+            if self.can_sync_history() && Instant::now() >= self.next_history {
                 self.next_history = Instant::now() + Duration::from_secs(60);
                 self.sync_history(false);
             }
@@ -117,7 +124,9 @@ impl Engine {
     /// `force` also refreshes challenge progress now instead of on its slower schedule.
     fn sync_history(&self, force: bool) {
         let Some(lcu) = self.lcu.clone() else { return };
-        if self.history_busy.swap(true, Ordering::SeqCst) { return; }
+        if self.history_busy.swap(true, Ordering::SeqCst) {
+            return;
+        }
         let busy = self.history_busy.clone();
         let epoch = self.history_epoch.clone();
         let generation = epoch.load(Ordering::SeqCst);
@@ -127,29 +136,72 @@ impl Engine {
         shared.write().unwrap().history_status = "Importing recent Mayhem matches…".into();
         repaint();
         std::thread::spawn(move || {
-            let result = crate::history::sync(&crate::config::data_dir().join("history"), &queues,
+            let result = crate::history::sync(
+                &crate::config::data_dir().join("history"),
+                &queues,
                 |path| lcu.get(path).ok_or_else(|| "League match history is unavailable; the app will retry".into()),
                 |account| {
                     if epoch.load(Ordering::SeqCst) == generation {
                         let mut s = shared.write().unwrap();
                         if s.history_account != account {
+                            s.mastery.clear();
                             s.history_account = account.into();
                             s.history_revision += 1;
                         }
                         drop(s);
                         repaint();
                     }
-                });
+                },
+            );
             // Challenge progress: after a new game, on request, or every 10 minutes.
             let mut challenges_changed = false;
             if let Ok(result) = &result {
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
                 let dir = crate::config::data_dir().join("history");
-                let missing = crate::challenges::load(&dir, &result.account).is_none();
+                if result.added > 0 || force || shared.read().unwrap().mastery.is_empty() {
+                    if let Some(Value::Array(rows)) = lcu.get("/lol-champion-mastery/v1/local-player/champion-mastery") {
+                        let levels = rows
+                            .iter()
+                            .filter_map(|r| {
+                                let id = u32_of(&r["championId"]);
+                                (id > 0).then(|| (id, u32_of(&r["championLevel"])))
+                            })
+                            .collect();
+                        let mut state = shared.write().unwrap();
+                        if epoch.load(Ordering::SeqCst) == generation && state.history_account == result.account {
+                            state.mastery = levels;
+                        }
+                    }
+                }
+                let baseline = crate::challenges::load(&dir, &result.account);
+                let missing = baseline.is_none();
                 if force || missing || result.added > 0 || now.as_secs().saturating_sub(challenges_at.load(Ordering::SeqCst)) >= 600 {
-                    match crate::challenges::sync(&dir, &result.account,
-                        |path| lcu.get(path).ok_or_else(|| "League challenges are unavailable".into()), now.as_millis() as u64) {
+                    match crate::challenges::sync(
+                        &dir,
+                        &result.account,
+                        |path| lcu.get(path).ok_or_else(|| "League challenges are unavailable".into()),
+                        now.as_millis() as u64,
+                    ) {
                         Ok(_) => {
+                            if result.added == 1 {
+                                if let (Some(old), Some(new), Ok(mut history)) =
+                                    (baseline, crate::challenges::load(&dir, &result.account), crate::history::load(&dir, &result.account))
+                                {
+                                    // Do not assign a multi-game backfill to an individual game.
+                                    if let Some(g) = history.first_mut().filter(|g| {
+                                        Some(g.game_id) == result.added_id
+                                            && old.fetched_ms > 0
+                                            && old.fetched_ms <= g.created_ms
+                                            && g.created_ms - old.fetched_ms <= 3_600_000
+                                            && new.fetched_ms.saturating_sub(g.created_ms) < 7_200_000
+                                    }) {
+                                        g.challenge_gains = crate::challenges::gains(&old, &new);
+                                        if let Err(e) = crate::history::save(&dir, &result.account, &history) {
+                                            log::warn!("challenge history: {e}");
+                                        }
+                                    }
+                                }
+                            }
                             challenges_at.store(now.as_secs(), Ordering::SeqCst);
                             // Reload in the companion even when nothing moved, so "updated" stays current.
                             challenges_changed = true;
@@ -160,12 +212,17 @@ impl Engine {
             }
             if epoch.load(Ordering::SeqCst) == generation {
                 let mut s = shared.write().unwrap();
-                if challenges_changed { s.history_revision += 1; }
+                if challenges_changed {
+                    s.history_revision += 1;
+                }
                 match result {
                     Ok(result) => {
-                        if s.history_account != result.account || result.added > 0 { s.history_revision += 1; }
+                        if s.history_account != result.account || result.added > 0 {
+                            s.history_revision += 1;
+                        }
                         s.history_account = result.account;
-                        s.history_status = format!("{} saved matches · {} imported · {} awaiting details", result.games, result.added, result.unavailable);
+                        s.history_status =
+                            format!("{} saved matches · {} imported · {} awaiting details", result.games, result.added, result.unavailable);
                     }
                     Err(e) => s.history_status = format!("History sync: {e}"),
                 }
@@ -173,6 +230,12 @@ impl Engine {
             busy.store(false, Ordering::SeqCst);
             repaint();
         });
+    }
+
+    fn can_sync_history(&self) -> bool {
+        self.paused.is_none()
+            && self.lcu.is_some()
+            && !matches!(self.phase.as_str(), "ChampSelect" | "GameStart" | "InProgress" | "Reconnect")
     }
 
     fn in_game(&self) -> bool {
@@ -194,16 +257,22 @@ impl Engine {
                 self.history_epoch.fetch_add(1, Ordering::SeqCst);
                 self.next_history = Instant::now();
                 self.lcu = Some(l);
+                if self.paused.is_none() {
+                    self.overlay.send(OverlayCmd::Activity(Activity::Lobby));
+                }
                 self.shared.write().unwrap().client = Client::Connected;
                 repaint();
             }
             LcuEvent::Disconnected => {
                 self.history_epoch.fetch_add(1, Ordering::SeqCst);
                 self.lcu = None;
+                self.imported = None;
                 self.phase.clear();
                 self.mayhem = None;
                 self.reset_game();
                 let mut s = self.shared.write().unwrap();
+                s.history_account.clear();
+                s.mastery.clear();
                 s.client = Client::NotRunning;
                 s.phase.clear();
                 s.mayhem = None;
@@ -226,6 +295,9 @@ impl Engine {
         let is = self.cfg.mayhem_queue_ids.contains(&id) || session.to_string().to_ascii_uppercase().contains("\"KIWI\"");
         log::info!("queue {id} ({mode}) mayhem={is}");
         self.mayhem = Some(is);
+        if is {
+            self.overlay.send(OverlayCmd::Activity(Activity::Mayhem));
+        }
         self.shared.write().unwrap().mayhem = Some(is);
         if !is {
             self.status("Not an ARAM Mayhem game: standing by");
@@ -237,8 +309,22 @@ impl Engine {
             return;
         }
         log::info!("phase {} -> {p}", self.phase);
+        let new_game = !matches!(self.phase.as_str(), "ChampSelect" | "GameStart" | "InProgress" | "Reconnect")
+            && matches!(p.as_str(), "ChampSelect" | "GameStart" | "InProgress" | "Reconnect");
         self.phase = p.clone();
-        if matches!(p.as_str(), "EndOfGame" | "PreEndOfGame" | "WaitingForStats") { self.next_history = Instant::now(); }
+        if let Some(until_next) = self.paused {
+            self.shared.write().unwrap().phase = p.clone();
+            if !until_next || !new_game {
+                return;
+            }
+            self.paused = None;
+            crate::runtime::PAUSED.store(false, Ordering::Relaxed);
+            self.overlay.send(OverlayCmd::Activity(Activity::Lobby));
+            self.status("Resumed");
+        }
+        if matches!(p.as_str(), "EndOfGame" | "PreEndOfGame" | "WaitingForStats") {
+            self.next_history = Instant::now();
+        }
         self.shared.write().unwrap().phase = p.clone();
         match p.as_str() {
             "ChampSelect" | "GameStart" | "InProgress" | "Reconnect" => {
@@ -267,10 +353,14 @@ impl Engine {
                         self.on_session(Some(s));
                     }
                 }
-                "InProgress" => {
+                "InProgress" | "Reconnect" => {
+                    self.overlay.send(OverlayCmd::FollowGame);
                     self.shared.write().unwrap().champ_select = None;
                     self.overlay.send(OverlayCmd::PanelVisible(Some(false)));
-                    if self.cfg.close_companion_in_game {
+                    if self.cfg.dashboard {
+                        crate::overlay::ensure_companion();
+                        crate::ipc::send(&crate::ipc::ToCompanion::ShowChampSelect);
+                    } else if self.cfg.close_companion_in_game {
                         crate::ipc::send(&crate::ipc::ToCompanion::Close); // free its GPU memory
                     }
                     self.next_live = Instant::now();
@@ -287,6 +377,9 @@ impl Engine {
     }
 
     fn on_session(&mut self, session: Option<Value>) {
+        if self.paused.is_some() {
+            return;
+        }
         if self.phase == "ChampSelect" && self.mayhem.is_none() {
             self.check_mayhem();
         }
@@ -301,19 +394,10 @@ impl Engine {
         self.spells = me.map(|p| (u32_of(&p["spell1Id"]), u32_of(&p["spell2Id"]))).unwrap_or((0, 0));
         let bench: Vec<u32> = s["benchChampions"]
             .as_array()
-            .map(|b| {
-                b.iter()
-                    .map(|c| if c.is_object() { u32_of(&c["championId"]) } else { u32_of(c) })
-                    .filter(|c| *c > 0)
-                    .collect()
-            })
+            .map(|b| b.iter().map(|c| if c.is_object() { u32_of(&c["championId"]) } else { u32_of(c) }).filter(|c| *c > 0).collect())
             .unwrap_or_default();
-        let teammates: Vec<u32> = team
-            .iter()
-            .filter(|p| p["cellId"].as_i64() != Some(cell))
-            .map(|p| u32_of(&p["championId"]))
-            .filter(|c| *c > 0)
-            .collect();
+        let teammates: Vec<u32> =
+            team.iter().filter(|p| p["cellId"].as_i64() != Some(cell)).map(|p| u32_of(&p["championId"])).filter(|c| *c > 0).collect();
         let champ_changed = my_champ > 0 && self.imported != Some(my_champ);
         let rerolls = if champ_changed || self.shared.read().unwrap().champ_select.is_none() {
             self.rerolls()
@@ -322,13 +406,8 @@ impl Engine {
         };
         {
             let mut sh = self.shared.write().unwrap();
-            sh.champ_select = Some(ChampSelectState {
-                my_champ,
-                bench,
-                teammates,
-                rerolls,
-                bench_enabled: s["benchEnabled"].as_bool().unwrap_or(true),
-            });
+            sh.champ_select =
+                Some(ChampSelectState { my_champ, bench, teammates, rerolls, bench_enabled: s["benchEnabled"].as_bool().unwrap_or(true) });
             if my_champ > 0 {
                 sh.last_champ = Some(my_champ);
             }
@@ -350,17 +429,13 @@ impl Engine {
             }
         };
         let ratings = Arc::new(champ_ratings(&meta, &detail, cid, &self.cfg));
-        self.expected_items = detail
-            .clusters
-            .groups
-            .first()
-            .map(|g| g.core.iter().map(|i| i.id).collect())
-            .unwrap_or_default();
+        self.expected_items = detail.clusters.groups.first().map(|g| g.core.iter().map(|i| i.id).collect()).unwrap_or_default();
         {
             let mut c = self.scan.lock().unwrap();
             c.meta = Some(meta.clone());
             c.ratings = ratings.clone();
             c.stars = self.cfg.augment_stars.clone();
+            c.goal = self.cfg.augment_goal.clone();
         }
         self.overlay.send(OverlayCmd::Panel(Some(self.panel(&meta, &detail, &ratings, cid))));
         if import {
@@ -379,7 +454,8 @@ impl Engine {
                 }
             }
             let recipes = self.data.items().ok();
-            let sets = make_item_sets(meta, detail, cid, prefer_cluster, self.cfg.combined_item_sets, recipes.as_deref(), self.cfg.starting_gold);
+            let sets =
+                make_item_sets(meta, detail, cid, prefer_cluster, self.cfg.combined_item_sets, recipes.as_deref(), self.cfg.starting_gold);
             let ok = !sets.is_empty() && import_item_sets(lcu, &sets, cid, self.cfg.replace_tool_builds);
             notes.push(if !ok {
                 "item sets ✗".to_string()
@@ -390,30 +466,19 @@ impl Engine {
             });
         }
         if self.cfg.set_summoner_spells && prefer_cluster.is_none() {
-            let want: Vec<u32> = detail
-                .spells
-                .top
-                .first()
-                .map(|s| s.items.iter().map(|i| i.id).collect())
-                .unwrap_or_default();
+            let want: Vec<u32> = detail.spells.top.first().map(|s| s.items.iter().map(|i| i.id).collect()).unwrap_or_default();
             if want.len() == 2 {
                 match pick_spell_slots(self.spells, &want) {
                     None => notes.push("spells ✓".into()),
                     Some((a, b)) => {
-                        let ok = lcu.send(
-                            "PATCH",
-                            "/lol-champ-select/v1/session/my-selection",
-                            Some(&json!({"spell1Id": a, "spell2Id": b})),
-                        );
+                        let ok =
+                            lcu.send("PATCH", "/lol-champ-select/v1/session/my-selection", Some(&json!({"spell1Id": a, "spell2Id": b})));
                         notes.push(if ok { "spells ✓" } else { "spells ✗" }.into());
                     }
                 }
             }
         }
-        let build = prefer_cluster
-            .and_then(|i| detail.clusters.groups.get(i))
-            .map(|g| format!(" ({})", g.name_en))
-            .unwrap_or_default();
+        let build = prefer_cluster.and_then(|i| detail.clusters.groups.get(i)).map(|g| format!(" ({})", g.name_en)).unwrap_or_default();
         self.status(format!("{} imported{build}: {}", meta.champ_name(cid), notes.join(", ")));
     }
 
@@ -461,10 +526,7 @@ impl Engine {
             ),
             cols,
             builds,
-            footer: format!(
-                "{} hide · {} companion · data: arammeta.com",
-                self.cfg.panel_hotkey, self.cfg.companion_hotkey
-            ),
+            footer: format!("{} hide · {} companion · data: arammeta.com", self.cfg.panel_hotkey, self.cfg.companion_hotkey),
         }
     }
 
@@ -472,6 +534,56 @@ impl Engine {
 
     fn on_ui(&mut self, cmd: UiCmd) {
         match cmd {
+            UiCmd::Sleep { until_next } => {
+                self.paused = Some(until_next);
+                crate::runtime::PAUSED.store(true, Ordering::Relaxed);
+                self.mayhem = None;
+                self.imported = None;
+                self.reset_game();
+                {
+                    let mut s = self.shared.write().unwrap();
+                    s.champ_select = None;
+                    s.mayhem = None;
+                }
+                self.status(if until_next { "Paused until next game" } else { "Sleeping until resumed from the tray" });
+                return;
+            }
+            UiCmd::Resume => {
+                self.paused = None;
+                crate::runtime::PAUSED.store(false, Ordering::Relaxed);
+                self.overlay.send(OverlayCmd::Activity(if self.lcu.is_some() { Activity::Lobby } else { Activity::Offline }));
+                self.status("Resumed");
+                let phase = std::mem::take(&mut self.phase);
+                self.on_phase(phase);
+                return;
+            }
+            UiCmd::Rescan => {
+                if self.in_game() && self.cfg.scan_cards {
+                    let mut c = self.scan.lock().unwrap();
+                    c.rescan = true;
+                    c.error = None;
+                    if let Some(w) = &c.worker {
+                        w.unpark();
+                    }
+                } else {
+                    self.status("Rescan needs an active Mayhem game and card scanning");
+                }
+                return;
+            }
+            UiCmd::Correct { start, index, id } => {
+                let mut c = self.scan.lock().unwrap();
+                if self.in_game() && c.journal.start == start && c.meta.as_ref().is_some_and(|m| m.augs.contains_key(&id.to_string())) {
+                    if let Some(o) = c.journal.offers.get_mut(index) {
+                        o.picked = Some(id);
+                        c.save_picks();
+                        c.rescan = true;
+                        if let Some(w) = &c.worker {
+                            w.unpark();
+                        }
+                    }
+                }
+                return;
+            }
             UiCmd::ReloadSettings => {
                 let was_auto = self.cfg.auto_update_app;
                 let previous = std::mem::replace(&mut self.cfg, Config::load());
@@ -480,7 +592,18 @@ impl Engine {
                     || previous.combined_item_sets != self.cfg.combined_item_sets
                     || previous.replace_tool_builds != self.cfg.replace_tool_builds
                     || previous.set_summoner_spells != self.cfg.set_summoner_spells;
-                self.overlay.send(OverlayCmd::Layout(self.cfg.panel_x, self.cfg.panel_y, self.cfg.panel_scale, self.cfg.badge_scale));
+                self.overlay.send(OverlayCmd::Configure(Box::new(self.cfg.clone())));
+                {
+                    let mut c = self.scan.lock().unwrap();
+                    c.settings = Some(self.cfg.clone());
+                    if self.in_game() {
+                        c.rescan = true;
+                        if let Some(w) = &c.worker {
+                            w.unpark();
+                        }
+                    }
+                }
+                self.scan.lock().unwrap().goal = self.cfg.augment_goal.clone();
                 self.scan.lock().unwrap().stars = self.cfg.augment_stars.clone();
                 if !self.cfg.aramkit {
                     self.scan.lock().unwrap().reference = Default::default();
@@ -490,7 +613,9 @@ impl Engine {
                     }
                 }
                 crate::diagnostics::ENABLED.store(self.cfg.save_diagnostics, Ordering::Relaxed);
-                if self.cfg.auto_update_app && !was_auto { crate::updates::check_async(self.shared.clone()); }
+                if crate::runtime::automatic_updates(&self.cfg) && !was_auto {
+                    crate::updates::check_async(self.shared.clone());
+                }
                 if reimport && self.phase == "ChampSelect" {
                     if let Some(cid) = self.imported {
                         self.on_my_champ(cid, true, None);
@@ -503,8 +628,12 @@ impl Engine {
                 if matches!(self.phase.as_str(), "ChampSelect" | "GameStart" | "InProgress" | "Reconnect") {
                     self.shared.write().unwrap().history_status = "History sync resumes after the game".into();
                     repaint();
-                } else if self.lcu.is_some() { self.sync_history(true); }
-                else { self.shared.write().unwrap().history_status = "Open League to import recent Mayhem matches".into(); repaint(); }
+                } else if self.lcu.is_some() {
+                    self.sync_history(true);
+                } else {
+                    self.shared.write().unwrap().history_status = "Open League to import recent Mayhem matches".into();
+                    repaint();
+                }
                 return;
             }
             UiCmd::CheckUpdates => {
@@ -544,7 +673,14 @@ impl Engine {
                     self.status("Swap failed (someone else may have taken it)");
                 }
             }
-            UiCmd::ReloadSettings | UiCmd::CheckUpdates | UiCmd::RefreshData | UiCmd::SyncHistory => unreachable!(),
+            UiCmd::Resume
+            | UiCmd::Sleep { .. }
+            | UiCmd::Correct { .. }
+            | UiCmd::Rescan
+            | UiCmd::ReloadSettings
+            | UiCmd::CheckUpdates
+            | UiCmd::RefreshData
+            | UiCmd::SyncHistory => unreachable!(),
             UiCmd::Reroll => {
                 if !lcu.send("POST", "/lol-champ-select/v1/session/my-selection/reroll", None) {
                     self.status("Reroll failed");
@@ -563,7 +699,10 @@ impl Engine {
     fn reset_game(&mut self) {
         {
             let mut c = self.scan.lock().unwrap();
-            c.mode = ScanMode::Off;
+            c.set_mode(ScanMode::Off);
+            c.rescan = false;
+            c.meta = None;
+            c.ratings = Default::default();
             c.journal = Default::default();
             c.review_path = None;
             c.reference = Default::default();
@@ -578,10 +717,23 @@ impl Engine {
         self.level = 0;
         self.game_seen = false;
         self.picks_loaded = false;
-        self.overlay.send(OverlayCmd::Badges(vec![]));
-        self.overlay.send(OverlayCmd::PanelVisible(Some(false)));
+        self.hide_panel_at = None;
+        self.data.release_game_data();
+        let idle = if let Some(until_next) = self.paused {
+            if until_next {
+                Activity::UntilNext
+            } else {
+                Activity::Sleeping
+            }
+        } else if self.lcu.is_some() {
+            Activity::Lobby
+        } else {
+            Activity::Offline
+        };
+        self.overlay.send(OverlayCmd::Activity(idle));
         let mut s = self.shared.write().unwrap();
         s.game = None;
+        s.scan_health = Default::default();
         s.cards.clear();
     }
 
@@ -612,7 +764,7 @@ impl Engine {
             .ok()
             .and_then(|r| r.into_json::<Value>().ok());
         let Some(v) = snapshot else {
-            self.scan.lock().unwrap().mode = ScanMode::Off; // loading screen
+            self.scan.lock().unwrap().set_mode(ScanMode::Off); // loading screen
             return;
         };
         let active = &v["activePlayer"];
@@ -625,17 +777,11 @@ impl Engine {
             .cloned()
             .unwrap_or(Value::Null);
         let dead = me["isDead"].as_bool().unwrap_or(false);
-        let items: Vec<u32> = me["items"]
-            .as_array()
-            .map(|a| a.iter().map(|i| u32_of(&i["itemID"])).collect())
-            .unwrap_or_default();
+        let items: Vec<u32> = me["items"].as_array().map(|a| a.iter().map(|i| u32_of(&i["itemID"])).collect()).unwrap_or_default();
         let game_time = v["gameData"]["gameTime"].as_f64().unwrap_or(0.0);
         if !self.picks_loaded {
             self.picks_loaded = true;
-            let unix = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs_f64())
-                .unwrap_or(0.0);
+            let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
             let start = unix - game_time;
             let review = self.lcu.as_ref().and_then(|l| {
                 let game = l.get("/lol-gameflow/v1/session")?["gameData"]["gameId"].as_u64().filter(|id| *id > 0)?;
@@ -674,10 +820,8 @@ impl Engine {
 
         if self.game_champ.is_none() {
             let from_cs = self.imported;
-            let from_live = me["rawChampionName"]
-                .as_str()
-                .and_then(|r| r.rsplit('_').next())
-                .and_then(|raw| self.data.meta().ok()?.find_champ(raw));
+            let from_live =
+                me["rawChampionName"].as_str().and_then(|r| r.rsplit('_').next()).and_then(|raw| self.data.meta().ok()?.find_champ(raw));
             let Some(cid) = from_live.or(from_cs) else { return };
             self.game_champ = Some(cid);
             self.shared.write().unwrap().last_champ = Some(cid);
@@ -697,12 +841,17 @@ impl Engine {
         });
         let (round, scan_error) = {
             let mut c = self.scan.lock().unwrap();
-            c.mode = mode;
+            let changed = c.journal.observe_inventory(game_time.max(0.) as u32, &items);
+            if changed || c.journal.goal != c.goal {
+                c.journal.goal = c.goal.clone();
+                c.save_picks();
+            }
+            c.set_mode(mode);
             c.max_round = unlocked;
             if let Some((p, _)) = &profile {
                 c.build = p.clone();
             }
-            (c.round(), c.error.is_some())
+            (c.round(), c.error.clone())
         };
         if let Some((p, expected)) = &profile {
             if self.build.as_ref() != Some(p) {
@@ -715,34 +864,8 @@ impl Engine {
         let meta = self.data.meta_cached();
         let mut builds = vec![];
         let mut advice = vec![];
-        if let (Some(m), Some(cid), Some(dd)) = (&meta, self.game_champ, self.data.items_cached()) {
-            let mut enemies = vec![];
-            for player in &players {
-                let Some(id) = player["rawChampionName"].as_str().and_then(|s| s.rsplit('_').next()).and_then(|s| m.find_champ(s)) else {
-                    continue;
-                };
-                let inventory: Vec<_> =
-                    player["items"].as_array().into_iter().flatten().map(|i| u32_of(&i["itemID"])).filter(|id| *id > 0).collect();
-                if me["team"].is_string() && player["team"].is_string() && player["team"] != me["team"] {
-                    enemies.push((id, inventory.clone()));
-                }
-                if !inventory.is_empty() {
-                    builds.push((id, inventory));
-                }
-            }
-            let enemy = advisor::opposition(m, &dd, &enemies);
-            let (journal, reference, build) = {
-                let mut c = self.scan.lock().unwrap();
-                c.owned = items.clone();
-                c.enemy = enemy.clone();
-                (c.journal.clone(), c.reference.clone(), c.build.clone())
-            };
-            if let Some(p) = enemy.physical {
-                advice.push((
-                    "Enemy estimate".into(),
-                    format!("{p}% physical · {}% magic   |   Armor on {} · MR on {}", 100 - p, enemy.armor, enemy.resist),
-                ));
-            }
+        let journal = self.scan.lock().unwrap().journal.clone();
+        if let (Some(m), Some(cid)) = (&meta, self.game_champ) {
             let mut needs = vec![];
             let mut picks = vec![];
             for offer in &journal.offers {
@@ -760,8 +883,41 @@ impl Engine {
             if !picks.is_empty() {
                 advice.push(("Picks (inferred)".into(), picks.join(" · ")))
             }
+            let taken: Vec<_> = journal.picked().collect();
+            let detail = self.data.champ_cached(cid);
+            let pool = detail.as_ref().map(|d| d.pool.as_slice()).unwrap_or_default();
+            advice.extend(crate::combos::tracker(m, &taken, &self.cfg.augment_goal, pool));
             if !needs.is_empty() {
                 advice.push(("Item links".into(), needs.join(" · ")))
+            }
+        }
+        if let (Some(m), Some(cid), Some(dd)) = (&meta, self.game_champ, self.data.items_cached()) {
+            let mut enemies = vec![];
+            for player in &players {
+                let Some(id) = player["rawChampionName"].as_str().and_then(|s| s.rsplit('_').next()).and_then(|s| m.find_champ(s)) else {
+                    continue;
+                };
+                let inventory: Vec<_> =
+                    player["items"].as_array().into_iter().flatten().map(|i| u32_of(&i["itemID"])).filter(|id| *id > 0).collect();
+                if me["team"].is_string() && player["team"].is_string() && player["team"] != me["team"] {
+                    enemies.push((id, inventory.clone()));
+                }
+                if !inventory.is_empty() {
+                    builds.push((id, inventory));
+                }
+            }
+            let enemy = advisor::opposition(m, &dd, &enemies);
+            let (reference, build) = {
+                let mut c = self.scan.lock().unwrap();
+                c.owned = items.clone();
+                c.enemy = enemy.clone();
+                (c.reference.clone(), c.build.clone())
+            };
+            if let Some(p) = enemy.physical {
+                advice.push((
+                    "Enemy estimate".into(),
+                    format!("{p}% physical · {}% magic   |   Armor on {} · MR on {}", 100 - p, enemy.armor, enemy.resist),
+                ));
             }
             if let Some(detail) = self.data.champ_cached(cid) {
                 if let Some(g) = advisor::route(&detail, m, &dd, &items, &journal) {
@@ -809,6 +965,14 @@ impl Engine {
                 advice.push(("ARAMKit skills".into(), line));
             }
         }
+        {
+            let mut s = self.shared.write().unwrap();
+            s.scan_health.start = journal.start;
+            s.scan_health.inferred = journal.offers.iter().map(|o| o.picked).collect();
+        }
+        if meta.as_ref().is_some_and(|m| crate::collection::jackpot(m, &journal.picked().collect::<Vec<_>>())) {
+            advice.insert(0, ("Jackpot".into(), "Two or more inferred pairs".into()));
+        }
         let new_state = GameState {
             advice,
             builds,
@@ -832,7 +996,22 @@ impl Engine {
                         if new_state.advice.iter().any(|(title, _)| title.starts_with("Fit ·")) {
                             panel.builds.clear();
                         }
-                        panel.builds.splice(0..0, new_state.advice.clone());
+                        // Keep the overlay compact. The Live tab has every candidate pair.
+                        let mut possible = 0;
+                        panel.builds.splice(
+                            0..0,
+                            new_state
+                                .advice
+                                .iter()
+                                .filter(|(title, _)| {
+                                    if !title.starts_with("Possible") {
+                                        return true;
+                                    }
+                                    possible += 1;
+                                    possible <= 2
+                                })
+                                .cloned(),
+                        );
                         self.overlay.send(OverlayCmd::Panel(Some(panel)));
                     }
                 }
@@ -842,7 +1021,8 @@ impl Engine {
         }
 
         // without OCR, pop the panel up when an augment is due
-        if scan_error {
+        if let Some(error) = scan_error {
+            self.shared.write().unwrap().scan_health.summary = format!("Scanner unavailable · {error}");
             let due = !self.game_seen || (level != self.level && self.cfg.augment_levels.contains(&level));
             if due {
                 self.overlay.send(OverlayCmd::PanelVisible(Some(true)));
@@ -859,12 +1039,10 @@ impl Engine {
         let meta = self.data.meta()?;
         let cid = meta.find_champ(champ).ok_or_else(|| format!("unknown champion {champ}"))?;
         let detail = self.data.champ(cid)?;
+        self.overlay.send(OverlayCmd::Activity(Activity::Mayhem));
         self.on_my_champ(cid, false, None);
-        let mut ranked: Vec<(u32, f64)> = meta
-            .champs
-            .iter()
-            .filter_map(|(id, c)| Some((id.parse().ok()?, champion_rating(c, &self.cfg).delta)))
-            .collect();
+        let mut ranked: Vec<(u32, f64)> =
+            meta.champs.iter().filter_map(|(id, c)| Some((id.parse().ok()?, champion_rating(c, &self.cfg).delta))).collect();
         ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
         let pick = |i: usize| ranked.get(i % ranked.len().max(1)).map(|r| r.0).unwrap_or(cid);
         {
@@ -884,16 +1062,11 @@ impl Engine {
             s.status = "Demo mode".into();
         }
         let items = self.data.items()?;
-        let expected: Vec<u32> = detail
-            .clusters
-            .groups
-            .first()
-            .map(|g| g.core.iter().map(|i| i.id).collect())
-            .unwrap_or_default();
+        let expected: Vec<u32> = detail.clusters.groups.first().map(|g| g.core.iter().map(|i| i.id).collect()).unwrap_or_default();
         let build = build_profile(&items, &expected);
         {
             let mut c = self.scan.lock().unwrap();
-            c.mode = ScanMode::Fast;
+            c.set_mode(ScanMode::Fast);
             c.max_round = 4;
             c.journal.picks = round.saturating_sub(1);
             c.build = build.clone();
@@ -934,9 +1107,32 @@ fn import_item_sets(lcu: &Lcu, new_sets: &[Value], cid: u32, replace_tools: bool
     let Some(mut current) = lcu.get(&path) else { return false };
     let Some(existing) = current["itemSets"].as_array() else { return false };
     current["itemSets"] = json!(merge_item_sets(existing, new_sets, cid, replace_tools));
-    current["timestamp"] = json!(std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0));
+    current["timestamp"] =
+        json!(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0));
     lcu.send("PUT", &path, Some(&current))
+}
+
+#[test]
+fn pause_survives_reconnect_and_manual_sleep_requires_resume() {
+    let mut engine = Engine::new(
+        Config::default(),
+        Data::new("", 1.),
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        crate::overlay::test_handle(),
+    );
+    engine.phase = "InProgress".into();
+    engine.on_ui(UiCmd::Sleep { until_next: true });
+    engine.on_phase("Reconnect".into());
+    assert_eq!(engine.paused, Some(true));
+    engine.on_phase("Lobby".into());
+    engine.on_phase("ChampSelect".into());
+    assert_eq!(engine.paused, None);
+    engine.on_ui(UiCmd::Sleep { until_next: false });
+    engine.on_phase("Lobby".into());
+    engine.on_phase("ChampSelect".into());
+    assert_eq!(engine.paused, Some(false));
+    engine.on_ui(UiCmd::Resume);
+    assert_eq!(engine.paused, None);
 }

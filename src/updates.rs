@@ -85,7 +85,7 @@ fn check() -> Result<String, String> {
 }
 pub fn start(shared: SharedRef) {
     std::thread::spawn(move || loop {
-        if Config::load().auto_update_app {
+        if crate::runtime::automatic_updates(&Config::load()) {
             check_async(shared.clone());
         }
         std::thread::sleep(Duration::from_secs(6 * 3600));

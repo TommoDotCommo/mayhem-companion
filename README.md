@@ -15,9 +15,10 @@ An unofficial helper for League of Legends **ARAM: Mayhem**. It's a native Windo
   - **Rank** among every augment of that rarity for your champion and round, e.g. **3rd / 58**. The top 10% are green and the bottom 10% red. The single best augment gets a green frame and the single worst a red one.
   - **Build fit** with the augment's category: **✓ FITS BUILD · AP**, **✗ OFF-BUILD · Crit** or **• ANY BUILD · Economy**.
   - Rerolls update the badges. Notes flag item requirements, possible crit and on-hit interactions, shared tags with your inferred picks, and champion samples under 100 games. In **Augments**, select an augment to give it 1–5 stars. Select the same rating again to clear it. Stars appear on the badges and enable a favourites filter.
+- **Augment pairs and personal sets.** Select a card in **Augments** to explore possible pairs and pin up to four cards to **My set**. Badges preview progress if you take that card. Live and F8 show inferred pairs, missing pieces and personal progress. The compact panel shows up to two possible pairs. Pair ideas come from descriptions and shared mechanics. They do not change win rates or guarantee an interaction. My set is a personal goal with no in-game bonus.
 - **Stat anvils.** Shard cards show estimated build fit (A–C) and a rank within the visible offer, allowing ties. Armour and magic resistance take the opposing champions' typical damage mix into account. Rarity appears when two or more recognized card values agree. Unknown values are skipped. Anvils do not advance the augment round.
 - **Live F8 panel.** Compare builds and shop options, see inferred picks and linked items, and check situational alternatives for enemy armour, magic resistance or sustain. The fit estimate weighs purchased core items most heavily, then item alternatives and matching augment tags. Gold shortfalls use Data Dragon recipes and your current inventory. In-game prices and special items may differ. The damage mix uses historical champion averages and excludes true damage. The panel leaves the imported shop pages unchanged.
-  - **Settings → Overlay layout** lets you drag the panel on a primary-screen preview, resize it and adjust card badge scale.
+  - **Settings → Overlay layout** lets you drag the panel on a game-window preview, resize it and adjust card badge scale.
   - **F7 → Live → Save a visible build** stores a snapshot of a champion's current items. Find or remove it on the champion page.
 - **Offer review.** While an offer is visible in League, the scanner looks for a left click inside a card shortly before the offer disappears. If it misses the click, the pick stays unknown. Reopening the same offer rolls back the pick. In **History → Matches**, expand a new match to compare offered cards, earlier options, inferred picks and the final core suggestion with League's recorded slots and inventory. This requires the client to supply a game ID and account during play. Previous matches have no offer log.
 - **Heal relic timers on the minimap.** A countdown sits on each relic that's down; relics that are up keep the game's own "+" icon.
@@ -29,8 +30,11 @@ An unofficial helper for League of Legends **ARAM: Mayhem**. It's a native Windo
   - Your builds are imported as `[Mayhem]` item sets and placed first. Each page opens with a Start row (what your starting gold buys towards the first item, plus a Refillable Potion if 150g is spare) and then walks through the build as numbered buy steps: an item's components (dearest first), then the item, with boots second. Choose one page per build style or all builds on one page in **Settings**. Recognised tool builds for your current champion (Blitz, Porofessor, Mobalytics, U.GG, OP.GG and others) can be replaced, including the loose build files some tools leave in the game's `Config` folder (those open ahead of every item set, for every champion); personal builds and builds for other champions or maps are kept.
   - Your summoner spells are set, keeping Flash on the key you already use.
 - **Team-aware bench recommendations.** Bench picks are ordered by champion strength, reliable teammate pairings, role gaps and damage balance. Hover a pick to see the score and reasons; fit points are a heuristic, not predicted win probability. Champion win rates remain visible separately.
-- **Personal match history.** The **History** tab imports your recent Mayhem matches from the running League client and keeps them locally, with results, KDA, champion damage, final items and augments. Filter by champion or patch and compare your own champion, item and augment results. Accounts are stored separately using an opaque account key; no other players' identities or statistics are saved. The app checks the latest 40 matches on connection and about once a minute while outside a game or champion select, and retries incomplete results. Saved history accumulates across sessions and remains available offline. **Highlights** pick out what tends to go well for you: how you do against everyone's win rate on the same champions, your strongest and weakest champion classes, build styles and augment types, standout augments, game length, deaths and streaks. A highlight appears only once a pattern has enough games behind it, and small records are pulled toward your average. Small personal samples describe your results and do not establish an item's or augment's independent effect.
-- **Challenge tracker.** The **Challenges** tab has three sections. **ARAM God** shows your progress toward the title (Master in ARAM Authority), every ARAM title and how far each one is, and the challenges closest to their next level. **ARAM challenges** lists each ARAM Warrior, Finesse and Champion challenge with a progress bar. **Any mode** lists challenges that aren't ARAM-specific but that Mayhem games still move: champion mastery and summoner level. One-per-champion challenges such as All Random All Champions open into a checklist of the champions left and done, with a search box. In champion select, your pick and each bench champion carry a row of dots, one per one-per-champion challenge that champion counts toward (filled when already done on it); hover the champion for the list of what is done and still to do. Turn this off in **Settings**. Mayhem games count toward the ARAM challenges. Progress is read from the League client after each game and about every 10 minutes, and saved locally so it stays visible offline.
+- **Bench modes.** Balanced lets you weight champion strength, team fit and your own history and mastery. Meta, Team and Personal focus on those signals individually. Challenges prefers unfinished champion goals. Fun favours starred champions and saved presets. Use the minimum games filter in Champions or Augments to hide small samples.
+- **Post-game reports.** Open **Last report** on Home or **History** after a match syncs. Browse games with Older and Newer. Reports compare your damage per minute with up to ten earlier matches on the same champion, show final items and augments, and highlight pairs. The build timeline shows observed inventory changes. Like the offer review and personal goal, it requires the service to be running in game and the League client to supply the match ID. Older games still show the statistics available in history.
+- **Personal match history.** The **History** tab imports your recent Mayhem matches from the running League client and keeps them locally, with results, KDA, champion damage, final items and augments. Filter by patch or outcome and search for a champion, item or augment. Select a match or a W/L tile in Recent form to open its report. **Insights** compares your champion, item and augment results for the same filters. Accounts are stored separately using an opaque account key; no other players' identities or statistics are saved. The app checks the latest 40 matches on connection and about once a minute while outside a game or champion select, and retries incomplete results. Saved history accumulates across sessions and remains available offline. **Highlights** pick out what tends to go well for you: how you do against everyone's win rate on the same champions, your strongest and weakest champion classes, build styles and augment types, standout augments, game length, deaths and streaks. A highlight appears only once a pattern has enough games behind it, and small records are pulled toward your average. Small personal samples describe your results and do not establish an item's or augment's independent effect.
+- **Challenge tracker.** **Closest** ranks goals by progress within their current tier. Select an ARAM category to see what contributes to ARAM God, or browse **All ARAM**, **Champions**, **Any mode** and **Titles**. Search for a challenge and open its champion checklist to find outstanding picks.
+- **Champion goals in Live.** Your pick and the bench show open goals. Hover a bench champion to preview their progress without swapping. Select a goal card or use the dropdown to compare that goal across champions. The Challenges ranking prioritises eligible champions with that goal open. Choose **All champion goals** to clear the focus. Turn this off in **Settings**. Mayhem games count toward the ARAM challenges. Progress is read from the League client after each game and about every 10 minutes, and saved locally so it stays visible offline.
 - **Patch-change summaries.** The **Patch Changes** tab compares champions, augments and items with the previous patch, showing rising and falling win rates, percentage-point changes, and sample sizes. These are observed statistical trends, rather than a list of balance edits.
 - **Champion pages.**
   - **Balance changes:** ARAM and Mayhem balance changes appear as green (buff) and red (nerf) chips, combined the way the game applies them, with Mayhem's ability changes on hover.
@@ -38,6 +42,14 @@ An unofficial helper for League of Legends **ARAM: Mayhem**. It's a native Windo
   - **Augments:** the best four per rarity are shown, and every augment is one click away.
 - **Augment tier list** showing which champions each augment is best and worst on.
 - **Remembers its place.** The companion reopens on the same monitor, position and size as last time.
+
+## Build lab
+
+- In **Lab → Planner**, choose a champion or role, up to six items and four augments. Compare item costs, listed stats, build fit and individual augment samples. Estimates exclude item passives, purchase restrictions and ability scaling. Individual win rates cannot predict the win rate of a combination.
+- Save a named preset, edit a build saved from Live, or track a set across champions. **Copy code** creates a portable `MAY1-` code. **Presets → Preview import** checks it against the current patch and opens a draft. Saving with an existing name replaces that preset.
+- **Collection** tracks cards, pairs and milestones in your local history. A jackpot means you completed at least two catalogued pairs in one game. It is a personal milestone with no in-game bonus. One-time discoveries count appearances in your own matches.
+- **Records** shows champion bests and summaries for all matches, the last 7 or 30 days, or a session. A gap of more than 90 minutes ends a session. Export local SVG cards from the lab or a match report to `%LOCALAPPDATA%\AramOverlay\cards`. Nothing is uploaded.
+- Reports can show changes between challenge snapshots when a single newly imported match is the latest game and the snapshots are recent. These differences can include delayed updates from the client.
 
 ## Install
 
@@ -47,7 +59,29 @@ An unofficial helper for League of Legends **ARAM: Mayhem**. It's a native Windo
 
 **Windows Defender / SmartScreen.** The exe isn't code-signed yet. Defender's machine-learning scanner has flagged earlier builds as `Trojan:Win32/Bearfoos.A!ml`. That's a false positive that unsigned apps capturing the screen and registering hotkeys often get. Each release lists the file's SHA-256 so you can check your download. You can also build it yourself from this source (see below). If Defender quarantines it, you decide whether to allow it; reports go to [Microsoft's false-positive form](https://www.microsoft.com/en-us/wdsi/filesubmission).
 
-## Hotkeys
+## Playing on another monitor
+
+The overlay follows the League game window independently of the companion. Card detection, click matching, the F8 panel and minimap timers use coordinates relative to the game. Moving, resizing or restoring the window updates the capture area. DXGI selects the display containing the game. A window spanning displays uses GDI. The layout preview uses the primary display size when no game window is available.
+
+Enable **Persistent live dashboard** in Settings to follow the game and switch from Live to History after play. Leave the companion open on your preferred monitor. You can also pin the panel to a display while badges and timers follow League.
+
+Choose Compact, Standard or Detailed badges and preview the visible lines in Settings. Scanner health reports the latest scan, capture dimensions and text similarity. If cards look wrong, rescan while they are visible. Correct inferred picks in Live after the cards close. Diagnostic screenshots may include names and chat. Review them before sharing.
+
+## Dormant mode
+
+Close the companion window to leave just the tray service running. Hover over the tray icon or right-click it to see the current state.
+
+| Tray icon | Status | What happens |
+| --- | --- | --- |
+| Blue moon | Dormant · Waiting for League | Windows notifies the service when League creates its lockfile. If folder notifications are unavailable, the service retries periodically. |
+| Blue moon | Dormant · Waiting for Mayhem | The client is connected. Match history and challenges can still sync. |
+| Pink M | Active · ARAM Mayhem | Champion select or a Mayhem game is active. Game hotkeys and overlay rendering are enabled. |
+
+Between games the service releases its screen capture, OCR engine, overlay windows and graphics resources. It stops the overlay timers and unloads cached game data from memory. **F7**, the quit shortcut and scheduled app update checks still work. Opening the companion uses additional memory until you close it.
+
+Right-click the tray icon for service memory and average CPU usage since launch. **Pause until next game** resumes when a new game starts. **Sleep until I resume** waits for **Resume now**. In Settings, adjust the scan interval with Eco, Balanced or Responsive, enable Eco on battery, release unused memory after games or disable dormant update checks.
+
+## Default hotkeys
 
 | | |
 | --- | --- |
@@ -55,15 +89,16 @@ An unofficial helper for League of Legends **ARAM: Mayhem**. It's a native Windo
 | **F8** | in-game panel |
 | **Ctrl+Shift+F8** | quit everything |
 | **F9** | in game: save a diagnostic screenshot of this moment (see Settings) |
+| **F10** | rescan visible augment cards |
 | **Tab** (held) | syncs the relic timers from the scoreboard |
 | **Alt+1–4** | relic taken: blue inner, blue outer, red outer, red inner |
 | Tray icon | left-click opens the companion; right-click offers *Start with Windows* and *Quit* |
 
-Open the **Settings** tab to keep the companion open while playing, choose how item builds are grouped, and control automatic updates. Changes save immediately and apply to the running service; changing build settings in champion select reimports your builds.
+Open the **Settings** tab to customise hotkeys, keep the companion open while playing, choose how item builds are grouped, and control automatic updates. Changes save immediately and apply to the running service; changing build settings in champion select reimports your builds.
 
 App updates are checked on startup and every six hours by default. The app downloads the latest stable GitHub release and verifies its SHA-256 digest. To install a downloaded update, **Quit** from the tray and open the app again. The previous executable is kept as `.previous`; installation errors are recorded in `%LOCALAPPDATA%\AramOverlay\updates\install-error.txt`. Updates require a writable app folder. Use **Check for app updates** for a manual check.
 
-ARAM data refreshes automatically every 12 hours while the app stays open, including new data published during the same patch. **Refresh ARAM data now** forces a refresh. Both update options can be disabled independently, and cached data stays available when offline.
+ARAM data refreshes automatically every 12 hours while the companion window stays open, including new data published during the same patch. **Refresh ARAM data now** forces a refresh. Both update options can be disabled independently, and cached data stays available when offline.
 
 Settings live in `%LOCALAPPDATA%\AramOverlay\config.json` (created on first run). The log is `overlay.log` in the same folder. Personal match history lives in the `history` subfolder.
 
@@ -92,7 +127,7 @@ Cut-offs: S+ ≥ +3.5%, S ≥ +2%, A ≥ +0.8%, B ≥ −1%, C ≥ −2.5%, D �
 ## Architecture
 
 ```
-mayhem-companion.exe  (service, ~45 MB, always on)
+mayhem-companion.exe  (service, dormant between games)
 ├─ lcu       League client: lockfile auth + WAMP websocket events (no polling)
 ├─ engine    champ select → item sets + spells; in game: live API once a second
 ├─ scan      DXGI desktop duplication → Windows.Media.Ocr → fuzzy name match
@@ -115,7 +150,7 @@ mayhem-companion.exe --companion  (egui, GPU-rendered; repaints only on change)
 | Strip scan with OCR | 8 ms |
 | Strip copy + fingerprint (screen changed, no OCR) | 0.16 ms (GDI: 7 ms) |
 | Desktop unchanged | 0.004 ms |
-| Service RAM | ~45 MB idle, ~65 MB in game |
+| Service RAM | ~65 MB in game |
 | Companion RAM | ~100 MB while open; it closes when the game starts |
 
 ## Build from source

@@ -38,8 +38,8 @@ impl App {
             ui.columns(2,|cols|{
                 group(&mut cols[0],"Champion select",|ui|{
                     changed|=toggle(ui,"Open on champion select",&mut self.cfg.open_companion_in_champ_select);
-                    changed|=toggle(ui,"Show champion challenge dots",&mut self.cfg.show_champion_challenges);
-                    ui.colored_label(DIM,"Filled dots mark completed challenges. Hover a champion for details.");
+                    changed|=toggle(ui,"Show champion goals in Live",&mut self.cfg.show_champion_challenges);
+                    ui.colored_label(DIM,"Hover a bench champion to preview goals. Select a goal to compare eligibility across the bench.");
                 });
                 group(&mut cols[0],"Build imports",|ui|{
                     changed|=toggle(ui,"Import item builds automatically",&mut self.cfg.import_item_set);
@@ -55,7 +55,74 @@ impl App {
                     self.cfg.close_companion_in_game=!keep;
                     changed|=toggle(ui,"ARAMKit skill priorities and win rates",&mut self.cfg.aramkit);
                     ui.colored_label(DIM,"Loads the public page for your champion. Only matching patches are shown.");
+                    if keep==false {self.cfg.dashboard=false;}
+                    if toggle(ui,"Persistent live dashboard",&mut self.cfg.dashboard){
+                        if self.cfg.dashboard{self.cfg.close_companion_in_game=false;}
+                        changed=true;
+                    }
+                    if monitor(ui,"Companion",&mut self.cfg.companion_monitor,"Last position"){
+                        if let Some(hwnd)=placement::own_window(crate::overlay::COMPANION_TITLE){placement::move_to(hwnd,&self.cfg.companion_monitor);}
+                        changed=true;
+                    }
+                    changed|=monitor(ui,"F8 panel",&mut self.cfg.overlay_monitor,"Follow League");
+                    ui.small("Badges and timers always follow the game.");
                     changed|=layout_editor(ui,&mut self.cfg);
+                });
+                group(&mut cols[0],"Card badges",|ui|{
+                    ui.horizontal_wrapped(|ui|for style in ["Compact","Standard","Detailed"]{
+                        changed|=ui.selectable_value(&mut self.cfg.badge_mode,style.into(),style).changed();
+                    });
+                    sample(ui,&self.cfg);
+                    for (i,label) in ["Rank","Build fit","Pair and set","Stars","Sample and reference","Other notes"].iter().enumerate(){
+                        changed|=ui.add_enabled(i==0||self.cfg.badge_mode!="Compact",egui::Checkbox::new(&mut self.cfg.badge_lines[i],*label)).changed();
+                    }
+                });
+                group(&mut cols[0],"Shortcuts",|ui|{
+                    changed|=edit_keys(ui,&mut self.cfg,&mut self.lab.keys);
+                });
+                group(&mut cols[1],"Power and performance",|ui|{
+                    ui.horizontal_wrapped(|ui|for profile in ["Eco","Balanced","Responsive"]{
+                        changed|=ui.selectable_value(&mut self.cfg.performance,profile.into(),profile).changed();
+                    });
+                    ui.small("Eco doubles the scan interval. Responsive halves it.");
+                    changed|=toggle(ui,"Use Eco on battery",&mut self.cfg.battery_saver);
+                    changed|=toggle(ui,"Release unused RAM after games",&mut self.cfg.trim_on_idle);
+                    changed|=toggle(ui,"Allow update checks while dormant",&mut self.cfg.idle_updates);
+                    ui.small("Sleep, pause and automatic startup are available in the tray.");
+                });
+                group(&mut cols[1],"Overlay check",|ui|{
+                    let s=self.shared.read().unwrap();
+                    let health=&s.scan_health;
+                    if !health.summary.is_empty(){
+                        ui.colored_label(ACCENT,&health.summary);
+                        if health.last_ms>0{
+                            ui.small(format!("Last sample {}s ago · text similarity estimates OCR quality",(crate::collection::now_ms().saturating_sub(health.last_ms))/1000));
+                            ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+                        }
+                    }
+                    let step=self.lab.wizard;
+                    ui.strong(format!("Step {} of 3",step+1));
+                    match step{
+                        0=>{ui.label(if s.client==Client::Connected {"League connected. Start a Mayhem match."}else{"Open League. If it stays offline, check the League folder in config.json."});}
+                        1=>{
+                            ui.label(if !self.cfg.scan_cards {"Scanning is disabled in config.json."}else if s.game.is_none(){"Waiting for an active match. Use borderless or windowed mode."}else{"Open an offer, then rescan. Check the card count and text match above."});
+                            if ui.add_enabled(s.game.is_some(),egui::Button::new("Recalibrate and rescan")).clicked(){let _=self.tx.send(Msg::Ui(UiCmd::Rescan));}
+                        }
+                        _=>{
+                            ui.label("Check alignment in the sample. Adjust scale under Overlay layout. Correct missed picks in Live.");
+                            if ui.button("View latest local screenshot").clicked(){
+                                match latest_preview(ctx){Ok(t)=>self.lab.preview=Some(t),Err(e)=>self.settings_status=e}
+                            }
+                            if let Some(t)=self.lab.preview.as_ref(){
+                                ui.add(egui::Image::new(t).max_width(ui.available_width()));
+                                if ui.button("Hide screenshot").clicked(){self.lab.preview=None;}
+                            }
+                        }
+                    }
+                    ui.horizontal(|ui|{
+                        if ui.add_enabled(step>0,egui::Button::new("Back")).clicked(){self.lab.wizard-=1;}
+                        if ui.button(if step==2{"Restart checks"}else{"Next"}).clicked(){self.lab.wizard=(step+1)%3;}
+                    });
                 });
                 group(&mut cols[1],"Updates",|ui|{
                     changed|=toggle(ui,"Download app updates",&mut self.cfg.auto_update_app);
@@ -91,6 +158,7 @@ impl App {
                             };
                         }
                         if ui.add_enabled(shots>0,egui::Button::new("Delete screenshots")).clicked(){
+                            self.lab.preview=None;
                             crate::diagnostics::clear();
                             self.settings_status="Diagnostic screenshots deleted".into();
                         }
@@ -101,4 +169,153 @@ impl App {
             if changed{self.settings_status="Settings saved".into();self.save_preferences();}
         }));
     }
+}
+
+fn bindings(c: &Config) -> Vec<String> {
+    let mut keys = vec![
+        c.companion_hotkey.clone(),
+        c.panel_hotkey.clone(),
+        c.capture_hotkey.clone(),
+        c.rescan_hotkey.clone(),
+        c.quit_hotkey.clone(),
+        c.scoreboard_key.clone(),
+    ];
+    keys.extend(c.relic_hotkeys.iter().take(4).cloned());
+    keys.resize(10, String::new());
+    keys
+}
+
+fn valid_keys(keys: &[String]) -> bool {
+    let mut used = std::collections::HashSet::new();
+    keys.len() == 10
+        && keys.iter().enumerate().all(|(i, key)| {
+            if i >= 6 && key.trim().is_empty() {
+                return true;
+            }
+            if i == 5 && key.contains('+') {
+                return false;
+            }
+            crate::overlay::parse_hotkey(key).is_some_and(|v| used.insert(v))
+        })
+}
+
+fn edit_keys(ui: &mut Ui, c: &mut Config, edit: &mut Option<Vec<String>>) -> bool {
+    let keys = edit.get_or_insert_with(|| bindings(c));
+    egui::Grid::new("key-map").show(ui, |ui| {
+        for (id, label) in
+            ["Companion", "Panel", "Screenshot", "Rescan", "Quit", "Scoreboard", "Blue inner", "Blue outer", "Red outer", "Red inner"]
+                .iter()
+                .enumerate()
+        {
+            ui.label(*label);
+            ui.add(egui::TextEdit::singleline(&mut keys[id]).char_limit(30).desired_width(152.));
+            ui.end_row();
+        }
+    });
+    ui.small("Example Ctrl+F10. The scoreboard uses one key. Blank relic keys disable those shortcuts.");
+    let valid = valid_keys(keys);
+    if !valid {
+        ui.colored_label(WARN, "Check for invalid keys or duplicates.");
+    }
+    ui.horizontal_wrapped(|ui| {
+        if ui.button("Defaults").clicked() {
+            *keys = bindings(&Config::default());
+        }
+        if ui.button("Undo").clicked() {
+            *keys = bindings(c);
+        }
+        if ui.add_enabled(valid && keys != &bindings(c), egui::Button::new("Apply keys")).clicked() {
+            c.companion_hotkey = keys[0].clone();
+            c.panel_hotkey = keys[1].clone();
+            c.capture_hotkey = keys[2].clone();
+            c.rescan_hotkey = keys[3].clone();
+            c.quit_hotkey = keys[4].clone();
+            c.scoreboard_key = keys[5].clone();
+            c.relic_hotkeys = keys[6..].to_vec();
+            return true;
+        }
+        false
+    })
+    .inner
+}
+
+fn monitor(ui: &mut Ui, id: &str, selected: &mut String, default: &str) -> bool {
+    let old = selected.clone();
+    ui.label(id);
+    egui::ComboBox::from_id_salt(id)
+        .width(220.)
+        .selected_text(if old.is_empty() { default } else { old.trim_start_matches(r"\\.\") })
+        .show_ui(ui, |ui| {
+            ui.selectable_value(selected, String::new(), default);
+            for (name, v) in crate::capture::displays() {
+                let label = format!("{} · {}×{}", name.trim_start_matches(r"\\.\"), v.width, v.height);
+                ui.selectable_value(selected, name, label);
+            }
+        });
+    *selected != old
+}
+
+fn sample(ui: &mut Ui, c: &Config) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 145.), Sense::hover());
+    ui.painter().rect_filled(rect, 10., BG);
+    let x = rect.center().x;
+    let y = rect.top();
+    let width = (154. * c.badge_scale).min(rect.width() - 12.);
+    let lines = ["My set → 2/3", "★ 5/5", "1,240 games", "Needs Infinity Edge"];
+    let mut rows = vec![];
+    if c.badge_mode != "Compact" {
+        if c.badge_lines[1] {
+            rows.push("✓ FITS BUILD · AP");
+        }
+        rows.extend(lines.iter().enumerate().filter(|(i, _)| c.badge_lines[i + 2]).map(|(_, v)| *v).take(if c.badge_mode == "Detailed" {
+            4
+        } else {
+            3
+        }));
+    }
+    let h = 32. + rows.len() as f32 * 14.;
+    let r = Rect::from_center_size(pos2(x, y + 110. - h / 2.), vec2(width, h));
+    ui.painter().rect_filled(r, 6., CARD_HI);
+    ui.painter().rect_stroke(r, 6., Stroke::new(1_f32, ACCENT));
+    text_at(
+        ui,
+        pos2(x, r.top() + 15.),
+        Align2::CENTER_CENTER,
+        if c.badge_lines[0] { "S+    58.4%    2/47" } else { "S+    58.4%" },
+        bold(13.),
+        TEXT,
+    );
+    for (i, line) in rows.iter().enumerate() {
+        text_at(ui, pos2(x, r.top() + 33. + 14. * i as f32), Align2::CENTER_CENTER, line, reg(11.), DIM);
+    }
+    text_at(ui, pos2(x, y + 127.), Align2::CENTER_CENTER, "Jeweled Gauntlet · sample", semi(12.), PINK);
+}
+
+fn latest_preview(ctx: &egui::Context) -> Result<egui::TextureHandle, String> {
+    let path = std::fs::read_dir(crate::diagnostics::dir())
+        .map_err(|_| "No saved screenshots")?
+        .flatten()
+        .map(|p| p.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "jpg"))
+        .max()
+        .ok_or("No saved screenshots")?;
+    let img = image::open(&path).map_err(|e| e.to_string())?.thumbnail(960, 540).to_rgba8();
+    Ok(ctx.load_texture(
+        "diagnostic",
+        egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], &img),
+        egui::TextureOptions::LINEAR,
+    ))
+}
+
+#[test]
+fn shortcut_editor_checks_duplicates_and_range() {
+    let mut k = bindings(&Config::default());
+    assert!(valid_keys(&k));
+    k[0] = "ctrl+shift+F8".into();
+    assert!(!valid_keys(&k));
+    k[0] = "F29".into();
+    assert!(!valid_keys(&k));
+    k[0] = "ctrl+F11".into();
+    k[6].clear();
+    assert!(valid_keys(&k));
 }

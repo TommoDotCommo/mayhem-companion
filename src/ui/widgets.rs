@@ -293,3 +293,24 @@ pub fn empty_state(ui: &mut Ui, glyph: &str, title: &str, detail: &str) {
         });
     });
 }
+
+/// A compact page heading that keeps the data refresh action in view.
+pub fn data_heading(ui: &mut Ui, title: &str, status: &str) -> bool {
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(title).font(heavy(27.)).color(TEXT));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let refresh = ui.button("Refresh").clicked();
+            ui.add(egui::Label::new(egui::RichText::new(status).font(reg(13.)).color(DIM)).truncate()).on_hover_text(status);
+            refresh
+        }).inner
+    }).inner
+}
+
+pub fn clipped_text(ui: &Ui, pos: egui::Pos2, text: &str, font: FontId, color: Color32, width: f32) -> Rect {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, color);
+    job.wrap = egui::text::TextWrapping { max_width: width.max(1.), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+    let galley = ui.fonts(|f| f.layout_job(job));
+    let rect = Rect::from_min_size(pos, galley.size());
+    ui.painter().galley(pos, galley, color);
+    rect
+}

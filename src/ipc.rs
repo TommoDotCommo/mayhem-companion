@@ -25,11 +25,15 @@ pub struct Snapshot {
     #[serde(default)]
     pub update_status: String,
     #[serde(default)]
+    pub mastery: std::collections::HashMap<u32,u32>,
+    #[serde(default)]
     pub history_account: String,
     #[serde(default)]
     pub history_revision: u64,
     #[serde(default)]
     pub history_status: String,
+    #[serde(default)]
+    pub scan_health:crate::state::ScanHealth,
     pub cards: Vec<Badge>,
     pub demo: bool,
 }
@@ -92,9 +96,11 @@ fn snapshot(shared: &SharedRef) -> Snapshot {
         last_champ: s.last_champ,
         status: s.status.clone(),
         update_status: s.update_status.clone(),
+        mastery: s.mastery.clone(),
         history_account: s.history_account.clone(),
         history_revision: s.history_revision,
         history_status: s.history_status.clone(),
+        scan_health:s.scan_health.clone(),
         cards: s.cards.clone(),
         demo: s.demo,
     }
@@ -220,9 +226,11 @@ pub fn connect(shared: SharedRef, cmds: Receiver<crate::engine::Msg>) {
                             s.last_champ = snap.last_champ;
                             s.status = snap.status;
                             s.update_status = snap.update_status;
+                            s.mastery = snap.mastery;
                             s.history_account = snap.history_account;
                             s.history_revision = snap.history_revision;
                             s.history_status = snap.history_status;
+                            s.scan_health = snap.scan_health;
                             s.cards = snap.cards;
                             s.demo = snap.demo;
                         }

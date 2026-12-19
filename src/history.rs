@@ -25,6 +25,12 @@ pub struct MatchRecord {
     pub offers: Vec<crate::advisor::Offer>,
     #[serde(default)]
     pub suggested_core: Vec<u32>,
+    #[serde(default)]
+    pub inventory: Vec<(u32, Vec<u32>)>,
+    #[serde(default)]
+    pub goal: Vec<u32>,
+    #[serde(default)]
+    pub challenge_gains: Vec<String>,
 }
 #[derive(Clone, Copy, Default)]
 pub struct Summary {
@@ -180,6 +186,9 @@ pub fn parse_match(v: &Value, puuid: &str, summoner: u64, queues: &[i64]) -> Res
         augments: ids("playerAugment", 1..=6),
         offers: vec![],
         suggested_core: vec![],
+        inventory: vec![],
+        goal: vec![],
+        challenge_gains: vec![],
     }))
 }
 
@@ -208,6 +217,27 @@ mod tests {
         assert!(parse_match(&unfinished,"owner",0,&[2400]).is_err());
         assert_eq!(parse_match(&v, "", 8, &[2400]).unwrap().unwrap(), game);
     }
+    #[test]
+    fn report_compares_only_earlier_results_for_the_same_champion() {
+        let mut current = parse_match(&fixture(), "owner", 0, &[2400]).unwrap().unwrap();
+        current.created_ms = 9000;
+        current.duration_secs = 600;
+        current.damage = 12000;
+        assert_eq!(current.dpm(), Some(1200.));
+        let mut prior = current.clone();
+        prior.created_ms = 8000;
+        prior.damage = 6000;
+        let mut other = prior.clone();
+        other.champion += 1;
+        let mut incomplete = prior.clone();
+        incomplete.duration_secs = 0;
+        assert_eq!(current.prior_dpm(&[current.clone(),other,incomplete,prior]), Some((1,600.)));
+        let mut legacy = serde_json::to_value(&current).unwrap();
+        legacy.as_object_mut().unwrap().remove("inventory");
+        legacy.as_object_mut().unwrap().remove("goal");
+        assert_eq!(serde_json::from_value::<MatchRecord>(legacy).unwrap(), current);
+    }
+
     #[test]
     fn deduplication_summary_and_accounts() {
         let game = parse_match(&fixture(), "owner", 0, &[2400]).unwrap().unwrap();
@@ -239,6 +269,7 @@ pub struct SyncResult {
     pub account: String,
     pub games: usize,
     pub added: usize,
+    pub added_id: Option<u64>,
     pub unavailable: usize,
 }
 /// Backfill recent games and retry incomplete results on the next sync. Credentials and names never reach disk.
@@ -256,6 +287,7 @@ pub fn sync(dir: &Path, queues: &[i64], fetch: impl Fn(&str) -> Result<Value, St
         .or_else(|| recent.as_array())
         .ok_or("League did not return a match list; try again after a game")?;
     let mut added = 0;
+    let mut added_id = None;
     let mut unavailable = 0;
     for summary in games.iter().filter(|v| is_mayhem(v, queues)) {
         let Some(id) = summary["gameId"].as_u64().filter(|id| *id > 0) else {
@@ -273,6 +305,8 @@ pub fn sync(dir: &Path, queues: &[i64], fetch: impl Fn(&str) -> Result<Value, St
                 let path = dir.join(&account).join(format!("{id}.json"));
                 if let Some(journal) = std::fs::read(path).ok().and_then(|b| serde_json::from_slice::<crate::advisor::Journal>(&b).ok()) {
                     game.suggested_core = journal.core;
+                    game.inventory = journal.inventory;
+                    game.goal = journal.goal;
                     game.offers = journal.offers;
                     // Slot numbers must survive absent/transformed augments.
                     if let Ok(personal) = personal_participant(&details, puuid, summoner) {
@@ -283,6 +317,7 @@ pub fn sync(dir: &Path, queues: &[i64], fetch: impl Fn(&str) -> Result<Value, St
                         }
                     }
                 }
+                added_id = Some(game.game_id);
                 merge(&mut records, game);
                 added += 1;
             }
@@ -294,6 +329,7 @@ pub fn sync(dir: &Path, queues: &[i64], fetch: impl Fn(&str) -> Result<Value, St
         account,
         games: records.len(),
         added,
+        added_id,
         unavailable,
     })
 }
@@ -349,5 +385,22 @@ mod sync_tests {
         assert!(sync(&dir, &[2400], |_| Err("offline".into()), |_| {}).is_err());
         assert_eq!(load(&dir, &first.account).unwrap().len(), 1);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+impl MatchRecord {
+    pub fn dpm(&self) -> Option<f64> {
+        (self.duration_secs > 0).then(|| self.damage as f64 * 60. / self.duration_secs as f64)
+    }
+
+    pub fn prior_dpm(&self, all: &[Self]) -> Option<(usize, f64)> {
+        let mut count = 0;
+        let mut total = 0.;
+        for dpm in all.iter().filter(|g| g.champion == self.champion && g.created_ms > 0 && g.created_ms < self.created_ms)
+            .filter_map(Self::dpm).take(10) {
+            count += 1;
+            total += dpm;
+        }
+        (count > 0).then(|| (count, total / count as f64))
     }
 }

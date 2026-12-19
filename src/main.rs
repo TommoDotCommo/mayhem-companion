@@ -11,6 +11,8 @@
 pub const LEGAL: &str = "Mayhem Companion isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games, and all associated properties are trademarks or registered trademarks of Riot Games, Inc.";
 
 mod advisor;
+mod combos;
+mod collection;
 mod balance;
 mod capture;
 mod config;
@@ -29,6 +31,7 @@ mod model;
 mod net;
 mod overlay;
 mod scan;
+mod runtime;
 mod state;
 mod ui;
 mod updates;
@@ -69,7 +72,6 @@ fn main() {
     let cfg = Config::load();
     diagnostics::ENABLED.store(cfg.save_diagnostics, std::sync::atomic::Ordering::Relaxed);
     let data = data::Data::new(&cfg.data_url, cfg.cache_hours);
-    data.start_refresh(state::repaint);
     match mode {
         "--scan" => scan_once(&cfg, &data, args.get(1).map(String::as_str).unwrap_or("Annie")),
         "--companion" => run_companion(cfg, data, &args),
@@ -123,16 +125,8 @@ fn run_service(cfg: Config, data: Arc<data::Data>, args: &[String]) {
     } else {
         scan.lock().unwrap().error = Some("card scanning disabled in config".into());
     }
-    {
-        let d = data.clone();
-        std::thread::spawn(move || {
-            if let Err(e) = d.meta() {
-                log::error!("data: {e}");
-            }
-            let _ = d.items();
-        });
-    }
     let (tx, rx) = mpsc::channel();
+    let _ = runtime::COMMANDS.set(tx.clone());
     ipc::serve(shared.clone(), tx.clone());
     let mut engine = engine::Engine::new(cfg.clone(), data.clone(), shared.clone(), scan.clone(), relics, overlay.clone());
     if args.first().map(String::as_str) == Some("--demo") {
@@ -168,6 +162,7 @@ fn run_companion(cfg: Config, data: Arc<data::Data>, args: &[String]) {
     let shared = Arc::new(RwLock::new(Shared::default()));
     let (tx, rx) = mpsc::channel();
     ipc::connect(shared.clone(), rx);
+    data.start_refresh(state::repaint);
     {
         let d = data.clone();
         std::thread::spawn(move || {
