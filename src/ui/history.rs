@@ -68,6 +68,7 @@ impl App {
             }
             self.history_key = (account.clone(), revision);
             self.history_records.clear();
+            self.fight_logs.clear();
             self.history_error.clear();
             if !account.is_empty() {
                 match history::load(&dir, &account) {
@@ -147,6 +148,9 @@ impl App {
                 idx = if down { (idx + 1).min(games.len() - 1) } else if up { idx.saturating_sub(1) } else { idx };
                 self.results.focus |= idx != old;
             }
+            let shown = games[idx].game_id;
+            self.load_fights(shown);
+            let games = self.results.filtered(&self.history_records, meta);
             let size = ui.available_size();
             let left = (size.x * 0.3).clamp(290., 390.);
             ui.horizontal_top(|ui| {
@@ -168,11 +172,12 @@ impl App {
                     });
                 });
                 let game = games[idx];
+                let log = self.fight_logs.get(&game.game_id).and_then(|l| l.as_ref());
                 self.report_id = (idx != 0).then_some(game.game_id);
                 ui.allocate_ui_with_layout(ui.available_size(), Layout::top_down(Align::Min), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.;
                     page_scroll(ui, &format!("report-{}", game.game_id), |ui| {
-                        go = report(ui, &mut self.images, game, &self.history_records, &games[idx + 1..], meta, &mut self.results.notice);
+                        go = report(ui, &mut self.images, game, log, &self.history_records, &games[idx + 1..], meta, &mut self.results.notice);
                     });
                 });
             });
@@ -195,6 +200,11 @@ impl App {
         } else {
             fact_cards(ui, &facts);
         }
+        for g in games {
+            self.load_fights(g.game_id);
+        }
+        let logs = games.iter().filter_map(|g| self.fight_logs.get(&g.game_id)?.as_ref());
+        fights::habits(ui, &crate::fights::habits(logs));
         draft_habits(ui, games, meta);
         section_with(ui, "Most played", |ui| {
             segmented(ui, &mut self.history_group, &[(Group::Champion, "Champions"), (Group::Augment, "Augments"), (Group::Item, "Items")]);
@@ -507,6 +517,7 @@ fn report(
     ui: &mut Ui,
     images: &mut Images,
     game: &MatchRecord,
+    log: Option<&crate::fights::Log>,
     all: &[MatchRecord],
     older: &[&MatchRecord],
     meta: Option<&Meta>,
@@ -556,6 +567,10 @@ fn report(
         let room = r.width() * 0.22;
         clipped_text(ui, at, title, reg(13.), DIM, room);
         clipped_text(ui, at + vec2(0., 20.), &value, heavy(18.), ink, room.max(r.right() - at.x - 200.));
+    }
+
+    if let Some(log) = log {
+        fights::review(ui, images, log, game.duration_secs, meta);
     }
 
     section(ui, "Augments");

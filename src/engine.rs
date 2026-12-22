@@ -47,6 +47,8 @@ pub struct Engine {
     game_seen: bool,
     /// Pick count restored (or started fresh) for the current game.
     picks_loaded: bool,
+    fights: crate::fights::Log,
+    fights_file: Option<std::path::PathBuf>,
     /// Relic timers as last saved to disk (kept across a restart mid-game).
     relics_saved: [f64; 4],
     hide_panel_at: Option<Instant>,
@@ -88,6 +90,8 @@ impl Engine {
             level: 0,
             game_seen: false,
             picks_loaded: false,
+            fights: Default::default(),
+            fights_file: None,
             relics_saved: [0.0; 4],
             hide_panel_at: None,
             death: (false, false),
@@ -772,6 +776,9 @@ impl Engine {
         self.level = 0;
         self.game_seen = false;
         self.picks_loaded = false;
+        self.save_fights(); // with the final time
+        self.fights = Default::default();
+        self.fights_file = None;
         self.hide_panel_at = None;
         self.death = (false, false);
         self.data.release_game_data();
@@ -819,6 +826,14 @@ impl Engine {
         }
     }
 
+    fn save_fights(&self) {
+        if let Some(path) = self.fights_file.as_ref().filter(|_| !self.fights.players.is_empty()) {
+            if let Err(e) = self.fights.save(path) {
+                log::warn!("saving the fight log: {e}");
+            }
+        }
+    }
+
     fn poll_live(&mut self) {
         let Some(v) = world::live() else {
             self.scan.lock().unwrap().set_mode(ScanMode::Off); // loading screen
@@ -847,9 +862,15 @@ impl Engine {
                 std::fs::create_dir_all(&dir).ok()?;
                 Some(dir.join(format!("{game}.json")))
             });
+            self.fights_file = review.as_ref().map(|p| p.with_extension("fights.json"));
+            let saved = self.fights_file.as_deref().and_then(crate::fights::Log::load);
+            self.fights = saved.filter(|l| (l.start - start).abs() < 30.).unwrap_or_else(|| crate::fights::Log::new(start));
             let mut c = self.scan.lock().unwrap();
             c.journal = crate::state::load_picks(start).unwrap_or_else(|| advisor::Journal { start, ..Default::default() });
             c.review_path = review;
+        }
+        if self.fights.observe(&v) {
+            self.save_fights();
         }
         if self.cfg.relic_timers {
             let mut r = self.relics.lock().unwrap();

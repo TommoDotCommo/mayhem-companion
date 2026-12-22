@@ -18,5 +18,6 @@ pub mod odds;
 pub mod relics;
 pub mod clock;
 pub mod prior;
+pub mod fights;
 pub mod tape;
 pub mod collection;

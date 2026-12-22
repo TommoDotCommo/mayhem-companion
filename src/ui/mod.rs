@@ -4,6 +4,7 @@ mod augments;
 mod challenges;
 mod champions;
 mod dashboard;
+mod fights;
 mod images;
 mod history;
 mod insights;
@@ -104,6 +105,7 @@ pub struct App {
     history_records: Vec<crate::history::MatchRecord>,
     history_key: (String, u64),
     history_error: String,
+    fight_logs: HashMap<u64, Option<crate::fights::Log>>,
     lab: lab::Lab,
     was_live:bool,
     report_id: Option<u64>,
@@ -158,6 +160,7 @@ impl App {
             history_records: vec![],
             history_key: (String::new(), u64::MAX),
             history_error: String::new(),
+            fight_logs: HashMap::new(),
             lab: Default::default(),
             was_live:false,
             report_id: None,
