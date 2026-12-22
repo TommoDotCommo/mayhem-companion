@@ -127,7 +127,7 @@ fn run_service(cfg: Config, data: Arc<data::Data>, args: &[String]) {
         return;
     }
     // Windows starts us with --background, so that has to install too
-    if (args.is_empty() || background) && updates::install_pending(background) {
+    if (args.is_empty() || background && cfg.auto_update_app) && updates::install_pending(background, false) {
         return;
     }
     log::info!("service starting ({})", env!("CARGO_PKG_VERSION"));

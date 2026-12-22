@@ -26,6 +26,8 @@ pub struct Data {
     in_flight: Mutex<HashSet<String>>,
     failed: Mutex<HashMap<String, (Instant, String)>>,
     meta_lock: Mutex<()>,
+    /// To start background loads.
+    me: std::sync::Weak<Data>,
 }
 
 fn age(path: &PathBuf) -> Option<Duration> {
@@ -45,9 +47,13 @@ impl Data {
     }
 
     pub fn new(base_url: &str, cache_hours: f64) -> Arc<Data> {
-        let dir = data_dir().join("cache");
+        Self::cached_in(data_dir().join("cache"), base_url, cache_hours)
+    }
+
+    fn cached_in(dir: PathBuf, base_url: &str, cache_hours: f64) -> Arc<Data> {
         let _ = std::fs::create_dir_all(&dir);
-        Arc::new(Data {
+        Arc::new_cyclic(|me| Data {
+            me: me.clone(),
             base: base_url.trim_end_matches('/').to_string(),
             dir,
             max_age: Duration::from_secs_f64(cache_hours * 3600.0),
@@ -169,9 +175,10 @@ impl Data {
         let max_age = tier_age.min(self.max_age);
         let bytes = self.fetch(&file, &format!("{}/champions/{cid}.json", self.base), Some(max_age))?;
         let mut detail: ChampDetail = serde_json::from_slice(&bytes).map_err(|e| format!("{file}: {e}"))?;
+        let mut champs = self.champs.write().unwrap(); // held, so `build_priors` can't miss this one
         detail.prior = self.priors().of(cid);
         let detail = Arc::new(detail);
-        self.champs.write().unwrap().insert(cid, detail.clone());
+        champs.insert(cid, detail.clone());
         Ok(detail)
     }
 
@@ -240,37 +247,46 @@ impl Data {
         Ok(stats)
     }
 
-    /// What each augment does on the other champions. It moves slowly, so a three-day-old summary
-    /// will do; an empty one (offline, never downloaded) only makes small samples less certain.
+    /// What each augment does on the other champions. It moves slowly, so the saved summary is used
+    /// at once and renewed in the background after three days. Without one (first run, offline)
+    /// small samples are only less certain.
     pub fn priors(&self) -> Arc<Priors> {
         if let Some(p) = self.priors.read().unwrap().as_ref() {
             return p.clone();
         }
         let path = self.dir.join(PRIORS);
-        let saved = || serde_json::from_slice::<Priors>(&std::fs::read(&path).ok()?).ok().filter(|p| !p.is_empty());
-        let fresh = age(&path).is_some_and(|a| a < Duration::from_secs(3 * 24 * 3600));
-        let priors = fresh.then(saved).flatten().or_else(|| {
-            let keep = self.aug_stats_cached().is_some(); // else it's only needed for this
-            let built = self.aug_stats().map(|s| Priors::build(&s));
-            if !keep {
-                self.aug_stats.write().unwrap().take();
-            }
-            match built {
-                Ok(p) if !p.is_empty() => {
-                    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-                    if serde_json::to_vec(&p).is_ok_and(|bytes| std::fs::write(&tmp, bytes).is_ok()) {
-                        let _ = std::fs::rename(&tmp, &path);
-                    }
-                    Some(p)
-                }
-                _ => saved(),
-            }
-        });
-        let priors = Arc::new(priors.unwrap_or_default());
+        let saved = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Priors>(&b).ok()).filter(|p| !p.is_empty());
+        let fresh = saved.is_some() && age(&path).is_some_and(|a| a < Duration::from_secs(3 * 24 * 3600));
+        let priors = Arc::new(saved.unwrap_or_default());
         if !priors.is_empty() {
             *self.priors.write().unwrap() = Some(priors.clone());
         }
+        if let Some(me) = self.me.upgrade().filter(|_| !fresh && !crate::clock::simulated()) {
+            me.load_async("priors".into(), Data::build_priors, || {});
+        }
         priors
+    }
+
+    fn build_priors(&self) -> Result<(), String> {
+        let keep = self.aug_stats_cached().is_some(); // else it's only needed for this
+        let built = self.aug_stats().map(|s| Arc::new(Priors::build(&s)));
+        if !keep {
+            self.aug_stats.write().unwrap().take();
+        }
+        let priors = built?;
+        if priors.is_empty() {
+            return Err("no augment statistics".into());
+        }
+        let path = self.dir.join(PRIORS);
+        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+        if serde_json::to_vec(&*priors).is_ok_and(|bytes| std::fs::write(&tmp, bytes).is_ok()) {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+        *self.priors.write().unwrap() = Some(priors.clone());
+        for (cid, detail) in self.champs.write().unwrap().iter_mut() {
+            *detail = Arc::new(ChampDetail { prior: priors.of(*cid), ..(**detail).clone() });
+        }
+        Ok(())
     }
 
     pub fn aug_stats_cached(&self) -> Option<Arc<AugStatsFile>> {
@@ -351,10 +367,8 @@ mod tests {
                 write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
             }
         });
-        let mut data = Data::new(&url, 12.0);
         let dir = std::env::temp_dir().join(format!("mayhem-refresh-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        Arc::get_mut(&mut data).unwrap().dir = dir.clone();
+        let data = Data::cached_in(dir.clone(), &url, 12.0);
         data.refresh().unwrap();
         let first = data.meta_cached().unwrap();
         data.champs.write().unwrap().insert(1, Arc::new(ChampDetail::default()));

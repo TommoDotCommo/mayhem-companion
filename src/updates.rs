@@ -13,6 +13,8 @@ const DOWNLOAD: &str = "https://github.com/TommoDotCommo/mayhem-companion/releas
 const CHECK: Duration = Duration::from_secs(6 * 3600);
 /// How often to look for a quiet moment while an update waits.
 const RETRY: Duration = Duration::from_secs(600);
+/// How long to leave an update alone after it didn't take.
+const AGAIN: Duration = Duration::from_secs(7 * 24 * 3600);
 static WATCH: std::sync::OnceLock<std::thread::Thread> = std::sync::OnceLock::new();
 static CHECKING: AtomicBool = AtomicBool::new(false);
 #[derive(Serialize, Deserialize)]
@@ -37,9 +39,22 @@ fn staged(dir: &std::path::Path) -> Option<Pending> {
     let pending: Pending = serde_json::from_slice(&std::fs::read(dir.join("pending.json")).ok()?).ok()?;
     (newer(&pending.version) && hash(&std::fs::read(dir.join("pending.exe")).ok()?) == pending.hash).then_some(pending)
 }
-/// Why the last install failed, until one works.
+/// Did we try to install exactly this lately? Then something is wrong with it or with this PC, and
+/// trying again unasked could go on forever.
+fn tried(dir: &std::path::Path, hash: &str) -> bool {
+    let file = dir.join("attempt.json");
+    let recent = file.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().map_or(true, |t| t < AGAIN));
+    recent && attempt(dir).is_some_and(|a| a.hash == hash)
+}
+/// The last install we started, unless we've since become that version.
+fn attempt(dir: &std::path::Path) -> Option<Pending> {
+    serde_json::from_slice::<Pending>(&std::fs::read(dir.join("attempt.json")).ok()?).ok().filter(|a| newer(&a.version))
+}
+/// Why the last install failed, while it still matters.
 pub fn last_error() -> Option<String> {
-    let bytes = std::fs::read(folder().join("install-error.txt")).ok()?;
+    let dir = folder();
+    attempt(&dir)?;
+    let bytes = std::fs::read(dir.join("install-error.txt")).ok()?;
     // Windows PowerShell writes UTF-16
     let text = if bytes.starts_with(&[0xff, 0xfe]) {
         String::from_utf16_lossy(&bytes[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>())
@@ -56,13 +71,13 @@ fn status(shared: &SharedRef, message: String) {
     drop(s);
     repaint();
 }
-pub fn check_async(shared: SharedRef) {
+pub fn check_async(shared: SharedRef, asked: bool) {
     if CHECKING.swap(true, Ordering::SeqCst) {
         return;
     }
     std::thread::spawn(move || {
         status(&shared, "Checking for app updates…".into());
-        let result = check();
+        let result = check(asked);
         status(&shared, result.unwrap_or_else(|e| format!("App update failed: {e}")));
         CHECKING.store(false, Ordering::SeqCst);
         if let Some(t) = WATCH.get() {
@@ -70,7 +85,7 @@ pub fn check_async(shared: SharedRef) {
         }
     });
 }
-fn check() -> Result<String, String> {
+fn check(asked: bool) -> Result<String, String> {
     let release: serde_json::Value = crate::net::web()
         .get(RELEASE)
         .set("Accept", "application/vnd.github+json")
@@ -101,7 +116,10 @@ fn check() -> Result<String, String> {
     if staged(&folder()).is_some_and(|p| p.version == tag && p.hash == expected.to_ascii_lowercase()) {
         return Ok(ready);
     }
-    let bytes = crate::net::get_bytes(url)?;
+    if !asked && tried(&folder(), &expected.to_ascii_lowercase()) {
+        return Err(format!("{tag} didn't install last time. Check for app updates to try it again."));
+    }
+    let bytes = crate::net::get_within(url, Duration::from_secs(1200))?;
     if Some(bytes.len() as u64) != asset["size"].as_u64() || hash(&bytes) != expected.to_ascii_lowercase() || !bytes.starts_with(b"MZ") {
         return Err("Downloaded executable failed verification".into());
     }
@@ -126,11 +144,11 @@ pub fn start(shared: SharedRef) {
             if std::time::Instant::now() >= next {
                 next = std::time::Instant::now() + CHECK;
                 if automatic {
-                    check_async(shared.clone());
+                    check_async(shared.clone(), false);
                 }
             }
             let ready = !shared.read().unwrap().update_ready.is_empty();
-            if ready && automatic && idle(&shared) && last_error().is_none() && install_pending(true) {
+            if ready && automatic && idle(&shared) && install_pending(true, false) {
                 log::info!("restarting to update");
                 crate::overlay::quit();
             }
@@ -156,7 +174,7 @@ fn idle(shared: &SharedRef) -> bool {
 }
 /// The button in the companion: install now and open the window again.
 pub fn install_now(shared: &SharedRef) {
-    if install_pending(false) {
+    if install_pending(false, true) {
         log::info!("restarting to update");
         crate::overlay::quit();
     }
@@ -187,10 +205,12 @@ try {{
     if (!$moved) {{ throw 'Executable is still in use' }}
     try {{ Move-Item -LiteralPath $replacement -Destination $target -Force }}
     catch {{ Move-Item -LiteralPath $backup -Destination $target -Force; throw }}
-    Remove-Item -LiteralPath $source -Force
-    Remove-Item -LiteralPath {error} -Force -ErrorAction SilentlyContinue
-}} catch {{ $_ | Out-File -LiteralPath {error} }}
-Remove-Item -LiteralPath {marker} -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath {marker} -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $source -Force -ErrorAction SilentlyContinue
+}} catch {{
+    $reason = $_
+    try {{ $reason | Out-File -LiteralPath {error} }} catch {{ }}
+}}
 Start-Process -FilePath $target {args}
 "#,
         pid = pid,
@@ -205,7 +225,8 @@ Start-Process -FilePath $target {args}
 
 /// Run a detached helper that waits for this process to release the executable.
 /// The old executable is backed up and restored if replacing it fails.
-pub fn install_pending(background: bool) -> bool {
+/// Unless `asked`, an update is only tried once: if the helper gets killed, the next launch must still work.
+pub fn install_pending(background: bool, asked: bool) -> bool {
     let install = || -> Result<(), String> {
         let dir = folder();
         let marker = dir.join("pending.json");
@@ -214,11 +235,16 @@ pub fn install_pending(background: bool) -> bool {
             let _ = std::fs::remove_file(marker);
             return Err("Ignoring older staged update".into());
         }
+        if !asked && tried(&dir, &pending.hash) {
+            return Err("Already tried this update".into());
+        }
         let source = dir.join("pending.exe");
         let bytes = std::fs::read(&source).map_err(|e| e.to_string())?;
         if hash(&bytes) != pending.hash {
             return Err("Staged update failed verification".into());
         }
+        let _ = std::fs::remove_file(dir.join("install-error.txt"));
+        std::fs::write(dir.join("attempt.json"), serde_json::to_vec(&pending).unwrap_or_default()).map_err(|e| e.to_string())?;
         let target = std::env::current_exe().map_err(|e| e.to_string())?;
         let script = installer_script(std::process::id(), &dir, &target, &pending.hash, background);
         use base64::Engine as _;
@@ -264,6 +290,16 @@ mod tests {
         assert_eq!(stage("v99.0.0", hash(b"new")).as_deref(), Some("v99.0.0"));
         assert_eq!(stage("v99.0.0", hash(b"cut short")), None);
         assert_eq!(stage("v0.1.0", hash(b"new")), None);
+        // once an install has been started, it isn't repeated unasked, whatever became of it
+        let note = |version: &str| {
+            let a = Pending { version: version.into(), hash: hash(b"new") };
+            std::fs::write(dir.join("attempt.json"), serde_json::to_vec(&a).unwrap()).unwrap();
+        };
+        assert!(!tried(&dir, &hash(b"new")));
+        note("v99.0.0");
+        assert!(tried(&dir, &hash(b"new")) && !tried(&dir, &hash(b"newer still")));
+        note(concat!("v", env!("CARGO_PKG_VERSION")));
+        assert!(!tried(&dir, &hash(b"new")) && attempt(&dir).is_none(), "it worked");
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(hash(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     }
@@ -304,7 +340,7 @@ mod installer_tests {
                 .status()
                 .unwrap();
             assert!(status.success());
-            assert!(!updates.join("pending.json").exists());
+            assert_eq!(updates.join("pending.json").exists(), tampered, "a failed one can be tried again");
             assert_eq!(std::fs::read_to_string(&started).unwrap().trim(), target.to_string_lossy());
             if tampered {
                 assert_eq!(std::fs::read(&target).unwrap(), old);

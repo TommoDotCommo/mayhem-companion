@@ -676,7 +676,7 @@ impl Engine {
                     self.join_squad();
                 }
                 if crate::runtime::automatic_updates(&self.cfg) && !was_auto {
-                    crate::updates::check_async(self.shared.clone());
+                    crate::updates::check_async(self.shared.clone(), false);
                 }
                 if reimport && self.phase == "ChampSelect" {
                     if let Some(cid) = self.imported {
@@ -699,7 +699,7 @@ impl Engine {
                 return;
             }
             UiCmd::CheckUpdates => {
-                crate::updates::check_async(self.shared.clone());
+                crate::updates::check_async(self.shared.clone(), true);
                 return;
             }
             UiCmd::RefreshData => {

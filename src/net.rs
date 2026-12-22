@@ -100,10 +100,15 @@ pub fn web() -> &'static ureq::Agent {
 }
 
 pub fn get_bytes(url: &str) -> Result<Vec<u8>, String> {
+    get_within(url, Duration::from_secs(30))
+}
+
+/// The whole download has to finish in `limit`.
+pub fn get_within(url: &str, limit: Duration) -> Result<Vec<u8>, String> {
     if crate::clock::simulated() {
         return Err(format!("{url}: not in the recording"));
     }
-    let resp = web().get(url).call().map_err(|e| format!("{url}: {e}"))?;
+    let resp = web().get(url).timeout(limit).call().map_err(|e| format!("{url}: {e}"))?;
     let mut out = Vec::with_capacity(256 * 1024);
     std::io::Read::read_to_end(&mut resp.into_reader().take(64 << 20), &mut out).map_err(|e| e.to_string())?;
     Ok(out)

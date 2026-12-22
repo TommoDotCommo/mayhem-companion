@@ -202,7 +202,7 @@ pub struct ItemLut {
     pub p: f64,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, Clone)]
 #[serde(default)]
 pub struct ChampDetail {
     pub top: HashMap<String, Vec<AugStat>>,
@@ -241,7 +241,7 @@ pub struct Slot {
     pub raw_wr: Option<f64>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, Clone)]
 #[serde(default)]
 pub struct Combos {
     pub top: Vec<Combo>,
@@ -273,7 +273,7 @@ pub struct ItemRef {
     pub pick: f64,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, Clone)]
 #[serde(default)]
 pub struct Clusters {
     pub groups: Vec<Cluster>,
