@@ -215,7 +215,7 @@ impl Default for Config {
             hud_calls: true,
             hud_inhibitors: true,
             hud_x: 0.5,
-            hud_y: 0.012,
+            hud_y: 0.045, // under the bar League sometimes draws at the top
             hud_scale: 1.0,
             matchup_card: true,
             voice: false,

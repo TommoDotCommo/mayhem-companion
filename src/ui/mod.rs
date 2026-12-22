@@ -14,6 +14,7 @@ mod placement;
 mod practice;
 mod settings;
 mod shell;
+mod teams;
 mod widgets;
 
 use crate::config::Config;
@@ -102,6 +103,8 @@ pub struct App {
     /// The window starts hidden; first frame puts it where it was last time, then shows it.
     placed: bool,
     settings_page: usize,
+    /// Where the page for OBS sits: right side, top edge, size.
+    stream_look: (bool, bool, f32),
     history_records: Vec<crate::history::MatchRecord>,
     history_key: (String, u64),
     history_error: String,
@@ -157,6 +160,7 @@ impl App {
             pending_open: None,
             placed: false,
             settings_page: 0,
+            stream_look: (false, false, 1.),
             history_records: vec![],
             history_key: (String::new(), u64::MAX),
             history_error: String::new(),

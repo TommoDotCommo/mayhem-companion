@@ -152,7 +152,7 @@ impl App {
                 (_, Some(true), "InProgress") => "In game",
                 _ => "Connected",
             };
-            (status, s.client == Client::Connected, s.game.is_some() || s.champ_select.is_some())
+            (status, s.client == Client::Connected, s.game.is_some() || s.champ_select.is_some() || s.matchup.is_some())
         };
         let logo = texture(ctx, &mut self.logo, "mark", include_bytes!("../../assets/app.png"));
         let hand = egui::CursorIcon::PointingHand;

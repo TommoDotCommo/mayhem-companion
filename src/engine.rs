@@ -75,6 +75,8 @@ pub struct Engine {
 
 /// Leads the F8 panel and the Live tab.
 pub const NEXT_BUY: &str = "Next buy";
+/// Who has more in items.
+pub const ITEMS: &str = "Items";
 /// Starts the title of each friend's line.
 pub const PARTY: &str = "Party · ";
 
@@ -1152,7 +1154,7 @@ impl Engine {
                 (c.reference.clone(), c.build.clone())
             };
             if let Some(line) = self.shared.read().unwrap().board.as_ref().and_then(|b| b.line(m)) {
-                advice.push(("Items".into(), line));
+                advice.push((ITEMS.into(), line));
             }
             if let Some(p) = enemy.physical {
                 advice.push((

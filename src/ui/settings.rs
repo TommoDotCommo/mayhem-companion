@@ -1,6 +1,7 @@
 use super::*;
 
-const PAGES: [&str; 7] = ["Champion select", "In game", "Card badges", "Shortcuts", "Performance", "Updates and data", "Troubleshooting"];
+const PAGES: [&str; 9] =
+    ["Champion select", "In game", "Card badges", "Voice", "Streaming", "Shortcuts", "Performance", "Updates and data", "Troubleshooting"];
 
 /// A switch with its label and, below, what it does.
 fn toggle(ui: &mut Ui, label: &str, hint: &str, value: &mut bool) -> bool {
@@ -85,15 +86,17 @@ impl App {
                     0 => self.set_select(ui),
                     1 => self.set_game(ui),
                     2 => self.set_badges(ui),
-                    3 => {
+                    3 => self.set_voice(ui),
+                    4 => self.set_stream(ui),
+                    5 => {
                         let applied = edit_keys(ui, &mut self.cfg, &mut self.lab.keys);
                         if applied {
                             self.notify("Shortcuts updated");
                         }
                         applied
                     }
-                    4 => self.set_performance(ui),
-                    5 => self.set_updates(ui),
+                    6 => self.set_performance(ui),
+                    7 => self.set_updates(ui),
                     _ => self.set_trouble(ui, ctx),
                 };
                 if changed {
@@ -141,6 +144,12 @@ impl App {
         changed |= toggle(ui, &panel, "Closes when you respawn, and stays out of the way of augment cards.", &mut c.panel_on_death);
         let kit = "Loads ARAMKit's public page for your champion. Only shown when it's for the same patch.";
         changed |= toggle(ui, "Skill order and win rates from ARAMKit", kit, &mut c.aramkit);
+        section(ui, "On screen while you play");
+        let calls = "Shows when one side has at least two more players alive, for long enough to use it.";
+        changed |= toggle(ui, "Say when to push or back off", calls, &mut c.hud_calls);
+        changed |= toggle(ui, "Inhibitor timers", "Counts down until a destroyed inhibitor is back.", &mut c.hud_inhibitors);
+        let draft = "Your chance to win, their kind of damage and what to look out for.";
+        changed |= toggle(ui, "Compare the teams while the match loads", draft, &mut c.matchup_card);
         // hidden until there is a relay to use
         let party = !crate::squad::RELAY.is_empty() || c.share_with_party || !c.party_server.is_empty();
         if party {
@@ -168,8 +177,8 @@ impl App {
             }
         });
         row(ui, "In-game panel", |ui| changed |= monitor(ui, "panel-screen", &mut c.overlay_monitor, "Same as League"));
-        hint(ui, "Card badges and relic timers always follow the game.");
-        section(ui, "Panel position");
+        hint(ui, "Everything else always follows the game.");
+        section(ui, "Position and size");
         changed | layout_editor(ui, c)
     }
 
@@ -191,6 +200,129 @@ impl App {
         }
         ui.add_space(4.);
         row(ui, "Size", |ui| changed |= ui.add(size_slider(&mut c.badge_scale, 0.65..=1.25)).changed());
+        section(ui, "Card language");
+        row(ui, "Language of the cards in League", |ui| {
+            let old = c.card_language.clone();
+            let name = crate::lang::LANGS.iter().find(|l| l.code == old).map_or("Same as League", |l| l.name);
+            dropdown(ui, "card-language", if old == "en" { "English" } else { name }, 220., |ui| {
+                ui.selectable_value(&mut c.card_language, String::new(), "Same as League");
+                ui.selectable_value(&mut c.card_language, "en".into(), "English");
+                for l in &crate::lang::LANGS {
+                    ui.selectable_value(&mut c.card_language, l.code.into(), l.name);
+                }
+            });
+            changed |= c.card_language != old;
+        });
+        hint(ui, "Cards are recognised by their name. Badges and advice stay in English.");
+        let missing = self.shared.read().unwrap().scan_health.missing.clone();
+        if !missing.is_empty() {
+            ui.add(egui::Label::new(RichText::new(missing).color(WARN)).wrap());
+        }
+        changed
+    }
+
+    fn set_voice(&mut self, ui: &mut Ui) -> bool {
+        let c = &mut self.cfg;
+        let mut changed = toggle(ui, "Voice callouts", "Says a few words when it matters, so you can keep your eyes on the fight.", &mut c.voice);
+        ui.add_enabled_ui(c.voice, |ui| {
+            section(ui, "What to say");
+            let t = &mut c.voice_topics;
+            for (label, value) in [
+                ("Which card to take", &mut t.cards),
+                ("When to push or back off", &mut t.calls),
+                ("Relics about to come up", &mut t.relics),
+                ("Inhibitors about to come back", &mut t.inhibitors),
+                ("When you can buy your next item", &mut t.buys),
+            ] {
+                changed |= toggle(ui, label, "", value);
+            }
+            section(ui, "How it sounds");
+            row(ui, "Voice", |ui| {
+                let old = c.voice_name.clone();
+                let label = if old.is_empty() { "Windows default".into() } else { crate::voice::short(&old) };
+                dropdown(ui, "voice-name", &label, 280., |ui| {
+                    ui.selectable_value(&mut c.voice_name, String::new(), "Windows default");
+                    for name in crate::voice::names(repaint) {
+                        ui.selectable_value(&mut c.voice_name, name.clone(), crate::voice::short(name));
+                    }
+                });
+                changed |= c.voice_name != old;
+            });
+            // saved when the slider is let go, not on every step
+            let done = |r: egui::Response| r.drag_stopped() || r.changed() && !r.dragged();
+            row(ui, "Volume", |ui| changed |= done(ui.add(egui::Slider::new(&mut c.voice_volume, 10..=100).suffix("%"))));
+            row(ui, "Speed", |ui| changed |= done(ui.add(egui::Slider::new(&mut c.voice_speed, -4..=6))));
+            if ui.button("Hear an example").clicked() {
+                crate::voice::Voice::start(&c.voice_name, c.voice_volume, c.voice_speed).say("Take the left card. Push, three enemies down.", true);
+            }
+            hint(ui, "More voices can be added in Windows, under Settings, Time and language, Speech.");
+        });
+        changed
+    }
+
+    fn set_stream(&mut self, ui: &mut Ui) -> bool {
+        let status = self.shared.read().unwrap().stream.clone();
+        let c = &mut self.cfg;
+        hint(
+            ui,
+            "Recordings and streams can't see the badges and panels in your game. This page shows your viewers the offer, your picks and your draft score instead. It has no player names, and only this PC can open it.",
+        );
+        let mut changed = toggle(ui, "Page for OBS", "", &mut c.stream);
+        if !c.stream {
+            return changed;
+        }
+        let look = &mut self.stream_look;
+        match status {
+            Err(e) => {
+                ui.colored_label(BAD, e);
+            }
+            Ok(url) if url.is_empty() => {
+                ui.colored_label(DIM, "Starting.");
+            }
+            Ok(url) => {
+                let mut ask = vec![];
+                if look.0 {
+                    ask.push("side=right".to_string());
+                }
+                if look.1 {
+                    ask.push("edge=top".into());
+                }
+                if (look.2 - 1.).abs() > 0.01 {
+                    ask.push(format!("size={:.2}", look.2));
+                }
+                let url = if ask.is_empty() { url } else { format!("{url}?{}", ask.join("&")) };
+                card(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(&url).font(semi(15.)));
+                    ui.horizontal(|ui| {
+                        if primary(ui, "Copy link").clicked() {
+                            ui.ctx().copy_text(url.clone());
+                        }
+                        if ui.button("Open in your browser").clicked() {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(&url));
+                        }
+                    });
+                });
+                hint(ui, "In OBS, add a Browser source, paste the link, and make it as big as your canvas, usually 1920 by 1080. It stays empty until a match starts.");
+            }
+        }
+        section(ui, "Where it sits");
+        row(ui, "Side", |ui| {
+            segmented(ui, &mut look.0, &[(false, "Left"), (true, "Right")]);
+        });
+        row(ui, "Edge", |ui| {
+            segmented(ui, &mut look.1, &[(false, "Bottom"), (true, "Top")]);
+        });
+        row(ui, "Size", |ui| {
+            ui.add(size_slider(&mut look.2, 0.5..=2.));
+        });
+        hint(ui, "These change the link, so copy it again afterwards.");
+        section(ui, "Port");
+        row(ui, "Port on this PC", |ui| {
+            let r = ui.add(egui::DragValue::new(&mut c.stream_port).range(1024..=65535).custom_formatter(|v, _| format!("{v:.0}")));
+            changed |= r.drag_stopped() || r.lost_focus();
+        });
+        hint(ui, "Only change this if another program uses the same one.");
         changed
     }
 
@@ -269,6 +401,11 @@ impl App {
                     } else {
                         "Open an augment offer, then read the cards again. The line below should count them."
                     });
+                    if !health.missing.is_empty() {
+                        ui.add(egui::Label::new(RichText::new(&health.missing).color(WARN)).wrap());
+                    } else if !health.language.is_empty() {
+                        hint(ui, &format!("Reading cards in {}. The language can be changed under Card badges.", health.language));
+                    }
                     if ui.add_enabled(playing, egui::Button::new("Read the cards again")).clicked() {
                         let _ = self.tx.send(Msg::Ui(UiCmd::Rescan));
                     }
@@ -444,13 +581,13 @@ fn monitor(ui: &mut Ui, id: &str, selected: &mut String, default: &str) -> bool 
     *selected != old
 }
 
-/// The part of the overlay that can be moved, on a small picture of the screen.
+/// The parts of the overlay that can be moved, on a small picture of the screen.
 fn layout_editor(ui: &mut Ui, cfg: &mut Config) -> bool {
     let mut changed = false;
     let view = crate::capture::display(&cfg.overlay_monitor).or_else(crate::capture::View::game).unwrap_or_else(crate::capture::View::primary);
     let (sw, sh, dpi) = (view.width as f32, view.height as f32, view.dpi as f32 / 96.);
     let scale = (ui.available_width().min(500.) / sw).min(260. / sh);
-    hint(ui, &format!("Drag the {} panel to where you want it.", cfg.panel_hotkey));
+    hint(ui, &format!("Drag the {} panel, and the strip with calls and inhibitor timers, to where you want them.", cfg.panel_hotkey));
     let (screen, _) = ui.allocate_exact_size(vec2(sw * scale, sh * scale), Sense::hover());
     ui.painter().rect(screen, 6., FIELD, Stroke::new(1.0_f32, BORDER));
     let size = vec2(880., 565.) * (dpi * cfg.panel_scale * scale);
@@ -469,12 +606,31 @@ fn layout_editor(ui: &mut Ui, cfg: &mut Config) -> bool {
         cfg.panel_y = (next.y / scale / dpi).round() as i32;
     }
     changed |= drag.drag_stopped();
+
+    let s = sh / 1440. * 20. * cfg.hud_scale * scale;
+    let (w, h) = (s * 20., s * 4.9);
+    let mid = vec2(cfg.hud_x * screen.width() - w / 2., cfg.hud_y * screen.height());
+    let limit = (screen.size() - vec2(w, h)).max(egui::Vec2::ZERO);
+    let at = mid.max(egui::Vec2::ZERO).min(limit);
+    let strip = Rect::from_min_size(screen.min + at, vec2(w, h));
+    let drag = ui.interact(strip, ui.id().with("move-strip"), Sense::drag()).on_hover_cursor(egui::CursorIcon::Grab);
+    let edge = if drag.hovered() || drag.dragged() { ACCENT } else { BORDER };
+    ui.painter().rect(strip, 3., CARD_HI, Stroke::new(1.0_f32, edge));
+    text_at(ui, strip.center(), Align2::CENTER_CENTER, "Push", bold(12.), TEXT);
+    if drag.dragged() {
+        let next = (at + drag.drag_delta()).max(egui::Vec2::ZERO).min(limit);
+        cfg.hud_x = (next.x + w / 2.) / screen.width();
+        cfg.hud_y = next.y / screen.height();
+    }
+    changed |= drag.drag_stopped();
+    row(ui, "Strip size", |ui| changed |= ui.add(size_slider(&mut cfg.hud_scale, 0.6..=1.6)).changed());
     row(ui, "Panel size", |ui| changed |= ui.add(size_slider(&mut cfg.panel_scale, 0.6..=1.4)).changed());
-    if ui.button("Reset position and size").clicked() {
+    if ui.button("Reset positions and sizes").clicked() {
         let defaults = Config::default();
         cfg.panel_x = defaults.panel_x;
         cfg.panel_y = defaults.panel_y;
         cfg.panel_scale = defaults.panel_scale;
+        (cfg.hud_x, cfg.hud_y, cfg.hud_scale) = (defaults.hud_x, defaults.hud_y, defaults.hud_scale);
         changed = true;
     }
     changed

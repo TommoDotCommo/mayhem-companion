@@ -1,6 +1,7 @@
 //! Speaks callouts with the voices built into Windows, on a thread of its own.
 use std::collections::VecDeque;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::sync::{Once, OnceLock};
 use std::time::{Duration, Instant};
 use windows::core::{w, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Media::Speech::*;
@@ -111,14 +112,18 @@ unsafe fn tokens() -> Vec<(String, ISpObjectToken)> {
     out
 }
 
-/// Names to choose from. Slow the first time: not for every frame.
-pub fn names() -> Vec<String> {
-    let list = std::thread::spawn(|| unsafe {
-        let _com = Com::new();
-        let names = tokens().into_iter().map(|t| t.0).collect();
-        names
+/// Names to choose from. Empty at first: Windows takes a moment to list them, then `ready` is called.
+pub fn names(ready: fn()) -> &'static [String] {
+    static LIST: OnceLock<Vec<String>> = OnceLock::new();
+    static ASKED: Once = Once::new();
+    ASKED.call_once(|| {
+        std::thread::spawn(move || unsafe {
+            let _com = Com::new();
+            let _ = LIST.set(tokens().into_iter().map(|t| t.0).collect());
+            ready();
+        });
     });
-    list.join().unwrap_or_default()
+    LIST.get().map_or(&[], |l| l)
 }
 
 /// "Microsoft Zira Desktop - English (United States)" -> "Zira, English (United States)"

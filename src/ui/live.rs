@@ -38,7 +38,18 @@ impl App {
             return;
         }
         let Some(g) = game else {
-            self.dashboard(ctx, meta, last);
+            let Some(m) = self.shared.read().unwrap().matchup.clone() else { return self.dashboard(ctx, meta, last) };
+            egui::CentralPanel::default().frame(page_frame()).show(ctx, |ui| {
+                page_scroll(ui, "loading-page", |ui| {
+                    ui.label(RichText::new("Your match is loading").font(heavy(26.)));
+                    self.teams(ui, meta, None, Some(&m));
+                    self.draft(ui, &m);
+                    if let Some(cid) = last {
+                        ui.add_space(26.);
+                        self.champion_page(ui, meta, cid, false, false);
+                    }
+                });
+            });
             return;
         };
         egui::CentralPanel::default().frame(page_frame()).show(ctx, |ui| {
@@ -65,7 +76,10 @@ impl App {
     /// What to do right now: the offer, the next buy, and the picks so far.
     fn board(&mut self, ui: &mut Ui, meta: &Meta, g: &GameState, cards: &[Badge]) {
         self.load_history(false);
-        let health = self.shared.read().unwrap().scan_health.clone();
+        let (health, teams, matchup) = {
+            let s = self.shared.read().unwrap();
+            (s.scan_health.clone(), s.board.clone(), s.matchup.clone())
+        };
         ui.horizontal(|ui| {
             ui.label(RichText::new(if cards.is_empty() { format!("Augment {} is next", g.round) } else { "Offered now".into() }).font(heavy(26.)));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -99,6 +113,7 @@ impl App {
             }
         }
         self.party(ui, meta);
+        self.teams(ui, meta, teams.as_ref(), matchup.as_ref());
         ui.add_space(4.);
         let (buy, rest): (Vec<_>, Vec<_>) = g.advice.iter().partition(|(title, _)| title == crate::engine::NEXT_BUY);
         split(ui, 18., &[1., 1.15], |cols| {
@@ -121,7 +136,7 @@ impl App {
                     });
                 });
             }
-            let mut rest = rest.iter().filter(|(title, _)| title != "Picks (inferred)" && !title.starts_with(crate::engine::PARTY)).peekable();
+            let mut rest = rest.iter().filter(|(title, _)| title != "Picks (inferred)" && title != crate::engine::ITEMS && !title.starts_with(crate::engine::PARTY)).peekable();
             if rest.peek().is_some() {
                 section(ui, "Worth knowing");
                 card(ui, |ui| {
@@ -135,6 +150,9 @@ impl App {
             }
             self.correct_picks(&mut cols[1], meta, &health);
         });
+        if let Some(m) = &matchup {
+            self.draft(ui, m);
+        }
         if !g.builds.is_empty() {
             ui.add_space(8.);
             ui.collapsing("Save someone's build", |ui| {

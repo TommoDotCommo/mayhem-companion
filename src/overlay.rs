@@ -1147,9 +1147,10 @@ impl Overlay {
     // ---- push or back off, and inhibitors on their way back
 
     unsafe fn render_hud(&mut self) {
-        // the scoreboard has its relic timers in the same place
+        // the scoreboard and the cards' ratings use the same place
         let vk = parse_hotkey(&self.cfg.scoreboard_key).map_or(0x09, |k| k.1);
-        let want = Some(self.hud.clone()).filter(|h| *h != Hud::default() && self.over_game() && (capturing() || !crate::world::key(vk)));
+        let busy = self.badges.iter().any(|b| b.visible) || !capturing() && crate::world::key(vk);
+        let want = Some(self.hud.clone()).filter(|h| *h != Hud::default() && !busy && self.over_game());
         if want == self.hud_drawn {
             return;
         }
@@ -1276,7 +1277,7 @@ impl Overlay {
             if let Some((c, big, sub)) = &chance {
                 p.draw(big, pad, y, FG);
                 y += big.h;
-                split(p, y, *c, [0x4a, 0xde, 0x80], [0x2a, 0x33, 0x40]);
+                split(p, y, *c, [0x4a, 0xde, 0x80], [0xf8, 0x71, 0x71]);
                 y += bar + s * 0.35;
                 p.draw(sub, pad, y, DIM);
                 y += sub.h;
@@ -1429,6 +1430,7 @@ impl Overlay {
                 self.sync_view();
                 if !self.suspended {
                     self.set_badges(&b);
+                    self.render_hud();
                 }
             }
             OverlayCmd::Hud(h) => {

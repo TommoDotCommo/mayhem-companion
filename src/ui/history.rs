@@ -456,6 +456,45 @@ fn draft_habits(ui: &mut Ui, games: &[MatchRecord], meta: Option<&Meta>) {
         ));
     }
     ui.colored_label(FAINT, "Win rate isn't everything: a card that completes a pair can be worth taking over a higher one.");
+    advice_check(ui, &crate::draft::check(games.iter()));
+}
+
+/// Whether taking the advice goes together with winning. Says nothing until there are enough games.
+fn advice_check(ui: &mut Ui, c: &crate::draft::Check) {
+    use crate::draft::ENOUGH;
+    section(ui, "Does the advice work for you?");
+    let rate = |(n, won): (usize, usize)| if n > 0 { pct(won as f64 / n as f64) } else { "No games".into() };
+    let gap = c.gap();
+    split(ui, 10., &[1., 1.], |cols| {
+        for (ui, (label, side)) in cols.iter_mut().zip([("Mostly took the strongest card", c.mostly), ("Often took something else", c.rarely)]) {
+            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 74.), Sense::hover());
+            ui.painter().rect_filled(r, 10., PANEL);
+            clipped_text(ui, r.min + vec2(14., 11.), label, reg(13.), DIM, r.width() - 24.);
+            let value = if gap.is_some() { rate(side) } else { format!("{} of {ENOUGH} games", side.0.min(ENOUGH)) };
+            let at = clipped_text(ui, r.min + vec2(14., 32.), &value, heavy(20.), TEXT, r.width() - 24.);
+            if gap.is_some() {
+                clipped_text(ui, pos2(at.right() + 10., r.top() + 37.), &format!("won, {} games", side.0), reg(13.), DIM, r.right() - at.right() - 20.);
+            } else {
+                progress_bar(ui, Rect::from_min_max(pos2(r.left() + 14., r.bottom() - 13.), pos2(r.right() - 14., r.bottom() - 8.)), side.0 as f64 / ENOUGH as f64, FAINT);
+            }
+            resp.on_hover_text("Mostly means at least three offers in four. Games with fewer than two offers seen are left out.");
+        }
+    });
+    let verdict = match gap {
+        None => "There's an answer once you have enough games of both kinds.".into(),
+        Some((d, luck)) if d.abs() <= luck => {
+            format!("The difference is {:.0} points. Luck alone can make up to {:.0} with this many games, so it doesn't show anything yet.", d.abs() * 100., luck * 100.)
+        }
+        Some((d, _)) if d > 0. => format!("You win {:.0} points more often when you take the strongest cards. That's more than luck would explain.", d * 100.),
+        Some((d, _)) => format!("You win {:.0} points less often when you take the strongest cards. Your own judgement is doing better than the list.", -d * 100.),
+    };
+    ui.label(verdict);
+    let (n, expected, won) = c.drafts;
+    if n > 0 {
+        let games = if n == 1 { "1 match".into() } else { format!("{n} matches") };
+        ui.label(format!("Going by the champions alone you'd win {expected:.1} of {games}. You won {won}."))
+            .on_hover_text("Adds up the chance shown while each match loaded");
+    }
 }
 
 /// Every offer of the match: the cards, what was taken and how good that was.
@@ -544,6 +583,9 @@ fn report(
             });
             let length = format!("{}:{:02}", game.duration_secs / 60, game.duration_secs % 60);
             ui.colored_label(DIM, format!("{}, {length} long, patch {}", ago(game.created_ms), game.patch));
+            if let Some(c) = game.chance {
+                ui.colored_label(DIM, format!("The draft gave you a {:.0}% chance", c * 100.)).on_hover_text("Going by both teams' champions alone");
+            }
         });
     });
     ui.add_space(6.);
