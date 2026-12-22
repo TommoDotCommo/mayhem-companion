@@ -94,6 +94,10 @@ impl Board {
 }
 
 pub fn read(v: &Value, me: Option<usize>, meta: &Meta, items: &HashMap<String, DdItem>, fallen: &[Fallen]) -> Option<Board> {
+    let events: &[Value] = v["events"]["Events"].as_array().map_or(&[], |e| e);
+    if events.iter().any(|e| e["EventName"] == "GameEnd") {
+        return None; // the live data goes on while the result is shown
+    }
     let players = v["allPlayers"].as_array()?;
     let team = players.get(me?)?["team"].as_str()?;
     let num = |v: &Value| v.as_u64().unwrap_or(0) as u32;
@@ -114,7 +118,7 @@ pub fn read(v: &Value, me: Option<usize>, meta: &Meta, items: &HashMap<String, D
         out.rows[usize::from(p["team"] != team)].push(row);
     }
     let now = v["gameData"]["gameTime"].as_f64().unwrap_or(0.) as f32;
-    out.inhibitors = inhibitors(v["events"]["Events"].as_array().map_or(&[], |e| e), team, now);
+    out.inhibitors = inhibitors(events, team, now);
     out.call = call(&out, fallen);
     Some(out)
 }
@@ -217,6 +221,12 @@ mod tests {
         assert!(!c.push && c.target.is_none());
         assert_eq!(look(&[(1, 20.), (2, 14.), (3, 9.), (4, 12.)], json!([]), &[]).call.unwrap().why(), "You're the last one alive, help in 9 s");
         assert!(look(&[(0, 20.), (1, 14.)], json!([]), &[]).call.is_none(), "no advice while you're dead");
+    }
+
+    #[test]
+    fn nothing_is_said_once_the_match_is_over() {
+        let v = game(&[(5, 20.), (6, 14.)], json!([{"EventName":"GameEnd","Result":"Win","EventTime":600.0}]));
+        assert!(read(&v, Some(0), &Meta::default(), &HashMap::new(), &[]).is_none());
     }
 
     #[test]

@@ -118,6 +118,9 @@ mod tests {
         let hits = m.find(&lines, &[]);
         assert_eq!(hits.iter().map(|h| h.id).collect::<Vec<_>>(), [1, 3, 4]);
         assert!(hits.iter().all(|h| h.h == 24.) && hits[0].w == 192.);
+        // specks of card art above a title don't move it
+        let lines = [line("O", 700., 545.), line("Transmute: Gold", 700., 577.), line("i", 1700., 545.), line("Transmute: Prismatic", 1700., 577.)];
+        assert_eq!(m.find(&lines, &[]).iter().map(|h| (h.id, h.y)).collect::<Vec<_>>(), [(2, 577.), (3, 577.)]);
     }
 
     #[test]
@@ -512,8 +515,9 @@ impl Matcher {
         for (i, a) in lines.iter().enumerate().filter(|(_, l)| !ours(l)) {
             for (j, b) in lines.iter().enumerate().filter(|(_, b)| stacked(a, b)) {
                 let Some((id, fit)) = self.rate(&format!("{} {}", plain(a), plain(b))) else { continue };
-                if self.rate(&plain(a)).is_some_and(|alone| alone.1 > fit) {
-                    continue; // a whole title, with the card's kind under it
+                // one of them is a whole title: the other is the card's kind under it, or a speck above it
+                if fit < 1. && [a, b].iter().any(|l| self.rate(&plain(l)).is_some_and(|alone| alone.1 >= fit)) {
+                    continue;
                 }
                 (done[i], done[j]) = (true, true);
                 let (x0, x1) = (a[0].x.min(b[0].x), [a, b].map(|l| l[l.len() - 1].x + l[l.len() - 1].w));

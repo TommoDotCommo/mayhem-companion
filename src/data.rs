@@ -24,6 +24,8 @@ pub struct Data {
     balance: RwLock<Option<Arc<crate::balance::Balance>>>,
     rarity: RwLock<Option<Arc<crate::odds::Published>>>,
     names: RwLock<Option<(&'static str, Arc<crate::lang::Names>)>>,
+    /// One download of them at a time; the last language that failed, and when.
+    names_failed: Mutex<Option<(&'static str, Instant)>>,
     in_flight: Mutex<HashSet<String>>,
     failed: Mutex<HashMap<String, (Instant, String)>>,
     meta_lock: Mutex<()>,
@@ -45,6 +47,7 @@ impl Data {
         self.aug_stats.write().unwrap().take();
         self.priors.write().unwrap().take();
         self.balance.write().unwrap().take();
+        self.names.write().unwrap().take();
     }
 
     pub fn new(base_url: &str, cache_hours: f64) -> Arc<Data> {
@@ -66,6 +69,7 @@ impl Data {
             balance: RwLock::new(None),
             rarity: RwLock::new(None),
             names: RwLock::new(None),
+            names_failed: Mutex::new(None),
             in_flight: Mutex::new(HashSet::new()),
             failed: Mutex::new(HashMap::new()),
             meta_lock: Mutex::new(()),
@@ -234,11 +238,21 @@ impl Data {
         self.rarity.read().unwrap().clone()
     }
 
-    /// Card names in League's language.
+    /// Card names in League's language. Can take a while.
     pub fn card_names(&self, lang: &crate::lang::Lang) -> Result<Arc<crate::lang::Names>, String> {
+        let mut failed = self.names_failed.lock().unwrap();
         if let Some((_, names)) = self.names.read().unwrap().as_ref().filter(|n| n.0 == lang.code) {
             return Ok(names.clone());
         }
+        if failed.is_some_and(|(code, at)| code == lang.code && at.elapsed() < Duration::from_secs(300)) {
+            return Err("translated card names: tried a moment ago".into());
+        }
+        let names = self.load_card_names(lang);
+        *failed = names.is_err().then(|| (lang.code, Instant::now()));
+        names
+    }
+
+    fn load_card_names(&self, lang: &crate::lang::Lang) -> Result<Arc<crate::lang::Names>, String> {
         let day = Some(self.max_age.max(Duration::from_secs(24 * 3600)));
         let file = format!("cards-{}.json", lang.code);
         let names = crate::lang::parse(&self.fetch(&file, &crate::lang::url(lang), day)?).inspect_err(|_| {

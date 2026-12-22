@@ -60,6 +60,10 @@ pub struct Engine {
     /// The next item, once there's gold for it.
     can_buy: Option<String>,
     stream: Option<crate::stream::Server>,
+    /// Readings missed in a row while playing.
+    missed: u32,
+    /// The match is over or its data has stopped: nothing on screen or out loud.
+    silent: bool,
     /// Relic timers as last saved to disk (kept across a restart mid-game).
     relics_saved: [f64; 4],
     hide_panel_at: Option<Instant>,
@@ -115,6 +119,8 @@ impl Engine {
             voice: None,
             born: clock::now(),
             can_buy: None,
+            missed: 0,
+            silent: false,
             stream: None,
             relics_saved: [0.0; 4],
             hide_panel_at: None,
@@ -384,6 +390,7 @@ impl Engine {
             self.next_history = clock::now();
         }
         self.shared.write().unwrap().phase = p.clone();
+        self.serve_stream(); // in case its port was busy
         match p.as_str() {
             "ChampSelect" | "GameStart" | "InProgress" | "Reconnect" => {
                 if self.mayhem.is_none() {
@@ -528,25 +535,38 @@ impl Engine {
         }
     }
 
-    /// Read cards in the language League is set to.
+    /// Read cards in the language League is set to, once its names are here.
     fn load_card_names(&self) {
         let lang = crate::lang::pick(&self.cfg.card_language, &self.locale);
-        let names = lang.and_then(|l| match self.data.card_names(l) {
-            Ok(names) => {
-                world::keep_file(&format!("cache/cards-{}.json", l.code));
-                Some(names)
+        let (data, scan) = (self.data.clone(), self.scan.clone());
+        scan.lock().unwrap().wanted = lang.map(|l| l.code);
+        let load = move || {
+            let names = lang.and_then(|l| match data.card_names(l) {
+                Ok(names) => {
+                    world::keep_file(&format!("cache/cards-{}.json", l.code));
+                    Some(names)
+                }
+                Err(e) => {
+                    log::warn!("{e}");
+                    None
+                }
+            });
+            let mut c = scan.lock().unwrap();
+            if c.wanted != lang.map(|l| l.code) {
+                return;
             }
-            Err(e) => {
-                log::warn!("{e}");
-                None
+            let lang = lang.filter(|_| names.is_some());
+            if c.lang.map(|l| l.code) != lang.map(|l| l.code) || names.as_ref().is_some_and(|n| !Arc::ptr_eq(n, &c.names)) {
+                c.lang = lang;
+                c.names = names.unwrap_or_default();
+                c.wake();
             }
-        });
-        let mut c = self.scan.lock().unwrap();
-        let lang = lang.filter(|_| names.is_some());
-        if c.lang.map(|l| l.code) != lang.map(|l| l.code) || names.as_ref().is_some_and(|n| !Arc::ptr_eq(n, &c.names)) {
-            c.lang = lang;
-            c.names = names.unwrap_or_default();
-            c.wake();
+        };
+        // a replay has the file, and has to come out the same every time
+        if lang.is_none() || clock::simulated() {
+            load();
+        } else {
+            std::thread::spawn(load);
         }
     }
 
@@ -569,8 +589,9 @@ impl Engine {
         let chance = m.chance.map_or("no estimate".into(), |c| format!("{:.1}%", c * 100.));
         log::info!("matchup: {chance}, {} against {}", ours.len(), theirs.len());
         world::did("matchup", &chance, None);
-        if self.cfg.matchup_card && loading {
-            self.overlay.send(OverlayCmd::Matchup(Some(MatchCard::new(&m))));
+        let card = MatchCard::new(&m);
+        if self.cfg.matchup_card && loading && card != MatchCard::default() {
+            self.overlay.send(OverlayCmd::Matchup(Some(card)));
         }
         self.matchup = Some(m.clone());
         self.shared.write().unwrap().matchup = Some(m);
@@ -893,6 +914,7 @@ impl Engine {
         self.caller = Default::default();
         self.voice = None;
         self.can_buy = None;
+        (self.missed, self.silent) = (0, false);
         self.data.release_game_data();
         let idle = if let Some(until_next) = self.paused {
             if until_next {
@@ -990,9 +1012,15 @@ impl Engine {
             self.scan.lock().unwrap().set_mode(ScanMode::Off); // loading screen
             if !self.game_seen {
                 self.find_matchup();
+            } else {
+                self.missed += 1;
+                if self.missed == 3 {
+                    self.hush(); // crashed or disconnected: what we last knew is out of date
+                }
             }
             return;
         };
+        self.missed = 0;
         if !self.game_seen {
             self.overlay.send(OverlayCmd::Matchup(None));
         }
@@ -1334,7 +1362,8 @@ impl Engine {
     fn read_board(&mut self, v: &Value, me: &Value) {
         let (Ok(meta), Ok(items)) = (self.data.meta(), self.data.items()) else { return };
         let mine = v["allPlayers"].as_array().and_then(|all| all.iter().position(|p| p == me));
-        let Some(board) = crate::board::read(v, mine, &meta, &items, &self.fights.fallen) else { return };
+        let Some(board) = crate::board::read(v, mine, &meta, &items, &self.fights.fallen) else { return self.hush() };
+        self.silent = false;
         let team = |s: usize| board.rows[s].iter().map(|r| r.champ).filter(|c| *c > 0).collect::<Vec<_>>();
         let (ours, theirs) = (team(0), team(1));
         let known = self.matchup.as_ref().is_some_and(|m| m.ours.len() >= ours.len() && m.theirs.len() >= theirs.len());
@@ -1356,9 +1385,20 @@ impl Engine {
         }
     }
 
+    /// Take back what only holds while the match is running.
+    fn hush(&mut self) {
+        if std::mem::replace(&mut self.silent, true) {
+            return;
+        }
+        self.overlay.send(OverlayCmd::Hud(Hud::default()));
+        if self.shared.write().unwrap().board.take().is_some() {
+            repaint();
+        }
+    }
+
     /// Callouts, several times a second: card advice has to come while you're still choosing.
     fn speak(&mut self) {
-        if !self.cfg.voice || !self.game_seen {
+        if !self.cfg.voice || !self.game_seen || self.silent {
             return;
         }
         let lines = {

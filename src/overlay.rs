@@ -1417,8 +1417,13 @@ impl Overlay {
                 self.game_keys = keys;
                 self.cfg = *cfg;
                 self.render_panel();
+                self.hud_layer = None;
                 self.hud_drawn = None;
+                self.match_layer = None;
+                self.matchup = self.matchup.take().filter(|_| self.cfg.matchup_card);
+                self.tell_scanner();
                 self.render_hud();
+                self.render_matchup();
             }
             // Ignore any final scanner results queued just as the game ended.
             _ if self.activity != Activity::Mayhem => {}

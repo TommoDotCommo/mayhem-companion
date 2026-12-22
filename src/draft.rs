@@ -310,7 +310,7 @@ pub fn habits<'a>(games: impl DoubleEndedIterator<Item = &'a MatchRecord>) -> Ha
     out
 }
 
-/// Whether the advice goes together with winning, in your own matches.
+/// Whether the advice goes together with winning, in your own matches. Remakes don't count.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Check {
     /// Games and wins when you took the strongest card at least three times in four, and when you didn't.
@@ -325,7 +325,7 @@ pub const ENOUGH: usize = 20;
 
 pub fn check<'a>(games: impl Iterator<Item = &'a MatchRecord>) -> Check {
     let mut out = Check::default();
-    for g in games {
+    for g in games.filter(|g| g.duration_secs >= 300) {
         if let Some(c) = g.chance {
             out.drafts = (out.drafts.0 + 1, out.drafts.1 + c, out.drafts.2 + usize::from(g.win));
         }
@@ -554,6 +554,8 @@ mod tests {
         let c = check(games.iter());
         assert_eq!((c.mostly, c.rarely, c.drafts), ((20, 15), (19, 5), (20, 10., 15)));
         assert!(c.gap().is_none());
+        games.push(MatchRecord { duration_secs: 120, ..play(3, false, Some(0.5)) });
+        assert_eq!(check(games.iter()), c);
         games.push(play(3, false, None));
         let (gap, luck) = check(games.iter()).gap().unwrap();
         assert!((gap - 0.5).abs() < 1e-9 && gap > luck && luck > 0.2, "{gap} {luck}");

@@ -69,6 +69,8 @@ pub struct ScanCtl {
     pub settings: Option<crate::config::Config>,
     /// What the cards are written in, when it isn't English.
     pub lang: Option<&'static crate::lang::Lang>,
+    /// The language asked for last: names that arrive late may be for another one.
+    pub wanted: Option<&'static str>,
     pub names: Arc<crate::lang::Names>,
 }
 
