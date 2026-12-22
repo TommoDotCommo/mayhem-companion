@@ -1375,6 +1375,9 @@ impl Engine {
         if let Some(c) = board.call.as_ref().filter(|c| was != Some(c.push)) {
             world::did("call", &format!("{}: {}", c.word(), c.why()), None);
         }
+        if was.is_some() && board.call.is_none() {
+            world::did("call", "over", None);
+        }
         self.overlay.send(OverlayCmd::Hud(Hud {
             call: call.map(|c| (c.push, c.word().into(), c.why(), c.target.clone())),
             inhibitors: if self.cfg.hud_inhibitors { board.inhibitors.clone() } else { vec![] },
@@ -1391,7 +1394,11 @@ impl Engine {
             return;
         }
         self.overlay.send(OverlayCmd::Hud(Hud::default()));
-        if self.shared.write().unwrap().board.take().is_some() {
+        let was = self.shared.write().unwrap().board.take();
+        if was.as_ref().is_some_and(|b| b.call.is_some()) {
+            world::did("call", "over", None);
+        }
+        if was.is_some() {
             repaint();
         }
     }

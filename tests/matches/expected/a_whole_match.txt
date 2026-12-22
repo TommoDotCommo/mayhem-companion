@@ -1,0 +1,60 @@
+  0:00  client: PUT /lol-item-sets/v1/item-sets/1/sets
+  0:00  client: PATCH /lol-champ-select/v1/session/my-selection
+  0:04  matchup: 50.5%
+  0:06  panel: closed
+  0:20  next buy: Luden's Echo
+  0:28  cards: Erosion D (11/12) Reroll, Infernal Soul D (8/12) Keep, Homeguard D (9/12) Reroll
+  0:29  voice: Keep Infernal Soul, in the middle. Reroll the others.
+  0:34  cards: Typhoon S (2/12) Keep, Infernal Soul D (8/12) Reroll, Homeguard D (9/12) Reroll
+  0:35  voice: Keep Typhoon, on the left. Reroll the others.
+  0:37  cards: Typhoon S (2/12) Skip, Ice Cold S+ (1/12) Take, Homeguard D (9/12) Skip
+  0:38  voice: Take Ice Cold, in the middle.
+  0:44  picked: round 1: Homeguard
+  0:44  cards: none
+  1:55  voice: Both outer relics in ten seconds.
+  2:40  voice: Two relics in ten seconds.
+  2:50  next buy: Sorcerer's Shoes
+  3:01  relic: 1 taken
+  3:12  relic: 2 taken
+  3:56  relic: 0 taken
+  4:01  relic: 3 taken
+  4:21  voice: Your outer relic in ten seconds.
+  4:25  cards: It's Critical B (7/12) Reroll, Quickstep A (6/12) Keep, BEES!!! B (8/12) Reroll
+  4:26  voice: Keep Quickstep, in the middle. Reroll the others.
+  4:36  picked: round 2: It's Critical
+  4:36  cards: none
+  4:36  voice: Enemy outer relic coming up.
+  4:43  relic: 1 taken
+  5:16  voice: Your inner relic in ten seconds.
+  5:20  next buy: Shadowflame
+  5:21  voice: Enemy inner relic in ten seconds.
+  5:22  call: Push: 2 enemies down, first back in 22 s
+  5:22  voice: Push. Two enemies down. The inhibitor turret is next.
+  5:39  call: over
+  6:03  voice: Your outer relic in ten seconds.
+  7:01  relic: 2 taken
+  7:50  next buy: Rabadon's Deathcap
+  8:20  voice: Enemy outer relic in ten seconds.
+  8:28  cards: Goliath B (7/12) Reroll, Omni Soul B (10/12) Reroll, Tap Dancer A (6/12) Keep
+  8:29  voice: Keep Tap Dancer, on the right. Reroll the others.
+  8:30  cards: Goliath B (7/12) Reroll, Omni Soul B (10/12) Reroll, Earthwake S+ (3/12) Keep
+  8:31  voice: Keep Earthwake, on the right. Reroll the others.
+  8:36  picked: round 3: Omni Soul
+  8:36  cards: none
+  8:41  call: Back off: 2 of your team down, first back in 29 s
+  8:41  voice: Back off. Two of your team are down.
+  9:05  call: over
+  9:41  relic: 1 taken
+ 10:20  next buy: Zhonya's Hourglass
+ 10:30  voice: Their inhibitor is back in 20 seconds.
+ 10:35  death: dead
+ 11:00  voice: Your outer relic in ten seconds.
+ 11:10  death: alive
+ 12:25  cards: First-Aid Kit D (7/12) Reroll, Don't Blink B (6/12) Reroll, Light 'Em Up! B (5/12) Keep
+ 12:26  voice: Keep Light 'Em Up!, on the right. Reroll the others.
+ 12:40  picked: round 4: not seen
+ 12:40  cards: none
+ 13:01  call: Push: 2 enemies down, first back in 29 s
+ 13:01  voice: Push. Two enemies down. The inhibitor is next.
+ 13:25  call: over
+ 13:40  voice: Your inhibitor is back in 20 seconds.

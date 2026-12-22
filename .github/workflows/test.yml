@@ -1,0 +1,47 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TARGET: x86_64-pc-windows-gnu # what releases are built for
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_DEV_OPT_LEVEL: 1 # the matches take minutes without
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup target add ${{ env.TARGET }}
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: test-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build
+        run: cargo test --locked --target ${{ env.TARGET }} --no-run
+      - name: Test each part
+        run: cargo test --locked --target ${{ env.TARGET }} --lib --bins
+      - name: Play the made-up matches
+        run: cargo test --locked --target ${{ env.TARGET }} --test matches
+      - name: Keep what the app decided
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: matches
+          path: target/${{ env.TARGET }}/debug/matches
+          if-no-files-found: ignore

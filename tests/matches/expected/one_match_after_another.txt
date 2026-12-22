@@ -1,0 +1,31 @@
+  0:00  client: PUT /lol-item-sets/v1/item-sets/1/sets
+  0:00  client: PATCH /lol-champ-select/v1/session/my-selection
+  0:04  matchup: 50.5%
+  0:06  panel: closed
+  0:20  next buy: Luden's Echo
+  0:28  cards: Erosion D (11/12) Reroll, Typhoon S (2/12) Keep, Homeguard D (9/12) Reroll
+  0:29  voice: Keep Typhoon, in the middle. Reroll the others.
+  0:35  picked: round 1: Typhoon
+  0:35  cards: none
+  1:55  voice: Both outer relics in ten seconds.
+  2:21  relic: 1 taken
+  2:40  voice: Two relics in ten seconds.
+  2:50  next buy: Sorcerer's Shoes
+  3:11  call: Push: 2 enemies down, first back in 39 s
+  3:11  voice: Push. Two enemies down. The Nexus turrets are next.
+  3:20  call: over
+  4:00  client: PUT /lol-item-sets/v1/item-sets/1/sets
+  4:00  client: PATCH /lol-champ-select/v1/session/my-selection
+  4:04  matchup: 52.0%
+  4:06  panel: closed
+  4:20  next buy: Luden's Echo
+  4:28  cards: Firebrand A (4/12) Reroll, Recursion S+ (3/12) Keep, Ok Boomerang D (11/12) Reroll
+  4:29  voice: Keep Recursion, in the middle. Reroll the others.
+  4:35  picked: round 1: Firebrand
+  4:35  cards: none
+  5:55  voice: Both outer relics in ten seconds.
+  6:31  call: Push: 2 enemies down, first back in 19 s
+  6:31  voice: Push. Two enemies down. The outer turret is next.
+  6:40  voice: Two relics in ten seconds.
+  6:45  call: over
+  6:50  next buy: Sorcerer's Shoes
