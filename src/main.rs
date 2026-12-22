@@ -47,6 +47,10 @@ mod tape;
 mod world;
 mod matchup;
 mod board;
+mod callouts;
+mod lang;
+mod voice;
+mod stream;
 
 use config::Config;
 use state::{ScanCtl, Shared};
@@ -337,7 +341,7 @@ fn find_minimap_in(path: &str) {
 }
 
 /// Debug: draw the real overlay onto a screenshot without showing any window.
-/// `--render <in.png> <out.png> <Champion> [round] [minimap_x minimap_y size]`
+/// `--render <in.png> <out.png> <Champion> [round] [minimap_x minimap_y size] [strip] [loading]`
 /// Cards are found with the real OCR + matcher; relic timers use demo times.
 fn render_debug(cfg: &Config, data: &Arc<data::Data>, args: &[String]) {
     let run = || -> Result<(), String> {
@@ -366,7 +370,7 @@ fn render_debug(cfg: &Config, data: &Arc<data::Data>, args: &[String]) {
         ctl.build = model::build_profile(&items, &core);
 
         let mut reader = scan::Reader::new(&cfg.ocr_language)?;
-        let matcher = scan::Matcher::new(&meta);
+        let matcher = scan::Matcher::new(&meta, &Default::default());
         let mut hits: Vec<scan::Hit> = vec![];
         let band = 90.min(h);
         let mut y = 0;
@@ -412,6 +416,19 @@ fn render_debug(cfg: &Config, data: &Arc<data::Data>, args: &[String]) {
         }
         let ov = overlay::spawn(cfg.clone(), relics);
         ov.send(overlay::OverlayCmd::Badges(badges));
+        if args.iter().any(|a| a == "strip") {
+            ov.send(overlay::OverlayCmd::Hud(overlay::Hud {
+                call: Some((true, "Push".into(), "3 enemies down, first back in 14 s".into(), Some("inhibitor turret".into()))),
+                inhibitors: vec![(false, 151), (true, 17)],
+            }));
+        }
+        if args.iter().any(|a| a == "loading") {
+            let mut ids: Vec<u32> = meta.champs.keys().filter_map(|id| id.parse().ok()).filter(|id| *id != cid).collect();
+            ids.sort_unstable();
+            let team = |from: usize| ids.iter().skip(from).step_by(17).take(5).copied().collect::<Vec<_>>();
+            let ours: Vec<u32> = std::iter::once(cid).chain(team(3).into_iter().take(4)).collect();
+            ov.send(overlay::OverlayCmd::Matchup(Some(overlay::MatchCard::new(&matchup::build(&meta, &ours, &team(8), Some(true))))));
+        }
         std::thread::sleep(std::time::Duration::from_millis(1200));
         let layers = overlay::CAPTURE.lock().unwrap().take().unwrap_or_default();
         let mut out = img;

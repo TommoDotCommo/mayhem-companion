@@ -13,7 +13,11 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+fn no_stream() -> Result<String, String> {
+    Ok(String::new())
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Snapshot {
     pub client: Client,
     pub phase: String,
@@ -39,6 +43,12 @@ pub struct Snapshot {
     pub cards: Vec<Badge>,
     #[serde(default)]
     pub squad: crate::squad::Squad,
+    #[serde(default)]
+    pub matchup: Option<crate::matchup::Matchup>,
+    #[serde(default)]
+    pub board: Option<crate::board::Board>,
+    #[serde(default = "no_stream")]
+    pub stream: Result<String, String>,
     pub demo: bool,
 }
 
@@ -113,6 +123,9 @@ fn snapshot(shared: &SharedRef) -> Snapshot {
         scan_health:s.scan_health.clone(),
         cards: s.cards.clone(),
         squad: s.squad.clone(),
+        matchup: s.matchup.clone(),
+        board: s.board.clone(),
+        stream: s.stream.clone(),
         demo: s.demo,
     }
 }
@@ -252,6 +265,9 @@ pub fn connect(shared: SharedRef, cmds: Receiver<crate::engine::Msg>) {
                             s.scan_health = snap.scan_health;
                             s.cards = snap.cards;
                             s.squad = snap.squad;
+                            s.matchup = snap.matchup;
+                            s.board = snap.board;
+                            s.stream = snap.stream;
                             s.demo = snap.demo;
                         }
                         Ok(ToCompanion::ShowChampSelect) => shared.write().unwrap().show_champ_select = true,

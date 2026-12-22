@@ -371,6 +371,7 @@ mod tests {
             inventory: vec![],
             goal: vec![],
         challenge_gains: vec![],
+        chance: None,
         }
     }
     fn meta() -> Meta {

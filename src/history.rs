@@ -31,6 +31,9 @@ pub struct MatchRecord {
     pub goal: Vec<u32>,
     #[serde(default)]
     pub challenge_gains: Vec<String>,
+    /// Your chance to win going by both teams' champions.
+    #[serde(default)]
+    pub chance: Option<f64>,
 }
 #[derive(Clone, Copy, Default)]
 pub struct Summary {
@@ -189,6 +192,7 @@ pub fn parse_match(v: &Value, puuid: &str, summoner: u64, queues: &[i64]) -> Res
         inventory: vec![],
         goal: vec![],
         challenge_gains: vec![],
+        chance: None,
     }))
 }
 
@@ -307,6 +311,7 @@ pub fn sync(dir: &Path, queues: &[i64], fetch: impl Fn(&str) -> Result<Value, St
                     game.suggested_core = journal.core;
                     game.inventory = journal.inventory;
                     game.goal = journal.goal;
+                    game.chance = journal.chance;
                     game.offers = journal.offers;
                     // Keep empty slots: their numbers matter when an augment is absent or transformed.
                     if let Ok(personal) = personal_participant(&details, puuid, summoner) {

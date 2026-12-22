@@ -23,6 +23,7 @@ pub struct Data {
     priors: RwLock<Option<Arc<Priors>>>,
     balance: RwLock<Option<Arc<crate::balance::Balance>>>,
     rarity: RwLock<Option<Arc<crate::odds::Published>>>,
+    names: RwLock<Option<(&'static str, Arc<crate::lang::Names>)>>,
     in_flight: Mutex<HashSet<String>>,
     failed: Mutex<HashMap<String, (Instant, String)>>,
     meta_lock: Mutex<()>,
@@ -64,6 +65,7 @@ impl Data {
             priors: RwLock::new(None),
             balance: RwLock::new(None),
             rarity: RwLock::new(None),
+            names: RwLock::new(None),
             in_flight: Mutex::new(HashSet::new()),
             failed: Mutex::new(HashMap::new()),
             meta_lock: Mutex::new(()),
@@ -230,6 +232,21 @@ impl Data {
 
     pub fn rarity_cached(&self) -> Option<Arc<crate::odds::Published>> {
         self.rarity.read().unwrap().clone()
+    }
+
+    /// Card names in League's language.
+    pub fn card_names(&self, lang: &crate::lang::Lang) -> Result<Arc<crate::lang::Names>, String> {
+        if let Some((_, names)) = self.names.read().unwrap().as_ref().filter(|n| n.0 == lang.code) {
+            return Ok(names.clone());
+        }
+        let day = Some(self.max_age.max(Duration::from_secs(24 * 3600)));
+        let file = format!("cards-{}.json", lang.code);
+        let names = crate::lang::parse(&self.fetch(&file, &crate::lang::url(lang), day)?).inspect_err(|_| {
+            let _ = std::fs::remove_file(self.dir.join(&file)); // not kept for a day if it's no good
+        })?;
+        let names = Arc::new(names);
+        *self.names.write().unwrap() = Some((lang.code, names.clone()));
+        Ok(names)
     }
 
     pub fn aug_stats(&self) -> Result<Arc<AugStatsFile>, String> {

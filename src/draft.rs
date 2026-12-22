@@ -310,6 +310,53 @@ pub fn habits<'a>(games: impl DoubleEndedIterator<Item = &'a MatchRecord>) -> Ha
     out
 }
 
+/// Whether the advice goes together with winning, in your own matches.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Check {
+    /// Games and wins when you took the strongest card at least three times in four, and when you didn't.
+    pub mostly: (usize, usize),
+    pub rarely: (usize, usize),
+    /// Matches with a chance from the draft: how many, the wins it expected, and the wins.
+    pub drafts: (usize, f64, usize),
+}
+
+/// Fewer games than this of either kind say nothing.
+pub const ENOUGH: usize = 20;
+
+pub fn check<'a>(games: impl Iterator<Item = &'a MatchRecord>) -> Check {
+    let mut out = Check::default();
+    for g in games {
+        if let Some(c) = g.chance {
+            out.drafts = (out.drafts.0 + 1, out.drafts.1 + c, out.drafts.2 + usize::from(g.win));
+        }
+        let scored: Vec<_> = g.offers.iter().filter_map(score).collect();
+        if scored.len() < 2 {
+            continue; // one offer is no habit
+        }
+        let best = scored.iter().filter(|s| s.behind == 0).count();
+        let side = if best * 4 >= scored.len() * 3 { &mut out.mostly } else { &mut out.rarely };
+        *side = (side.0 + 1, side.1 + usize::from(g.win));
+    }
+    out
+}
+
+impl Check {
+    /// The difference in win rate and how far off luck alone could put it (95%); None = too few games.
+    pub fn gap(&self) -> Option<(f64, f64)> {
+        let ((a, aw), (b, bw)) = (self.mostly, self.rarely);
+        if a.min(b) < ENOUGH {
+            return None;
+        }
+        let (p, q) = (aw as f64 / a as f64, bw as f64 / b as f64);
+        // one win and one loss added to each, so a clean sweep doesn't look certain
+        let spread = |w: usize, n: usize| {
+            let p = (w + 1) as f64 / (n + 2) as f64;
+            p * (1. - p) / (n + 2) as f64
+        };
+        Some((p - q, 1.96 * (spread(aw, a) + spread(bw, b)).sqrt()))
+    }
+}
+
 // ------------------------------------------------------------------ practice
 
 #[derive(Clone, Debug, PartialEq)]
@@ -492,6 +539,24 @@ mod tests {
         let q = past_questions(&games);
         assert_eq!(q.len(), 3);
         assert_eq!((q[0].best(), q[0].took), (1, Some(1)));
+    }
+
+    #[test]
+    fn advice_is_only_judged_on_enough_games() {
+        let play = |took: u32, win: bool, chance: Option<f64>| MatchRecord {
+            win,
+            chance,
+            ..game(1, vec![offer(1, [1, 2, 3], Some(took)), offer(2, [1, 2, 3], Some(took))])
+        };
+        let mut games: Vec<_> = (0..20).map(|i| play(1, i < 15, Some(0.5))).collect();
+        games.extend((0..19).map(|i| play(3, i < 5, None)));
+        games.push(game(2, vec![offer(1, [1, 2, 3], Some(1))])); // one offer: not counted
+        let c = check(games.iter());
+        assert_eq!((c.mostly, c.rarely, c.drafts), ((20, 15), (19, 5), (20, 10., 15)));
+        assert!(c.gap().is_none());
+        games.push(play(3, false, None));
+        let (gap, luck) = check(games.iter()).gap().unwrap();
+        assert!((gap - 0.5).abs() < 1e-9 && gap > luck && luck > 0.2, "{gap} {luck}");
     }
 
     #[test]

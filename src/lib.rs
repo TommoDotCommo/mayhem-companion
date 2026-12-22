@@ -21,6 +21,8 @@ pub mod prior;
 pub mod fights;
 pub mod matchup;
 pub mod board;
+pub mod callouts;
+pub mod lang;
 pub mod squad;
 pub mod tape;
 pub mod collection;

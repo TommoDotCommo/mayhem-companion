@@ -8,7 +8,8 @@ use crate::advisor::{self, Offer};
 use crate::capture::View;
 use crate::config::{data_dir, Config};
 use crate::draft;
-use crate::model::{norm, Meta};
+use crate::lang::{fold, slack, Lang, Names};
+use crate::model::Meta;
 use crate::overlay::{OverlayCmd, OverlayHandle};
 use crate::relics::{self, Ambient, Event, Icon, Look, Tracker};
 use crate::state::{repaint, Badge, RelicRef, ScanMode, ScanRef, SharedRef};
@@ -36,7 +37,7 @@ pub struct Word {
 /// "1:33" / "1.33" / "0:07" -> seconds.
 pub fn parse_clock(text: &str) -> Option<u32> {
     let t = text.trim().trim_end_matches(|c: char| !c.is_ascii_digit());
-    let (m, s) = t.split_once([':', '.', ';'])?;
+    let (m, s) = t.split_once([':', '.', ';', '：'])?;
     if m.is_empty() || m.len() > 2 || s.len() != 2 {
         return None;
     }
@@ -50,7 +51,7 @@ mod tests {
     #[test]
     fn shard_offer_uses_only_matching_values() {
         use super::*;
-        let m = Matcher::new(&Meta::default());
+        let m = Matcher::new(&Meta::default(), &Names::new());
         let word = |s: &str, x: f32| Word { text: s.into(), x, y: 500., h: 20., w: 180. };
         let hits = m.find(&[vec![word("Ability Power Shard", 100.), word("Armor Shard", 500.), word("Health Shard", 900.)]], &[]);
         assert_eq!(hits.len(), 3);
@@ -63,6 +64,34 @@ mod tests {
         assert_eq!(read(["50", "12", "110"]), None);
         let badges = make_badges(&hits, &Meta::default(), &Default::default());
         assert!(badges.iter().all(|b| b.wr.is_nan() && b.round.is_none()));
+    }
+
+    /// Titles as Windows reads them: accents lost, Chinese split into single characters.
+    #[test]
+    fn cards_in_other_languages() {
+        use super::*;
+        let mut meta = Meta::default();
+        for (id, name, rarity) in [(1, "Power", "kGold"), (2, "Siphon", "kSilver"), (3, "Soul Siphon", "kGold"), (4, "Earthwake", "kGold")] {
+            let a = meta.augs.entry(id.to_string()).or_default();
+            (a.name_en, a.rarity) = (name.into(), rarity.into());
+        }
+        let named = |all: [&str; 4]| Matcher::new(&meta, &all.iter().enumerate().map(|(i, n)| (i as u32 + 1, n.to_string())).collect());
+        let row = |cards: &[&[&str]]| -> Vec<Vec<Word>> {
+            let word = |c: usize, w: usize, s: &str| Word { text: s.into(), x: 500. * c as f32 + 60. * w as f32, y: 580., w: 50., h: 24. };
+            cards.iter().enumerate().map(|(c, words)| words.iter().enumerate().map(|(i, s)| word(c, i, s)).collect()).collect()
+        };
+        let ids = |m: &Matcher, cards: &[&[&str]]| m.find(&row(cards), &[]).iter().map(|h| h.id).collect::<Vec<_>>();
+        // two cards share a name: the one of the offer's rarity it is
+        let ro = named(["Putere", "Secătuire", "Secătuire", "Trezirea pământului"]);
+        assert_eq!(ids(&ro, &[&["PUTERE"], &["SECATUIRE"], &["TREZIREA", "PAMANTULUl"]]), [1, 3, 4]);
+        let zh = named(["力量", "虹吸", "靈魂虹吸", "大地覺醒"]);
+        assert_eq!(ids(&zh, &[&["力", "量"], &["靈", "魂", "虹", "吸"], &["大", "地", "覺", "酲"]]), [1, 3, 4]);
+        // English titles are still read, in case League's language isn't what we think
+        assert_eq!(ids(&zh, &[&["Power"], &["Soul", "Siphon"], &["Earthwake"]]), [1, 3, 4]);
+        // one letter off two different names: neither
+        let close = named(["多重射击", "三重射击", "x", "y"]);
+        assert_eq!(close.lookup("四重射击"), None);
+        assert_eq!(close.lookup("多重射撃"), Some(1));
     }
 
     #[test]
@@ -98,7 +127,7 @@ mod tests {
             .into_iter()
             .map(|(n, id)| (n.to_string(), id))
             .collect::<std::collections::HashMap<_, _>>();
-        let m = Matcher { keys: names.keys().cloned().collect(), names };
+        let m = Matcher { keys: names.keys().cloned().collect(), names, ..Default::default() };
         let ids = |lines: &[Vec<Word>]| m.find(lines, &[]).iter().map(|h| h.id).collect::<Vec<_>>();
         // an item tooltip: POWER is part of a phrase
         assert!(ids(&[vec![w("+40", 900.0, 40.0), w("Ability", 948.0, 70.0), w("Power", 1026.0, 60.0)]]).is_empty());
@@ -161,6 +190,21 @@ fn fingerprint(pixels: &[u8]) -> u64 {
 
 // ------------------------------------------------------------------ OCR
 
+fn recognizer(tags: &[&str]) -> Option<OcrEngine> {
+    tags.iter().find_map(|tag| OcrEngine::TryCreateFromLanguage(&Language::CreateLanguage(&HSTRING::from(*tag)).ok()?).ok())
+}
+
+/// What has to be added to Windows before it can read these cards; `None` = nothing.
+fn missing(lang: Option<&Lang>) -> Option<String> {
+    let l = lang.filter(|l| !l.ocr.is_empty() && recognizer(l.ocr).is_none())?;
+    let how = "In Windows, open Settings, Time and language, Language and region, and add";
+    Some(if l.latin {
+        format!("Cards are read with English text recognition, which misses some titles. {how} {} for better results.", l.name)
+    } else {
+        format!("Windows can't read {} yet, so cards aren't recognised. {how} {}. Then start a new match.", l.name, l.name)
+    })
+}
+
 pub struct Reader {
     engine: OcrEngine,
     capture: crate::capture::Grabber,
@@ -171,17 +215,18 @@ pub struct Reader {
 
 impl Reader {
     pub fn new(language: &str) -> Result<Reader, String> {
-        Self::at(language, View::primary())
+        Self::at(language, None, View::primary())
     }
 
-    fn at(language: &str, view: View) -> Result<Reader, String> {
+    /// `lang` = what the cards are written in, `language` = the usual one (English).
+    fn at(language: &str, lang: Option<&Lang>, view: View) -> Result<Reader, String> {
         thread_local! {
             static INITIALIZED: () = unsafe { let _ = RoInitialize(RO_INIT_MULTITHREADED); };
         }
         INITIALIZED.with(|_| ());
-        let engine = Language::CreateLanguage(&HSTRING::from(language))
-            .and_then(|l| OcrEngine::TryCreateFromLanguage(&l))
-            .or_else(|_| OcrEngine::TryCreateFromUserProfileLanguages())
+        let engine = recognizer(lang.map_or(&[], |l| l.ocr))
+            .or_else(|| recognizer(&[language]))
+            .map_or_else(OcrEngine::TryCreateFromUserProfileLanguages, Ok)
             .map_err(|e| format!("Windows OCR unavailable for {language}: {e}"))?;
         let screen = (view.width, view.height);
         Ok(Reader { view, engine, capture: crate::capture::Grabber::new(view), last_print: 0, screen })
@@ -304,42 +349,82 @@ pub struct Hit {
     pub h: f32,
 }
 
+#[derive(Default)]
 pub struct Matcher {
     names: HashMap<String, u32>,
     keys: Vec<String>,
+    /// Cards that share a translated name with another one, and every card's rarity to tell them apart.
+    twins: HashMap<u32, u32>,
+    rarity: HashMap<u32, String>,
+    /// Chinese and Japanese titles come back as one word per character.
+    longest: usize,
 }
 
 impl Matcher {
-    pub fn new(meta: &Meta) -> Matcher {
-        let mut names = HashMap::new();
-        for (id, a) in &meta.augs {
-            if let (Ok(id), false) = (id.parse::<u32>(), a.name_en.is_empty()) {
-                names.entry(norm(&a.name_en)).or_insert(id);
+    /// `translated` = the names in League's language (empty for English).
+    pub fn new(meta: &Meta, translated: &Names) -> Matcher {
+        let mut m = Matcher::default();
+        let mut augs: Vec<(u32, _)> = meta.augs.iter().filter_map(|(id, a)| Some((id.parse().ok()?, a))).collect();
+        if !translated.is_empty() {
+            augs.sort_by_key(|a| a.0); // the same one of two twins every time
+        }
+        for (id, a) in &augs {
+            let Some(name) = translated.get(id) else { continue };
+            m.rarity.insert(*id, a.rarity.clone());
+            if let Some(other) = m.names.get(&fold(name)) {
+                m.twins.extend([(*id, *other), (*other, *id)]);
+            } else {
+                m.names.insert(fold(name), *id);
             }
         }
-        for (i, (name, _)) in advisor::SHARDS.iter().enumerate() {
-            names.insert(norm(&format!("{name} Shard")), advisor::SHARD_BASE + i as u32);
+        for (id, a) in augs.iter().filter(|(_, a)| !a.name_en.is_empty()) {
+            m.names.entry(fold(&a.name_en)).or_insert(*id);
         }
-        let keys = names.keys().cloned().collect();
-        Matcher { names, keys }
+        for (i, (name, _)) in advisor::SHARDS.iter().enumerate() {
+            m.names.insert(fold(&format!("{name} Shard")), advisor::SHARD_BASE + i as u32);
+        }
+        m.keys = m.names.keys().cloned().collect();
+        m.longest = if translated.values().any(|n| crate::lang::dense(n)) { 14 } else { 4 };
+        m
+    }
+
+    /// Two cards with one name: go by the rarity of the rest of the offer.
+    fn settle_twins(&self, row: &mut [Hit]) {
+        for i in 0..row.len() {
+            let Some(twin) = self.twins.get(&row[i].id) else { continue };
+            let fits = |id: &u32| row.iter().enumerate().filter(|(j, h)| *j != i && self.rarity.get(&h.id) == self.rarity.get(id)).count();
+            if fits(twin) > fits(&row[i].id) {
+                row[i].id = *twin;
+            }
+        }
     }
 
     /// Exact match, or a close one for longer names (OCR misreads a letter or two).
     pub fn lookup(&self, text: &str) -> Option<u32> {
-        let key = norm(text);
+        let key = fold(text);
         if let Some(id) = self.names.get(&key) {
             return Some(*id);
         }
-        if key.len() < 7 {
-            return None; // short names ("POWER", "BEES!!!") must match exactly
-        }
-        self.keys
+        let least = slack(&key)?; // short names ("POWER", "BEES!!!") must match exactly
+        let length = key.chars().count();
+        let mut close: Vec<_> = self
+            .keys
             .iter()
-            .filter(|k| k.len().abs_diff(key.len()) <= 3)
+            .filter(|k| k.chars().count().abs_diff(length) <= 3)
             .map(|k| (k, strsim::normalized_levenshtein(k, &key)))
-            .filter(|(_, s)| *s >= 0.85)
-            .max_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(k, _)| self.names[k])
+            .filter(|(_, s)| *s >= least)
+            .collect();
+        close.sort_by(|a, b| b.1.total_cmp(&a.1));
+        // one character off two short names says nothing about which it is
+        if close.len() > 1 && close[0].1 == close[1].1 && crate::lang::dense(&key) {
+            return None;
+        }
+        close.first().map(|(k, _)| self.names[*k])
+    }
+
+    /// The folded name a hit was matched on.
+    fn key_of(&self, id: u32) -> impl Iterator<Item = &String> {
+        self.names.iter().filter(move |n| *n.1 == id).map(|n| n.0)
     }
 
     /// Card titles in OCR output. `ignore` = screen rects of our own windows.
@@ -355,7 +440,7 @@ impl Matcher {
             // whole line first (fuzzy), then exact sub-spans: OCR can merge neighbouring titles
             let mut spans = vec![(0, n)];
             for i in 0..n {
-                for j in i + 1..=(i + 4).min(n) {
+                for j in i + 1..=(i + self.longest.max(4)).min(n) {
                     if (i, j) != (0, n) {
                         spans.push((i, j));
                     }
@@ -368,7 +453,7 @@ impl Matcher {
                 }
                 let text: Vec<&str> = words[i..j].iter().map(|w| w.text.as_str()).collect();
                 let text = text.join(" ");
-                let id = if (i, j) == (0, n) { self.lookup(&text) } else { self.names.get(&norm(&text)).copied() };
+                let id = if (i, j) == (0, n) { self.lookup(&text) } else { self.names.get(&fold(&text)).copied() };
                 let Some(id) = id else { continue };
                 // A title stands alone. A name found inside a longer phrase ("Ability Power" in an
                 // item tooltip holds POWER) is ordinary text, not a card.
@@ -409,6 +494,7 @@ impl Matcher {
         best.retain(|h| advisor::shard(h.id).is_some() == (shards >= 2));
         best.truncate(4);
         best.sort_by(|a, b| a.x.total_cmp(&b.x));
+        self.settle_twins(&mut best);
         best
     }
 }
@@ -498,6 +584,8 @@ pub struct Scanner {
     debug_shots: u32,
     layout: Layout,
     matcher: Option<(usize, Matcher)>,
+    lang: Option<&'static Lang>,
+    names: std::sync::Arc<Names>,
     last_print: u64,
     last_found: Vec<Hit>,
     /// The text behind the last scan that ran OCR, and the rectangle it was read from (diagnostics).
@@ -507,11 +595,11 @@ pub struct Scanner {
 
 impl Scanner {
     pub fn new(cfg: &Config) -> Result<Scanner, String> {
-        Self::at(cfg, View::game().unwrap_or_else(View::primary))
+        Self::at(cfg, View::game().unwrap_or_else(View::primary), None, Default::default())
     }
 
-    fn at(cfg: &Config, view: View) -> Result<Scanner, String> {
-        let reader = Reader::at(&cfg.ocr_language, view)?;
+    fn at(cfg: &Config, view: View, lang: Option<&'static Lang>, names: std::sync::Arc<Names>) -> Result<Scanner, String> {
+        let reader = Reader::at(&cfg.ocr_language, lang, view)?;
         let layout = Layout { path: data_dir().join("layout.json") };
         let band = layout.load(reader.screen);
         let relic_band = layout.load_key(&format!("relics:{}", Layout::key(reader.screen)));
@@ -531,6 +619,8 @@ impl Scanner {
             debug_shots: 0,
             layout,
             matcher: None,
+            lang,
+            names,
             last_print: 0,
             last_found: vec![],
             last_lines: vec![],
@@ -541,7 +631,7 @@ impl Scanner {
     fn matcher(&mut self, meta: &std::sync::Arc<Meta>) -> &Matcher {
         let key = std::sync::Arc::as_ptr(meta) as usize;
         if self.matcher.as_ref().map(|(k, _)| *k != key).unwrap_or(true) {
-            self.matcher = Some((key, Matcher::new(meta)));
+            self.matcher = Some((key, Matcher::new(meta, &self.names)));
         }
         &self.matcher.as_ref().unwrap().1
     }
@@ -645,9 +735,12 @@ impl Scanner {
         }
         // time tokens near the screen centre, grouped into rows
         let cx = sw as f32 / 2.0;
+        let ours = own_windows(self.reader.view);
+        let own = |w: &&Word| ours.iter().any(|(x, y, ow, oh)| w.x >= *x && w.x <= x + ow && w.y >= *y && w.y <= y + oh);
         let mut tokens: Vec<(f32, f32, f32, u32)> = lines
             .iter()
             .flatten()
+            .filter(|w| !own(w))
             .filter_map(|w| parse_clock(&w.text).map(|secs| (w.x + w.w / 2.0, w.y, w.h, secs)))
             .filter(|t| (t.0 - cx).abs() < sw as f32 * 0.15)
             .collect();
@@ -1225,7 +1318,7 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, clock: RelicRef, over
             let mut last_full = clock::now() - Duration::from_secs(60);
             let mut last_minimap = clock::now() - Duration::from_secs(60);
             loop {
-                let (mode, meta, requested) = {
+                let (mode, meta, requested, lang, names) = {
                     let mut c = ctl.lock().unwrap();
                     let requested = std::mem::take(&mut c.rescan);
                     if requested || scanner.is_none() {
@@ -1234,7 +1327,7 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, clock: RelicRef, over
                             scoreboard_vk = crate::overlay::parse_hotkey(&cfg.scoreboard_key).map(|(_, vk)| vk).unwrap_or(9);
                         }
                     }
-                    (c.mode, c.meta.clone(), requested)
+                    (c.mode, c.meta.clone(), requested, c.lang, c.names.clone())
                 };
                 let interval = match mode {
                     ScanMode::Fast => cfg.scan_interval_fast_ms,
@@ -1276,7 +1369,7 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, clock: RelicRef, over
                 };
                 let demo = shared.read().unwrap().demo;
                 let view = if demo { Some(View::primary()) } else { world::view() };
-                if scanner.as_ref().is_some_and(|s| Some(s.reader.view) != view) {
+                if scanner.as_ref().is_some_and(|s| Some(s.reader.view) != view || !std::sync::Arc::ptr_eq(&s.names, &names)) {
                     scanner = None;
                     shown.clear();
                     overlay.send(OverlayCmd::Badges(vec![]));
@@ -1295,8 +1388,16 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, clock: RelicRef, over
                     continue;
                 };
                 if interval > 0 && scanner.is_none() && ctl.lock().unwrap().error.is_none() {
-                    match Scanner::at(&cfg, view) {
-                        Ok(s) => scanner = Some(s),
+                    match Scanner::at(&cfg, view, lang, names) {
+                        Ok(s) => {
+                            if let Some(l) = lang {
+                                log::info!("reading cards in {}", l.name);
+                            }
+                            let mut state = shared.write().unwrap();
+                            state.scan_health.language = lang.map_or("English", |l| l.name).into();
+                            state.scan_health.missing = missing(s.lang).unwrap_or_default();
+                            scanner = Some(s);
+                        }
                         Err(e) => {
                             log::warn!("card scanning unavailable: {e}");
                             ctl.lock().unwrap().error = Some(e);
@@ -1352,15 +1453,15 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, clock: RelicRef, over
                     let similarity = hits
                         .iter()
                         .filter_map(|hit| {
-                            let name = norm(&meta.augs.get(&hit.id.to_string())?.name_en);
                             let text = scanner
                                 .last_lines
                                 .iter()
                                 .flatten()
                                 .filter(|w| w.x >= hit.x - 1. && w.x < hit.x + hit.w && w.y >= hit.y - 1. && w.y < hit.y + hit.h)
-                                .map(|w| norm(&w.text))
+                                .map(|w| fold(&w.text))
                                 .collect::<String>();
-                            Some(strsim::normalized_levenshtein(&name, &text))
+                            let names = scanner.matcher.as_ref()?.1.key_of(hit.id);
+                            names.map(|name| strsim::normalized_levenshtein(name, &text)).reduce(f64::max)
                         })
                         .reduce(f64::min);
                     let confidence = similarity.map(|s| format!(" · {:.0}% min text match", 100. * s)).unwrap_or_default();

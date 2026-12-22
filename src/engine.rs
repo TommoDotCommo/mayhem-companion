@@ -6,7 +6,7 @@ use crate::config::Config;
 use crate::data::Data;
 use crate::lcu::{Lcu, LcuEvent};
 use crate::model::*;
-use crate::overlay::{Activity, OverlayCmd, OverlayHandle, PanelCol, PanelContent};
+use crate::overlay::{Activity, Hud, MatchCard, OverlayCmd, OverlayHandle, PanelCol, PanelContent};
 use crate::state::*;
 use crate::tape::Entry;
 use crate::{clock, world};
@@ -50,6 +50,16 @@ pub struct Engine {
     fights: crate::fights::Log,
     fights_file: Option<std::path::PathBuf>,
     squad: Option<crate::squad::Link>,
+    /// What the client is set to, e.g. "de_DE".
+    locale: String,
+    matchup: Option<crate::matchup::Matchup>,
+    next_matchup: Instant,
+    caller: crate::callouts::Caller,
+    voice: Option<crate::voice::Voice>,
+    born: Instant,
+    /// The next item, once there's gold for it.
+    can_buy: Option<String>,
+    stream: Option<crate::stream::Server>,
     /// Relic timers as last saved to disk (kept across a restart mid-game).
     relics_saved: [f64; 4],
     hide_panel_at: Option<Instant>,
@@ -96,6 +106,14 @@ impl Engine {
             fights: Default::default(),
             fights_file: None,
             squad: None,
+            locale: String::new(),
+            matchup: None,
+            next_matchup: clock::now(),
+            caller: Default::default(),
+            voice: None,
+            born: clock::now(),
+            can_buy: None,
+            stream: None,
             relics_saved: [0.0; 4],
             hide_panel_at: None,
             death: (false, false),
@@ -108,6 +126,7 @@ impl Engine {
     }
 
     pub fn run(mut self, rx: Receiver<Msg>) {
+        self.serve_stream();
         loop {
             let message = if self.in_game() {
                 clock::recv(&rx, Some(Duration::from_millis(250)))
@@ -135,6 +154,9 @@ impl Engine {
             if self.in_game() && clock::now() >= self.next_live {
                 self.next_live = clock::now() + Duration::from_secs(1);
                 self.poll_live();
+            }
+            if self.in_game() {
+                self.speak();
             }
             if self.hide_panel_at.is_some_and(|t| clock::now() >= t) {
                 self.hide_panel_at = None;
@@ -328,6 +350,8 @@ impl Engine {
         self.mayhem = Some(is);
         if is {
             world::begin(crate::scan::minimap_flipped(&self.cfg.league_dir));
+            let locale = lcu.get("/riotclient/region-locale").and_then(|v| Some(v["locale"].as_str()?.to_string()));
+            self.locale = locale.unwrap_or_default();
             self.overlay.send(OverlayCmd::Activity(Activity::Mayhem));
         }
         self.shared.write().unwrap().mayhem = Some(is);
@@ -375,6 +399,10 @@ impl Engine {
         }
         if self.mayhem == Some(true) {
             self.join_squad();
+            if matches!(p.as_str(), "GameStart" | "InProgress" | "Reconnect") {
+                self.next_matchup = clock::now();
+                self.find_matchup();
+            }
             match p.as_str() {
                 "ChampSelect" => {
                     self.shared.write().unwrap().show_champ_select = true;
@@ -478,6 +506,7 @@ impl Engine {
             }
         };
         let _ = self.data.items();
+        self.load_card_names();
         for name in ["tier-list.json".into(), crate::data::PRIORS.into(), format!("champions_{cid}.json"), format!("ddragon-items-{}.json", meta.ddv)] {
             world::keep_file(&format!("cache/{name}"));
         }
@@ -495,6 +524,55 @@ impl Engine {
         if import {
             self.import(&meta, &detail, cid, prefer_cluster);
         }
+    }
+
+    /// Read cards in the language League is set to.
+    fn load_card_names(&self) {
+        let lang = crate::lang::pick(&self.cfg.card_language, &self.locale);
+        let names = lang.and_then(|l| match self.data.card_names(l) {
+            Ok(names) => {
+                world::keep_file(&format!("cache/cards-{}.json", l.code));
+                Some(names)
+            }
+            Err(e) => {
+                log::warn!("{e}");
+                None
+            }
+        });
+        let mut c = self.scan.lock().unwrap();
+        let lang = lang.filter(|_| names.is_some());
+        if c.lang.map(|l| l.code) != lang.map(|l| l.code) || names.as_ref().is_some_and(|n| !Arc::ptr_eq(n, &c.names)) {
+            c.lang = lang;
+            c.names = names.unwrap_or_default();
+            c.wake();
+        }
+    }
+
+    /// Both teams from the client, as soon as it lists them: that's before the game does.
+    fn find_matchup(&mut self) {
+        if self.matchup.is_some() || clock::now() < self.next_matchup {
+            return;
+        }
+        self.next_matchup = clock::now() + Duration::from_secs(3);
+        let mine = self.game_champ.or(self.imported).unwrap_or(0);
+        let session = self.lcu.as_ref().and_then(|l| l.get("/lol-gameflow/v1/session"));
+        if let Some((ours, theirs, blue)) = session.and_then(|s| crate::matchup::teams(&s, mine)) {
+            self.set_matchup(&ours, &theirs, Some(blue), true);
+        }
+    }
+
+    fn set_matchup(&mut self, ours: &[u32], theirs: &[u32], blue: Option<bool>, loading: bool) {
+        let Ok(meta) = self.data.meta() else { return };
+        let m = crate::matchup::build(&meta, ours, theirs, blue);
+        let chance = m.chance.map_or("no estimate".into(), |c| format!("{:.1}%", c * 100.));
+        log::info!("matchup: {chance}, {} against {}", ours.len(), theirs.len());
+        world::did("matchup", &chance, None);
+        if self.cfg.matchup_card && loading {
+            self.overlay.send(OverlayCmd::Matchup(Some(MatchCard::new(&m))));
+        }
+        self.matchup = Some(m.clone());
+        self.shared.write().unwrap().matchup = Some(m);
+        repaint();
     }
 
     fn import(&self, meta: &Meta, detail: &ChampDetail, cid: u32, prefer_cluster: Option<usize>) {
@@ -675,6 +753,15 @@ impl Engine {
                     self.leave_squad();
                     self.join_squad();
                 }
+                if (&previous.voice_name, previous.voice_volume, previous.voice_speed, previous.voice)
+                    != (&self.cfg.voice_name, self.cfg.voice_volume, self.cfg.voice_speed, self.cfg.voice)
+                {
+                    self.voice = None; // the next line starts it again
+                }
+                if previous.card_language != self.cfg.card_language && self.game_champ.or(self.imported).is_some() {
+                    self.load_card_names();
+                }
+                self.serve_stream();
                 if crate::runtime::automatic_updates(&self.cfg) && !was_auto {
                     crate::updates::check_async(self.shared.clone(), false);
                 }
@@ -800,6 +887,10 @@ impl Engine {
         self.leave_squad();
         self.hide_panel_at = None;
         self.death = (false, false);
+        self.matchup = None;
+        self.caller = Default::default();
+        self.voice = None;
+        self.can_buy = None;
         self.data.release_game_data();
         let idle = if let Some(until_next) = self.paused {
             if until_next {
@@ -815,7 +906,10 @@ impl Engine {
         self.overlay.send(OverlayCmd::Activity(idle));
         let mut s = self.shared.write().unwrap();
         s.game = None;
-        s.scan_health = Default::default();
+        s.matchup = None;
+        s.board = None;
+        let ScanHealth { language, missing, .. } = std::mem::take(&mut s.scan_health);
+        s.scan_health = ScanHealth { language, missing, ..Default::default() };
         s.cards.clear();
     }
 
@@ -892,8 +986,14 @@ impl Engine {
     fn poll_live(&mut self) {
         let Some(v) = world::live() else {
             self.scan.lock().unwrap().set_mode(ScanMode::Off); // loading screen
+            if !self.game_seen {
+                self.find_matchup();
+            }
             return;
         };
+        if !self.game_seen {
+            self.overlay.send(OverlayCmd::Matchup(None));
+        }
         let active = &v["activePlayer"];
         let name = active["riotId"].as_str().or(active["summonerName"].as_str()).unwrap_or("").to_string();
         let level = active["level"].as_u64().unwrap_or(1) as u32;
@@ -961,6 +1061,7 @@ impl Engine {
             self.start_reference(cid);
         }
 
+        self.read_board(&v, &me);
         let mode = if dead || game_time < 150.0 { ScanMode::Fast } else { ScanMode::Slow };
         let unlocked = self.cfg.augment_levels.iter().filter(|l| level >= **l).count().max(1) as u32;
         let profile = self.data.items().ok().map(|dd| {
@@ -973,6 +1074,10 @@ impl Engine {
         });
         let (round, scan_error) = {
             let mut c = self.scan.lock().unwrap();
+            if let Some(chance) = self.matchup.as_ref().and_then(|m| m.chance).filter(|_| c.journal.chance.is_none()) {
+                c.journal.chance = Some(chance);
+                c.save_picks();
+            }
             let changed = c.journal.observe_inventory(game_time.max(0.) as u32, &items);
             if changed || c.journal.goal != c.goal {
                 c.journal.goal = c.goal.clone();
@@ -996,6 +1101,7 @@ impl Engine {
         let meta = self.data.meta_cached();
         let mut builds = vec![];
         let mut advice = vec![];
+        self.can_buy = None;
         let journal = self.scan.lock().unwrap().journal.clone();
         if let (Some(m), Some(cid)) = (&meta, self.game_champ) {
             let mut needs = vec![];
@@ -1045,6 +1151,9 @@ impl Engine {
                 c.enemy = enemy.clone();
                 (c.reference.clone(), c.build.clone())
             };
+            if let Some(line) = self.shared.read().unwrap().board.as_ref().and_then(|b| b.line(m)) {
+                advice.push(("Items".into(), line));
+            }
             if let Some(p) = enemy.physical {
                 advice.push((
                     "Enemy estimate".into(),
@@ -1084,6 +1193,7 @@ impl Engine {
                         if let Some((id, left)) = next {
                             let mut line = m.item_name(id);
                             if left == 0 {
+                                self.can_buy = Some(line.clone());
                                 line += " · you can afford it";
                             } else {
                                 line += &format!(" · ~{left}g short");
@@ -1216,6 +1326,85 @@ impl Engine {
         }
         self.game_seen = true;
         self.level = level;
+    }
+
+    /// Who's ahead, who's dead and what's coming back; the strip on screen follows from it.
+    fn read_board(&mut self, v: &Value, me: &Value) {
+        let (Ok(meta), Ok(items)) = (self.data.meta(), self.data.items()) else { return };
+        let mine = v["allPlayers"].as_array().and_then(|all| all.iter().position(|p| p == me));
+        let Some(board) = crate::board::read(v, mine, &meta, &items, &self.fights.fallen) else { return };
+        let team = |s: usize| board.rows[s].iter().map(|r| r.champ).filter(|c| *c > 0).collect::<Vec<_>>();
+        let (ours, theirs) = (team(0), team(1));
+        let known = self.matchup.as_ref().is_some_and(|m| m.ours.len() >= ours.len() && m.theirs.len() >= theirs.len());
+        if !known && !theirs.is_empty() {
+            self.set_matchup(&ours, &theirs, me["team"].as_str().map(|t| t == "ORDER"), false);
+        }
+        let call = board.call.as_ref().filter(|_| self.cfg.hud_calls);
+        let was = self.shared.read().unwrap().board.as_ref().and_then(|b| Some(b.call.as_ref()?.push));
+        if let Some(c) = board.call.as_ref().filter(|c| was != Some(c.push)) {
+            world::did("call", &format!("{}: {}", c.word(), c.why()), None);
+        }
+        self.overlay.send(OverlayCmd::Hud(Hud {
+            call: call.map(|c| (c.push, c.word().into(), c.why(), c.target.clone())),
+            inhibitors: if self.cfg.hud_inhibitors { board.inhibitors.clone() } else { vec![] },
+        }));
+        if self.shared.read().unwrap().board.as_ref() != Some(&board) {
+            self.shared.write().unwrap().board = Some(board);
+            repaint();
+        }
+    }
+
+    /// Callouts, several times a second: card advice has to come while you're still choosing.
+    fn speak(&mut self) {
+        if !self.cfg.voice || !self.game_seen {
+            return;
+        }
+        let lines = {
+            let s = self.shared.read().unwrap();
+            let mut cards: Vec<_> = s.cards.iter().map(|b| (b.x, (b.aug_id, b.name.as_str(), b.verdict.as_ref()))).collect();
+            cards.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let r = *self.relics.lock().unwrap();
+            let relics = [0, 1, 2, 3].map(|i| Some(r.ready_at[i] - r.now()).filter(|_| r.active && r.margin[i] <= 3.));
+            let board = s.board.as_ref();
+            let now = crate::callouts::Moment {
+                cards: cards.into_iter().map(|c| c.1).collect(),
+                call: board.and_then(|b| b.call.as_ref()),
+                relics,
+                blue: r.my_side_blue,
+                inhibitors: board.map_or(&[], |b| &b.inhibitors),
+                dead: s.game.as_ref().is_some_and(|g| g.dead),
+                buy: self.can_buy.as_deref(),
+            };
+            self.caller.next(clock::since(self.born).as_secs_f64(), &now, &self.cfg.voice_topics)
+        };
+        for line in lines {
+            world::did("voice", &line.text, None);
+            if !clock::simulated() {
+                let cfg = &self.cfg;
+                self.voice.get_or_insert_with(|| crate::voice::Voice::start(&cfg.voice_name, cfg.voice_volume, cfg.voice_speed)).say(&line.text, line.now);
+            }
+        }
+    }
+
+    /// Start, move or stop the page for OBS, as the settings have it.
+    fn serve_stream(&mut self) {
+        let port = Some(self.cfg.stream_port).filter(|_| self.cfg.stream && !clock::simulated());
+        if self.stream.as_ref().map(|s| s.port) == port {
+            return;
+        }
+        self.stream = None;
+        let started = port.map(|p| crate::stream::Server::start(p, self.shared.clone(), self.data.clone()));
+        let status = match started {
+            Some(Ok(server)) => {
+                let url = server.url();
+                self.stream = Some(server);
+                Ok(url)
+            }
+            Some(Err(e)) => Err(e),
+            None => Ok(String::new()),
+        };
+        self.shared.write().unwrap().stream = status;
+        repaint();
     }
 
     // ------------------------------------------------------------------ demo

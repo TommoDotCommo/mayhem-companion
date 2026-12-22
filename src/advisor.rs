@@ -26,6 +26,9 @@ pub struct Journal {
     pub inventory: Vec<(u32, Vec<u32>)>,
     #[serde(default)]
     pub goal: Vec<u32>,
+    /// What the draft gave you, before the match.
+    #[serde(default)]
+    pub chance: Option<f64>,
 }
 
 impl Journal {

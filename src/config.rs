@@ -70,6 +70,8 @@ pub struct Config {
     /// Empty: the app's own relay.
     pub party_server: String,
     pub ocr_language: String,
+    /// Language of the cards, as League names it ("de_de"). Empty: whatever the client is set to.
+    pub card_language: String,
     pub scan_interval_fast_ms: u64,
     pub scan_interval_slow_ms: u64,
     pub augment_levels: Vec<u32>,
@@ -118,6 +120,25 @@ pub struct Config {
     pub scoreboard_key: String,
     /// Minimap map area [x, y, size] in screen pixels, if auto-detection gets it wrong.
     pub relic_minimap: Option<[f32; 3]>,
+    /// The strip at the top of the game: when to push or back off, and inhibitors on their way back.
+    pub hud_calls: bool,
+    pub hud_inhibitors: bool,
+    /// Its centre, as a share of the game window, and its size.
+    pub hud_x: f32,
+    pub hud_y: f32,
+    pub hud_scale: f32,
+    /// Your chances and what to expect, on the loading screen.
+    pub matchup_card: bool,
+    pub voice: bool,
+    pub voice_topics: crate::callouts::Topics,
+    /// Empty: the Windows default.
+    pub voice_name: String,
+    pub voice_volume: u32,
+    /// -10 to 10.
+    pub voice_speed: i32,
+    /// Serve the page streamers add to OBS.
+    pub stream: bool,
+    pub stream_port: u16,
 }
 
 impl Default for Config {
@@ -151,6 +172,7 @@ impl Default for Config {
             share_with_party: false,
             party_server: String::new(),
             ocr_language: "en-US".into(),
+            card_language: String::new(),
             scan_interval_fast_ms: 300,
             scan_interval_slow_ms: 2500,
             augment_levels: vec![3, 7, 11, 15],
@@ -190,6 +212,19 @@ impl Default for Config {
             relic_hotkeys: vec!["alt+1".into(), "alt+2".into(), "alt+3".into(), "alt+4".into()],
             scoreboard_key: "tab".into(),
             relic_minimap: None,
+            hud_calls: true,
+            hud_inhibitors: true,
+            hud_x: 0.5,
+            hud_y: 0.012,
+            hud_scale: 1.0,
+            matchup_card: true,
+            voice: false,
+            voice_topics: Default::default(),
+            voice_name: String::new(),
+            voice_volume: 80,
+            voice_speed: 1,
+            stream: false,
+            stream_port: 4717,
         }
     }
 }

@@ -67,6 +67,9 @@ pub struct ScanCtl {
     pub error: Option<String>,
     pub rescan: bool,
     pub settings: Option<crate::config::Config>,
+    /// What the cards are written in, when it isn't English.
+    pub lang: Option<&'static crate::lang::Lang>,
+    pub names: Arc<crate::lang::Names>,
 }
 
 fn picks_file() -> std::path::PathBuf {
@@ -196,7 +199,6 @@ pub enum Client {
     Connected,
 }
 
-#[derive(Default)]
 pub struct Shared {
     pub client: Client,
     pub phase: String,
@@ -217,9 +219,41 @@ pub struct Shared {
     pub scan_health: ScanHealth,
     pub cards: Vec<Badge>,
     pub squad: crate::squad::Squad,
+    pub matchup: Option<crate::matchup::Matchup>,
+    pub board: Option<crate::board::Board>,
+    /// Where the page for OBS is, or why it isn't there.
+    pub stream: Result<String, String>,
     /// Engine asks the UI to jump to the champ select tab.
     pub show_champ_select: bool,
     pub demo: bool,
+}
+
+impl Default for Shared {
+    fn default() -> Self {
+        Shared {
+            client: Client::default(),
+            phase: String::new(),
+            mayhem: None,
+            champ_select: None,
+            game: None,
+            last_champ: None,
+            status: String::new(),
+            update_status: String::new(),
+            update_ready: String::new(),
+            mastery: Default::default(),
+            history_account: String::new(),
+            history_revision: 0,
+            history_status: String::new(),
+            scan_health: Default::default(),
+            cards: vec![],
+            squad: Default::default(),
+            matchup: None,
+            board: None,
+            stream: Ok(String::new()),
+            show_champ_select: false,
+            demo: false,
+        }
+    }
 }
 
 pub type SharedRef = Arc<RwLock<Shared>>;
@@ -352,4 +386,9 @@ pub struct ScanHealth {
     /// This game's closed offers, for correcting picks.
     #[serde(default)]
     pub offers: Vec<crate::advisor::Offer>,
+    /// The language cards are read in, and what's missing for it (empty: nothing).
+    #[serde(default)]
+    pub language: String,
+    #[serde(default)]
+    pub missing: String,
 }

@@ -482,6 +482,11 @@ pub fn reply(path: &str, body: &Value) -> Option<(String, Value)> {
     let body = match path {
         "/lol-gameflow/v1/session" => {
             let mut data = pick(&body["gameData"], &["gameId"]);
+            for side in ["teamOne", "teamTwo"] {
+                if let Some(team) = body["gameData"][side].as_array() {
+                    data[side] = team.iter().map(|p| pick(p, &["championId"])).collect();
+                }
+            }
             data["queue"] = pick(&body["gameData"]["queue"], &["id", "gameMode", "type"]);
             // custom games only name the mode elsewhere in the reply
             let mode = body.to_string().to_ascii_uppercase().contains("\"KIWI\"").then_some("KIWI");
@@ -494,6 +499,7 @@ pub fn reply(path: &str, body: &Value) -> Option<(String, Value)> {
             s
         }
         "/lol-summoner/v1/current-summoner" => json!({ "puuid": "recorded", "summonerId": 1 }),
+        "/riotclient/region-locale" => pick(body, &["locale"]),
         "/lol-summoner/v1/current-summoner/rerollPoints" => pick(body, &["numberOfRolls"]),
         _ if path.starts_with("/lol-item-sets/v1/item-sets/") => {
             return Some(("/lol-item-sets/v1/item-sets/1/sets".into(), json!({ "itemSets": body["itemSets"] })));
@@ -727,9 +733,10 @@ mod tests {
             "myTeam": [{"cellId": 2, "championId": 1, "puuid": "abc", "gameName": "Ann"}]});
         let (_, body) = reply("/lol-champ-select/v1/session", &session).unwrap();
         assert_eq!(body, json!({"localPlayerCellId": 2, "myTeam": [{"cellId": 2, "championId": 1}]}));
-        let flow = json!({"gameClient": {"encryptionKey": "k"}, "gameData": {"gameId": 4, "queue": {"id": -1}}, "map": {"gameMode": "KIWI"}});
+        let flow = json!({"gameClient": {"encryptionKey": "k"}, "gameData": {"gameId": 4, "queue": {"id": -1},
+            "teamOne": [{"championId": 1, "puuid": "abc", "summonerName": "Ann"}]}, "map": {"gameMode": "KIWI"}});
         let (_, body) = reply("/lol-gameflow/v1/session", &flow).unwrap();
-        assert_eq!(body, json!({"gameData": {"gameId": 4, "queue": {"id": -1}}, "mode": "KIWI"}));
+        assert_eq!(body, json!({"gameData": {"gameId": 4, "queue": {"id": -1}, "teamOne": [{"championId": 1}]}, "mode": "KIWI"}));
         assert!(reply("/lol-match-history/v1/games", &json!({})).is_none());
         assert_eq!(reply("/lol-item-sets/v1/item-sets/123/sets", &json!({"accountId": 9, "itemSets": []})).unwrap().1, json!({"itemSets": []}));
         assert!(safe_name("cache/a.json") && !safe_name("../a") && !safe_name("C:/a") && !safe_name("/a"));

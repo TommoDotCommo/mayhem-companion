@@ -49,6 +49,29 @@ pub struct PanelContent {
     pub footer: String,
 }
 
+/// The strip at the top of the game.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Hud {
+    /// Push or not, the word for it, why, and the next structure.
+    pub call: Option<(bool, String, String, Option<String>)>,
+    /// Yours or theirs, and seconds until it's back.
+    pub inhibitors: Vec<(bool, u32)>,
+}
+
+/// For the loading screen.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MatchCard {
+    pub chance: Option<f64>,
+    /// Physical share of the enemy team's damage, in percent.
+    pub physical: Option<u32>,
+    pub tips: Vec<String>,
+}
+impl MatchCard {
+    pub fn new(m: &crate::matchup::Matchup) -> Self {
+        MatchCard { chance: m.chance, physical: m.physical[1], tips: m.tips.clone() }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Activity {
     Sleeping,
@@ -80,6 +103,8 @@ pub enum OverlayCmd {
     PanelVisible(Option<bool>),
     /// Dead or alive, and whether augment cards are up: opens and closes the panel by itself.
     Death { dead: bool, cards: bool },
+    Hud(Hud),
+    Matchup(Option<MatchCard>),
 }
 
 #[derive(Clone)]
@@ -425,6 +450,16 @@ impl Painter {
         Text { layout, w: m.widthIncludingTrailingWhitespace, h: m.height }
     }
 
+    /// Text that breaks into lines `width` wide.
+    unsafe fn block(&mut self, s: &str, size: f32, weight: DWRITE_FONT_WEIGHT, width: f32) -> Text {
+        let t = self.text(s, size, weight);
+        let _ = t.layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+        let _ = t.layout.SetMaxWidth(width);
+        let mut m = DWRITE_TEXT_METRICS::default();
+        let _ = t.layout.GetMetrics(&mut m);
+        Text { w: m.widthIncludingTrailingWhitespace, h: m.height, ..t }
+    }
+
     unsafe fn brush(&self, rgb: [u8; 3], a: f32) -> ID2D1SolidColorBrush {
         self.rt.CreateSolidColorBrush(&color(rgb, a), None).expect("brush")
     }
@@ -547,6 +582,12 @@ struct Overlay {
     relics: RelicRef,
     relic_layer: Option<Layer>,
     relic_key: String,
+    hud: Hud,
+    hud_layer: Option<Layer>,
+    /// What the strip shows now; None = nothing.
+    hud_drawn: Option<Hud>,
+    matchup: Option<MatchCard>,
+    match_layer: Option<Layer>,
 }
 
 fn game_bindings(cfg: &Config) -> Vec<(i32, String)> {
@@ -591,6 +632,11 @@ impl Overlay {
             relics,
             relic_layer: None,
             relic_key: String::new(),
+            hud: Default::default(),
+            hud_layer: None,
+            hud_drawn: None,
+            matchup: None,
+            match_layer: None,
         }
     }
 
@@ -635,6 +681,11 @@ impl Overlay {
             self.panel_content = None;
             self.relic_layer = None;
             self.relic_key.clear();
+            self.hud = Default::default();
+            self.hud_layer = None;
+            self.hud_drawn = None;
+            self.matchup = None;
+            self.match_layer = None;
             self.follow = false;
             self.suspended = false;
             self.view = View::primary();
@@ -756,8 +807,11 @@ impl Overlay {
         self.set_badges(&[]);
         self.relic_layer = None;
         self.relic_key.clear();
+        self.hud_layer = None;
+        self.hud_drawn = None;
+        self.match_layer = None;
         self.panel = None;
-        crate::scan::OWN_WINDOWS.lock().unwrap().clear();
+        self.tell_scanner();
         if let Some(view) = next {
             self.view = view;
             self.dpi_scale = view.dpi as f32 / 96.;
@@ -943,7 +997,7 @@ impl Overlay {
             if let Some(l) = self.panel.as_mut() {
                 Self::show(l, false);
             }
-            crate::scan::OWN_WINDOWS.lock().unwrap().clear();
+            self.tell_scanner();
             return;
         };
         if self.panel.is_none() {
@@ -1075,12 +1129,176 @@ impl Overlay {
         if layer.visible != shown {
             Self::show(layer, shown);
         }
-        let mut own = crate::scan::OWN_WINDOWS.lock().unwrap();
-        own.clear();
-        if shown {
-            let (x, y, w, h) = layer.rect;
-            own.push((x as f32, y as f32, w as f32, h as f32));
+        self.tell_scanner();
+    }
+
+    /// The game window is there and in front: people read other things while it loads.
+    fn over_game(&self) -> bool {
+        capturing() || self.follow && !self.suspended && crate::world::in_front()
+    }
+
+    /// Where our own text is, so the scanner doesn't read it as the game's.
+    fn tell_scanner(&self) {
+        let layers = [&self.panel, &self.hud_layer, &self.match_layer];
+        let shown = layers.into_iter().flatten().filter(|l| l.visible).map(|l| l.rect);
+        *crate::scan::OWN_WINDOWS.lock().unwrap() = shown.map(|(x, y, w, h)| (x as f32, y as f32, w as f32, h as f32)).collect();
+    }
+
+    // ---- push or back off, and inhibitors on their way back
+
+    unsafe fn render_hud(&mut self) {
+        // the scoreboard has its relic timers in the same place
+        let vk = parse_hotkey(&self.cfg.scoreboard_key).map_or(0x09, |k| k.1);
+        let want = Some(self.hud.clone()).filter(|h| *h != Hud::default() && self.over_game() && (capturing() || !crate::world::key(vk)));
+        if want == self.hud_drawn {
+            return;
         }
+        let Some(hud) = want else {
+            if let Some(l) = self.hud_layer.as_mut() {
+                Self::show(l, false);
+            }
+            self.hud_drawn = None;
+            return self.tell_scanner();
+        };
+        if self.hud_layer.is_none() {
+            self.hud_layer = Some(self.new_layer());
+        }
+        let Some(p) = self.painter.as_mut() else { return };
+        let s = (self.view.height as f32 / 1440. * 20. * self.cfg.hud_scale).max(9.);
+        let (pad, gap) = (s * 0.6, s * 0.45);
+        let call = hud.call.as_ref().map(|(push, word, why, target)| {
+            let next = target.as_ref().map(|t| p.text(&format!("Next: {t}"), s * 0.8, DWRITE_FONT_WEIGHT_SEMI_BOLD));
+            (*push, p.text(word, s * 1.35, DWRITE_FONT_WEIGHT_BOLD), p.text(why, s * 0.95, DWRITE_FONT_WEIGHT_SEMI_BOLD), next)
+        });
+        let clocks: Vec<_> = hud
+            .inhibitors
+            .iter()
+            .map(|(ours, left)| {
+                let label = p.text(if *ours { "Your inhibitor" } else { "Their inhibitor" }, s * 0.8, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+                (*ours, *left, label, p.text(&format!("{}:{:02}", left / 60, left % 60), s, DWRITE_FONT_WEIGHT_BOLD))
+            })
+            .collect();
+        // the call, then the clocks under it
+        let (mut call_w, mut call_h) = (0., 0.);
+        if let Some((_, word, why, next)) = &call {
+            call_w = word.w + why.w.max(next.as_ref().map_or(0., |t| t.w)) + pad * 4.;
+            call_h = (why.h + next.as_ref().map_or(0., |t| t.h)).max(word.h) + s * 0.5;
+        }
+        let chip = |c: &(bool, u32, Text, Text)| c.2.w + c.3.w + pad * 2.4;
+        let clocks_w = clocks.iter().map(chip).sum::<f32>() + gap * clocks.len().saturating_sub(1) as f32;
+        let clocks_h = clocks.first().map_or(0., |c| c.3.h + s * 0.25);
+        let between = if call_h > 0. && clocks_h > 0. { gap } else { 0. };
+        let (w, h) = (call_w.max(clocks_w).ceil() + 2., (call_h + between + clocks_h).ceil() + 2.);
+        let (vw, vh) = (self.view.width as f32, self.view.height as f32);
+        let x = (self.cfg.hud_x * vw - w / 2.).clamp(0., (vw - w).max(0.));
+        let y = (self.cfg.hud_y * vh).clamp(0., (vh - h).max(0.));
+        let layer = self.hud_layer.as_mut().unwrap();
+        Self::present(p, layer, self.view.x + x as i32, self.view.y + y as i32, w as i32, h as i32, |p| {
+            if let Some((push, word, why, next)) = &call {
+                let ink = if *push { [0x4a, 0xde, 0x80] } else { [0xf8, 0x71, 0x71] };
+                let x = (w - call_w) / 2.;
+                p.fill(x, 1., call_w, call_h, s * 0.35, BG, 0.92);
+                p.fill(x, 1., word.w + pad * 2., call_h, s * 0.35, ink, 1.);
+                p.draw(word, x + pad, 1. + (call_h - word.h) / 2., [0x0b, 0x10, 0x17]);
+                let left = x + word.w + pad * 3.;
+                let top = 1. + (call_h - why.h - next.as_ref().map_or(0., |t| t.h)) / 2.;
+                p.draw(why, left, top, FG);
+                if let Some(t) = next {
+                    p.draw(t, left, top + why.h, DIM);
+                }
+            }
+            let mut x = (w - clocks_w) / 2.;
+            let y = 1. + call_h + between;
+            for c in &clocks {
+                let (ours, left, label, time) = c;
+                let side = if *ours { [0x3a, 0xa0, 0xff] } else { [0xff, 0x5a, 0x5a] };
+                p.fill(x, y, chip(c), clocks_h, s * 0.3, BG, 0.92);
+                p.fill(x, y, s * 0.2, clocks_h, s * 0.1, side, 1.);
+                p.draw(label, x + pad, y + (clocks_h - label.h) / 2., DIM);
+                p.draw(time, x + pad * 1.6 + label.w, y + (clocks_h - time.h) / 2., if *left <= 20 { [0xf5, 0xc5, 0x18] } else { FG });
+                x += chip(c) + gap;
+            }
+        });
+        if !layer.visible {
+            Self::show(layer, true);
+        }
+        self.hud_drawn = Some(hud);
+        self.tell_scanner();
+    }
+
+    // ---- both teams, while the game loads
+
+    unsafe fn render_matchup(&mut self) {
+        let Some(m) = self.matchup.clone().filter(|_| self.over_game()) else {
+            if self.match_layer.take().is_some() {
+                self.tell_scanner();
+            }
+            return;
+        };
+        if self.match_layer.is_some() {
+            return; // it doesn't change
+        }
+        self.match_layer = Some(self.new_layer());
+        let Some(p) = self.painter.as_mut() else { return };
+        let (vw, vh) = (self.view.width as f32, self.view.height as f32);
+        let s = (vh / 1440. * 19. * self.cfg.panel_scale).max(10.);
+        // beside the players' cards, not over them
+        let w = (vw * 0.155).clamp(s * 10., s * 17.).ceil();
+        let (pad, room) = (s * 0.9, w - s * 1.8);
+        let head = p.text("Your draft", s * 0.95, DWRITE_FONT_WEIGHT_BOLD);
+        let chance = m.chance.map(|c| {
+            let big = p.text(&format!("{:.0}%", c * 100.), s * 2.6, DWRITE_FONT_WEIGHT_BOLD);
+            (c as f32, big, p.block("to win, going by the champions alone", s * 0.78, DWRITE_FONT_WEIGHT_SEMI_BOLD, room))
+        });
+        let damage = m.physical.map(|a| {
+            let line = format!("Their damage: {a}% physical, {}% magic", 100 - a);
+            (a as f32 / 100., p.block(&line, s * 0.8, DWRITE_FONT_WEIGHT_SEMI_BOLD, room))
+        });
+        let tips: Vec<_> = m.tips.iter().map(|t| p.block(t, s * 0.85, DWRITE_FONT_WEIGHT_NORMAL, room - s * 0.7)).collect();
+        let (bar, gap) = (s * 0.4, s * 0.55);
+        let mut h = pad * 2. + head.h;
+        h += chance.as_ref().map_or(0., |(_, big, sub)| big.h + bar + s * 0.35 + sub.h);
+        h += damage.as_ref().map_or(0., |(_, t)| gap + t.h + s * 0.25 + bar);
+        h += tips.iter().map(|t| t.h + gap).sum::<f32>();
+        let h = h.ceil();
+        let (x, y) = ((vw * 0.006) as i32, ((vh - h) / 2.).max(0.) as i32);
+        let layer = self.match_layer.as_mut().unwrap();
+        Self::present(p, layer, self.view.x + x, self.view.y + y, w as i32, h as i32, |p| {
+            p.fill(0.5, 0.5, w - 1., h - 1., 8., BG, 0.94);
+            let mut y = pad;
+            p.draw(&head, pad, y, DIM);
+            y += head.h;
+            let split = |p: &Painter, y: f32, share: f32, a: [u8; 3], b: [u8; 3]| {
+                let cut = (room - 3.) * share.clamp(0.02, 0.98);
+                p.fill(pad, y, cut, bar, bar / 2., a, 1.);
+                p.fill(pad + cut + 3., y, room - 3. - cut, bar, bar / 2., b, 1.);
+            };
+            if let Some((c, big, sub)) = &chance {
+                p.draw(big, pad, y, FG);
+                y += big.h;
+                split(p, y, *c, [0x4a, 0xde, 0x80], [0x2a, 0x33, 0x40]);
+                y += bar + s * 0.35;
+                p.draw(sub, pad, y, DIM);
+                y += sub.h;
+            }
+            if let Some((share, t)) = &damage {
+                y += gap;
+                p.draw(t, pad, y, FG);
+                y += t.h + s * 0.25;
+                split(p, y, *share, [0xf0, 0x9a, 0x5a], [0x6f, 0x9c, 0xff]);
+                y += bar;
+            }
+            for t in &tips {
+                y += gap;
+                p.fill(pad, y + s * 0.12, 3., t.h - s * 0.24, 1.5, [0x5e, 0xe7, 0xfb], 1.);
+                p.draw(t, pad + s * 0.7, y, FG);
+                y += t.h;
+            }
+        });
+        if !layer.visible {
+            Self::show(layer, true);
+        }
+        self.tell_scanner();
     }
 
     // ---- heal relic timers, on the minimap over each relic
@@ -1198,6 +1416,8 @@ impl Overlay {
                 self.game_keys = keys;
                 self.cfg = *cfg;
                 self.render_panel();
+                self.hud_drawn = None;
+                self.render_hud();
             }
             // Ignore any final scanner results queued just as the game ended.
             _ if self.activity != Activity::Mayhem => {}
@@ -1210,6 +1430,16 @@ impl Overlay {
                 if !self.suspended {
                     self.set_badges(&b);
                 }
+            }
+            OverlayCmd::Hud(h) => {
+                self.hud = h;
+                self.render_hud();
+            }
+            OverlayCmd::Matchup(m) => {
+                self.sync_view();
+                self.matchup = m;
+                self.match_layer = None;
+                self.render_matchup();
             }
             OverlayCmd::Panel(c) => {
                 self.panel_content = c;
@@ -1299,10 +1529,14 @@ unsafe fn run(cfg: Config, rx: Receiver<OverlayCmd>, tid: Arc<AtomicU32>, relics
                 }
                 _ => {}
             },
-            WM_TIMER if msg.wParam.0 == ov.relic_timer => ov.render_relics(),
+            WM_TIMER if msg.wParam.0 == ov.relic_timer => {
+                ov.render_relics();
+                ov.render_hud();
+                ov.render_matchup();
+            }
             WM_TIMER if msg.wParam.0 == ov.raise_timer => {
                 // borderless games can push themselves above us; reassert topmost
-                for l in ov.badges.iter().chain(ov.panel.iter()).chain(ov.relic_layer.iter()) {
+                for l in ov.badges.iter().chain([&ov.panel, &ov.relic_layer, &ov.hud_layer, &ov.match_layer].into_iter().flatten()) {
                     if l.visible {
                         Overlay::raise(l);
                     }
