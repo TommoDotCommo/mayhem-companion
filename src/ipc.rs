@@ -25,6 +25,8 @@ pub struct Snapshot {
     #[serde(default)]
     pub update_status: String,
     #[serde(default)]
+    pub update_ready: String,
+    #[serde(default)]
     pub mastery: std::collections::HashMap<u32,u32>,
     #[serde(default)]
     pub history_account: String,
@@ -87,6 +89,11 @@ pub fn send(msg: &ToCompanion) {
     }
 }
 
+/// Is the companion window open?
+pub fn connected() -> bool {
+    SERVER.get().is_some_and(|s| s.conn.lock().unwrap().is_some())
+}
+
 fn snapshot(shared: &SharedRef) -> Snapshot {
     let s = shared.read().unwrap();
     Snapshot {
@@ -98,6 +105,7 @@ fn snapshot(shared: &SharedRef) -> Snapshot {
         last_champ: s.last_champ,
         status: s.status.clone(),
         update_status: s.update_status.clone(),
+        update_ready: s.update_ready.clone(),
         mastery: s.mastery.clone(),
         history_account: s.history_account.clone(),
         history_revision: s.history_revision,
@@ -142,12 +150,19 @@ pub fn serve(shared: SharedRef, tx: Sender<crate::engine::Msg>) {
                 log::info!("companion connected");
                 send(&ToCompanion::Snapshot(snapshot(&srv.shared)));
                 let tx = tx.clone();
+                let own = srv.clone();
                 std::thread::spawn(move || {
+                    let peer = reader.peer_addr().ok();
                     for line in BufReader::new(reader).lines() {
                         let Ok(line) = line else { break };
                         if let Ok(ToService::Cmd(cmd)) = serde_json::from_str(&line) {
                             let _ = tx.send(crate::engine::Msg::Ui(cmd));
                         }
+                    }
+                    // a newer companion may have taken the place already
+                    let mut conn = own.conn.lock().unwrap();
+                    if conn.as_ref().is_some_and(|c| c.peer_addr().map_or(true, |a| Some(a) == peer)) {
+                        *conn = None;
                     }
                     log::info!("companion disconnected");
                 });
@@ -229,6 +244,7 @@ pub fn connect(shared: SharedRef, cmds: Receiver<crate::engine::Msg>) {
                             s.last_champ = snap.last_champ;
                             s.status = snap.status;
                             s.update_status = snap.update_status;
+                            s.update_ready = snap.update_ready;
                             s.mastery = snap.mastery;
                             s.history_account = snap.history_account;
                             s.history_revision = snap.history_revision;

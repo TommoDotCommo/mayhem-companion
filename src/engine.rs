@@ -612,6 +612,14 @@ impl Engine {
                 self.on_phase(phase);
                 return;
             }
+            UiCmd::InstallUpdate => {
+                if matches!(self.phase.as_str(), "ChampSelect" | "GameStart" | "InProgress" | "Reconnect") {
+                    self.status("The update can be installed after this match");
+                } else {
+                    crate::updates::install_now(&self.shared);
+                }
+                return;
+            }
             UiCmd::Rescan => {
                 if self.in_game() && self.cfg.scan_cards {
                     let mut c = self.scan.lock().unwrap();
@@ -745,6 +753,7 @@ impl Engine {
             | UiCmd::Rescan
             | UiCmd::ReloadSettings
             | UiCmd::CheckUpdates
+            | UiCmd::InstallUpdate
             | UiCmd::RefreshData
             | UiCmd::SyncHistory => unreachable!(),
             UiCmd::Reroll => {

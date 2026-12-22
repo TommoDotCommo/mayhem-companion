@@ -185,7 +185,7 @@ pub fn focus_companion() {
     }
 }
 
-fn quit() -> ! {
+pub fn quit() -> ! {
     log::info!("quit");
     crate::ipc::send(&crate::ipc::ToCompanion::Close);
     unsafe {

@@ -208,6 +208,8 @@ pub struct Shared {
     pub last_champ: Option<u32>,
     pub status: String,
     pub update_status: String,
+    /// The version waiting to be installed, if any.
+    pub update_ready: String,
     pub mastery: std::collections::HashMap<u32, u32>,
     pub history_account: String,
     pub history_revision: u64,
@@ -242,6 +244,7 @@ pub enum UiCmd {
     Correct { start: f64, index: usize, id: u32 },
     ReloadSettings,
     CheckUpdates,
+    InstallUpdate,
     RefreshData,
     SyncHistory,
     ImportBuild { champ: u32, cluster: usize },

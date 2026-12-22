@@ -225,6 +225,22 @@ impl App {
 
             let bounds = text_at(ui, pos2(gear.left() - 12., y), Align2::RIGHT_CENTER, status, semi(12.5), DIM);
             ui.painter().circle_filled(pos2(bounds.left() - 10., y), 3.5, if online { GOOD } else { FAINT });
+            let ready = self.shared.read().unwrap().update_ready.clone();
+            let mut edge = bounds.left();
+            if !ready.is_empty() && !live {
+                let label = "Update";
+                let w = ui.painter().layout_no_wrap(label.into(), semi(13.5), BG).size().x + 24.;
+                let area = Rect::from_center_size(pos2(bounds.left() - 30. - w / 2., y), vec2(w, 30.));
+                let resp = ui.interact(area, ui.id().with("update"), Sense::click()).on_hover_cursor(hand);
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+                ui.painter().rect_filled(area, 7., if resp.hovered() || resp.has_focus() { TEXT } else { ACCENT });
+                text_at(ui, area.center(), Align2::CENTER_CENTER, label, semi(13.5), BG);
+                if resp.on_hover_text(format!("Restart and install {ready}. It takes a few seconds.")).clicked() {
+                    let _ = self.tx.send(Msg::Ui(UiCmd::InstallUpdate));
+                    self.notify("Restarting to update");
+                }
+                edge = area.left();
+            }
             let mut details = meta
                 .map(|m| format!("{status}\nPatch {}, {} games", m.patch_prefix, games(m.patch_changes.current_games)))
                 .unwrap_or(status.into());
@@ -234,7 +250,7 @@ impl App {
             }
             ui.interact(bounds, ui.id().with("status"), Sense::hover()).on_hover_text(details);
 
-            let end = bounds.left() - 28.;
+            let end = edge - if ready.is_empty() || live { 28. } else { 16. };
             let w = (end - left - 14.).min(300.);
             if w > 60. && meta.is_some() {
                 let find = Rect::from_min_max(pos2(end - w, y - CONTROL / 2.), pos2(end, y + CONTROL / 2.));

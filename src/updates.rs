@@ -10,6 +10,10 @@ use std::time::Duration;
 
 const RELEASE: &str = "https://api.github.com/repos/TommoDotCommo/mayhem-companion/releases/latest";
 const DOWNLOAD: &str = "https://github.com/TommoDotCommo/mayhem-companion/releases/download/";
+const CHECK: Duration = Duration::from_secs(6 * 3600);
+/// How often to look for a quiet moment while an update waits.
+const RETRY: Duration = Duration::from_secs(600);
+static WATCH: std::sync::OnceLock<std::thread::Thread> = std::sync::OnceLock::new();
 static CHECKING: AtomicBool = AtomicBool::new(false);
 #[derive(Serialize, Deserialize)]
 struct Pending {
@@ -25,8 +29,31 @@ fn newer(tag: &str) -> bool {
     };
     version.pre.is_empty() && version > semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap()
 }
+fn folder() -> std::path::PathBuf {
+    data_dir().join("updates")
+}
+/// A verified download waiting to be installed.
+fn staged(dir: &std::path::Path) -> Option<Pending> {
+    let pending: Pending = serde_json::from_slice(&std::fs::read(dir.join("pending.json")).ok()?).ok()?;
+    (newer(&pending.version) && hash(&std::fs::read(dir.join("pending.exe")).ok()?) == pending.hash).then_some(pending)
+}
+/// Why the last install failed, until one works.
+pub fn last_error() -> Option<String> {
+    let bytes = std::fs::read(folder().join("install-error.txt")).ok()?;
+    // Windows PowerShell writes UTF-16
+    let text = if bytes.starts_with(&[0xff, 0xfe]) {
+        String::from_utf16_lossy(&bytes[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>())
+    } else {
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+    text.lines().map(str::trim).find(|l| !l.is_empty()).map(String::from)
+}
 fn status(shared: &SharedRef, message: String) {
-    shared.write().unwrap().update_status = message;
+    let ready = staged(&folder()).map(|p| p.version).unwrap_or_default();
+    let mut s = shared.write().unwrap();
+    s.update_status = message;
+    s.update_ready = ready;
+    drop(s);
     repaint();
 }
 pub fn check_async(shared: SharedRef) {
@@ -38,6 +65,9 @@ pub fn check_async(shared: SharedRef) {
         let result = check();
         status(&shared, result.unwrap_or_else(|e| format!("App update failed: {e}")));
         CHECKING.store(false, Ordering::SeqCst);
+        if let Some(t) = WATCH.get() {
+            t.unpark();
+        }
     });
 }
 fn check() -> Result<String, String> {
@@ -67,11 +97,15 @@ fn check() -> Result<String, String> {
         .and_then(|s| s.strip_prefix("sha256:"))
         .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
         .ok_or("Release has no SHA-256 digest")?;
+    let ready = format!("{tag} is ready to install.");
+    if staged(&folder()).is_some_and(|p| p.version == tag && p.hash == expected.to_ascii_lowercase()) {
+        return Ok(ready);
+    }
     let bytes = crate::net::get_bytes(url)?;
     if Some(bytes.len() as u64) != asset["size"].as_u64() || hash(&bytes) != expected.to_ascii_lowercase() || !bytes.starts_with(b"MZ") {
         return Err("Downloaded executable failed verification".into());
     }
-    let dir = data_dir().join("updates");
+    let dir = folder();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     // Remove the marker first: an interrupted write must never install a partial download.
     let _ = std::fs::remove_file(dir.join("pending.json"));
@@ -81,15 +115,52 @@ fn check() -> Result<String, String> {
         hash: expected.to_ascii_lowercase(),
     };
     std::fs::write(dir.join("pending.json"), serde_json::to_vec(&pending).unwrap()).map_err(|e| e.to_string())?;
-    Ok(format!("{tag} downloaded. Quit from the tray and reopen to install."))
+    Ok(ready)
 }
 pub fn start(shared: SharedRef) {
-    std::thread::spawn(move || loop {
-        if crate::runtime::automatic_updates(&Config::load()) {
-            check_async(shared.clone());
+    std::thread::spawn(move || {
+        let _ = WATCH.set(std::thread::current());
+        let mut next = std::time::Instant::now();
+        loop {
+            let automatic = crate::runtime::automatic_updates(&Config::load());
+            if std::time::Instant::now() >= next {
+                next = std::time::Instant::now() + CHECK;
+                if automatic {
+                    check_async(shared.clone());
+                }
+            }
+            let ready = !shared.read().unwrap().update_ready.is_empty();
+            if ready && automatic && idle(&shared) && last_error().is_none() && install_pending(true) {
+                log::info!("restarting to update");
+                crate::overlay::quit();
+            }
+            let rest = next.saturating_duration_since(std::time::Instant::now());
+            std::thread::park_timeout(if ready { rest.min(RETRY) } else { rest }); // a finished check wakes it
         }
-        std::thread::sleep(Duration::from_secs(6 * 3600));
     });
+}
+/// True once after the app has changed version. The first run ever only takes note.
+pub fn just_updated() -> bool {
+    let (file, now) = (data_dir().join("last-version.txt"), env!("CARGO_PKG_VERSION"));
+    let before = std::fs::read_to_string(&file).ok();
+    if before.as_deref() != Some(now) {
+        let _ = std::fs::write(file, now);
+    }
+    before.is_some_and(|v| v != now)
+}
+/// Nobody would notice a restart.
+fn idle(shared: &SharedRef) -> bool {
+    shared.read().unwrap().client == crate::state::Client::NotRunning
+        && !crate::ipc::connected()
+        && !crate::runtime::PAUSED.load(Ordering::Relaxed)
+}
+/// The button in the companion: install now and open the window again.
+pub fn install_now(shared: &SharedRef) {
+    if install_pending(false) {
+        log::info!("restarting to update");
+        crate::overlay::quit();
+    }
+    status(shared, "There's no update to install. Check for app updates again.".into());
 }
 fn ps_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
@@ -117,6 +188,7 @@ try {{
     try {{ Move-Item -LiteralPath $replacement -Destination $target -Force }}
     catch {{ Move-Item -LiteralPath $backup -Destination $target -Force; throw }}
     Remove-Item -LiteralPath $source -Force
+    Remove-Item -LiteralPath {error} -Force -ErrorAction SilentlyContinue
 }} catch {{ $_ | Out-File -LiteralPath {error} }}
 Remove-Item -LiteralPath {marker} -Force -ErrorAction SilentlyContinue
 Start-Process -FilePath $target {args}
@@ -135,7 +207,7 @@ Start-Process -FilePath $target {args}
 /// The old executable is backed up and restored if replacing it fails.
 pub fn install_pending(background: bool) -> bool {
     let install = || -> Result<(), String> {
-        let dir = data_dir().join("updates");
+        let dir = folder();
         let marker = dir.join("pending.json");
         let pending: Pending = serde_json::from_slice(&std::fs::read(&marker).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         if !newer(&pending.version) {
@@ -182,6 +254,17 @@ mod tests {
         assert!(!newer("v0.1.0"));
         assert!(!newer("bad"));
         assert_eq!(ps_quote("Tom's folder"), "'Tom''s folder'");
+        let dir = std::env::temp_dir().join(format!("mayhem-staged-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stage = |version: &str, hash: String| {
+            std::fs::write(dir.join("pending.exe"), b"new").unwrap();
+            std::fs::write(dir.join("pending.json"), serde_json::to_vec(&Pending { version: version.into(), hash }).unwrap()).unwrap();
+            staged(&dir).map(|p| p.version)
+        };
+        assert_eq!(stage("v99.0.0", hash(b"new")).as_deref(), Some("v99.0.0"));
+        assert_eq!(stage("v99.0.0", hash(b"cut short")), None);
+        assert_eq!(stage("v0.1.0", hash(b"new")), None);
+        std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(hash(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     }
 }

@@ -141,17 +141,21 @@ impl App {
         changed |= toggle(ui, &panel, "Closes when you respawn, and stays out of the way of augment cards.", &mut c.panel_on_death);
         let kit = "Loads ARAMKit's public page for your champion. Only shown when it's for the same patch.";
         changed |= toggle(ui, "Skill order and win rates from ARAMKit", kit, &mut c.aramkit);
-        section(ui, "Party");
-        let about = "Friends in your League party who turn this on too see each other's champion, offers and picks. They're encrypted on your PC, and no names are sent.";
-        changed |= toggle(ui, "Share augments with my party", about, &mut c.share_with_party);
-        if c.share_with_party {
-            let field = |ui: &mut Ui| {
-                let hint = if crate::squad::RELAY.is_empty() { "wss://..." } else { "Built in" };
-                changed |= ui.add(egui::TextEdit::singleline(&mut c.party_server).hint_text(hint).desired_width(280.)).lost_focus();
-            };
-            row(ui, "Party server", field);
-            if c.party_server.trim().is_empty() && crate::squad::RELAY.is_empty() {
-                hint(ui, "Sharing needs a server address. Everyone in the party has to use the same one.");
+        // hidden until there is a relay to use
+        let party = !crate::squad::RELAY.is_empty() || c.share_with_party || !c.party_server.is_empty();
+        if party {
+            section(ui, "Party");
+            let about = "Friends in your League party who turn this on too see each other's champion, offers and picks. They're encrypted on your PC, and no names are sent.";
+            changed |= toggle(ui, "Share augments with my party", about, &mut c.share_with_party);
+            if c.share_with_party {
+                let field = |ui: &mut Ui| {
+                    let hint = if crate::squad::RELAY.is_empty() { "wss://..." } else { "Built in" };
+                    changed |= ui.add(egui::TextEdit::singleline(&mut c.party_server).hint_text(hint).desired_width(280.)).lost_focus();
+                };
+                row(ui, "Party server", field);
+                if c.party_server.trim().is_empty() && crate::squad::RELAY.is_empty() {
+                    hint(ui, "Sharing needs a server address. Everyone in the party has to use the same one.");
+                }
             }
         }
         section(ui, "Screens");
@@ -207,13 +211,16 @@ impl App {
 
     fn set_updates(&mut self, ui: &mut Ui) -> bool {
         let mut changed = false;
-        let app = "Checks at launch and every six hours. Quit from the tray and reopen to install one.";
+        let app = "Checks at launch and every six hours. Installs by itself while League and this window are closed.";
         changed |= toggle(ui, "Download app updates", app, &mut self.cfg.auto_update_app);
         let data = format!("Refreshes every {} hours. The last download keeps working offline.", self.cfg.cache_hours);
         changed |= toggle(ui, "Refresh statistics", &data, &mut self.cfg.auto_update_data);
         ui.horizontal(|ui| {
             if ui.button("Check for app updates").clicked() {
                 let _ = self.tx.send(Msg::Ui(UiCmd::CheckUpdates));
+            }
+            if ui.button("What's new").on_hover_text("Opens this version's notes on GitHub").clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(concat!("https://github.com/TommoDotCommo/mayhem-companion/releases/tag/v", env!("CARGO_PKG_VERSION"))));
             }
             if ui.button("Refresh statistics now").clicked() {
                 self.data.load_async("refresh".into(), |d| d.refresh(), repaint);
@@ -224,6 +231,9 @@ impl App {
         let status = self.shared.read().unwrap().update_status.clone();
         if !status.is_empty() {
             ui.label(status);
+        }
+        if let Some(e) = crate::updates::last_error() {
+            ui.colored_label(BAD, format!("The last update couldn't be installed: {e}"));
         }
         if let Some(e) = self.data.load_error("refresh") {
             ui.colored_label(BAD, format!("Couldn't refresh statistics: {e}"));

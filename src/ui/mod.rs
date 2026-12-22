@@ -297,6 +297,9 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if !self.placed {
             self.placed = true;
+            if crate::updates::just_updated() {
+                self.notify(concat!("Updated to ", env!("CARGO_PKG_VERSION"), ". What's new is under Settings, Updates and data."));
+            }
             if let Some(hwnd) = placement::own_window(crate::overlay::COMPANION_TITLE) {
                 placement::restore(hwnd);
                 placement::move_to(hwnd,&self.cfg.companion_monitor);
