@@ -7,6 +7,7 @@ mod history;
 mod lab;
 mod insights;
 mod placement;
+mod practice;
 mod settings;
 mod widgets;
 
@@ -98,6 +99,7 @@ pub struct App {
     was_live:bool,
     report_id: Option<u64>,
     results: history::Results,
+    practice: practice::Practice,
     goals: challenges::Goals,
     tracked_challenge: Option<u64>,
     preview_champ: Option<u32>,
@@ -148,6 +150,7 @@ impl App {
             was_live:false,
             report_id: None,
             results: Default::default(),
+            practice: Default::default(),
             goals: Default::default(),
             tracked_challenge: None,
             preview_champ: None,
@@ -398,6 +401,30 @@ impl App {
                         }
                     }
                 });
+            });
+            let traps: Vec<_> = detail.single_items.popular_bad.iter().filter_map(|c| Some((c.items.first()?.id, c))).take(6).collect();
+            if !traps.is_empty() {
+                section(ui, "POPULAR BUT BELOW AVERAGE");
+                card(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        for (id, c) in &traps {
+                            self.item_icon(ui, meta, *id, 38.0, Some((c.wr, c.pick)), base);
+                            ui.label(RichText::new(format!("{}\n{:.0}% buy it", meta.item_name(*id), c.pick * 100.)).font(reg(12.)).color(DIM));
+                            ui.add_space(10.);
+                        }
+                    });
+                    ui.small("Games with these items win less than this champion's average. Some of that is players buying them when already behind.");
+                });
+            }
+            ui.add_space(10.0);
+            ui.horizontal_wrapped(|ui| {
+                let slug = norm(&info.alias);
+                ui.hyperlink_to("Data: AramMeta", format!("https://arammeta.com/en/champions/{slug}/?ref=mayhem-companion"));
+                ui.label(RichText::new("·").color(FAINT));
+                let kit = if info.alias == "MonkeyKing" { "wukong".into() } else { slug };
+                ui.hyperlink_to("High-bracket stats on ARAMKit", format!("https://aramkit.com/en-US/champions/{kit}?dataset=high"))
+                    .on_hover_text("Opens your browser. ARAMKit only publishes its high-bracket numbers on its own site.");
             });
             ui.add_space(16.0);
         });
@@ -812,6 +839,37 @@ impl App {
             if presets>0 { r.reasons.push(format!("Matching presets   {presets}")); }
             Some(r)
         };
+        // A swap keeps the same five champions, so only your own record and mastery change.
+        let comfort = |cid: u32| {
+            let mut p = crate::insights::Recommendation::default();
+            let global = meta.champs.get(&cid.to_string()).map(|c| c.wr).unwrap_or(0.5);
+            crate::insights::personalize(&mut p, records.get(&cid).copied().unwrap_or_default(), global, levels.get(&cid).copied());
+            p
+        };
+        let gain = |cid: u32| comfort(cid).score - comfort(cs.my_champ).score;
+        for t in cs.trades.iter().filter(|t| t.state == "RECEIVED") {
+            card(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new("Swap offered").font(bold(12.)).color(PINK));
+                ui.label(RichText::new(format!("Their {} for your {}", meta.champ_name(t.champ), meta.champ_name(cs.my_champ))).font(semi(14.5)));
+                let g = gain(t.champ);
+                let (text, color) = match g {
+                    g if g >= 0.05 => (format!("{g:+.1} for you, from your record and mastery"), GOOD),
+                    g if g <= -0.05 => (format!("{g:+.1} for you, from your record and mastery"), BAD),
+                    _ => ("About even, from your record and mastery".into(), DIM),
+                };
+                ui.label(RichText::new(text).font(reg(12.5)).color(color));
+                ui.small(comfort(t.champ).reasons.join("  ·  "));
+                ui.horizontal(|ui| {
+                    for (act, label) in [(TradeAct::Accept, "Accept"), (TradeAct::Decline, "Decline")] {
+                        if ui.button(label).clicked() {
+                            let _ = self.tx.send(Msg::Ui(UiCmd::Trade { id: t.id, act }));
+                        }
+                    }
+                });
+            });
+            ui.add_space(8.);
+        }
         ui.horizontal(|ui|{
             ui.label(RichText::new("Your pick").font(bold(19.)));
             if let Some(n)=cs.rerolls{
@@ -884,7 +942,20 @@ impl App {
             ui.label(RichText::new("Your team").font(bold(18.)).color(ACCENT));
             ui.add_space(2.0);
             for cid in cs.teammates.clone() {
-                if self.champ_row(ui, meta, cid, 42.0, self.selected == Some(cid), None).clicked() {
+                let swap = cs.trades.iter().find(|t| t.champ == cid && matches!(t.state.as_str(), "AVAILABLE" | "SENT"));
+                let open = ui.horizontal(|ui| {
+                    let room = ui.available_width() - if swap.is_some() { 78. } else { 0. };
+                    let row = ui.allocate_ui(vec2(room, 42.), |ui| self.champ_row(ui, meta, cid, 42.0, self.selected == Some(cid), None)).inner;
+                    if let Some(t) = swap {
+                        let (act, label) = if t.state == "SENT" { (TradeAct::Cancel, "Cancel") } else { (TradeAct::Request, "Swap") };
+                        let hint = format!("Ask for this champion · {:+.1} for you, from your record and mastery", gain(cid));
+                        if ui.button(label).on_hover_text(if act == TradeAct::Cancel { "Withdraw your swap request" } else { &hint }).clicked() {
+                            let _ = self.tx.send(Msg::Ui(UiCmd::Trade { id: t.id, act }));
+                        }
+                    }
+                    row.clicked()
+                });
+                if open.inner {
                     self.selected = Some(cid);
                     self.tab = Tab::Champions;
                 }
@@ -901,48 +972,6 @@ impl App {
         if let Some(cid) = g.champ {
             self.champ_row(ui, meta, cid, 50.0, true, Some((format!("Lv {}", g.level), DIM)));
         }
-        ui.add_space(6.0);
-        ui.label(RichText::new(format!("Next augment: pick {}", g.round)).font(semi(13.5)));
-        let health=self.shared.read().unwrap().scan_health.clone();
-        ui.colored_label(ACCENT,&health.summary);
-        if ui.button(format!("Rescan cards · {}",self.cfg.rescan_hotkey)).clicked(){let _=self.tx.send(Msg::Ui(UiCmd::Rescan));}
-        if !health.inferred.is_empty(){
-            ui.collapsing("Correct inferred picks",|ui|{
-                ui.text_edit_singleline(&mut self.lab.correction);
-                for (index,id) in health.inferred.iter().enumerate(){
-                    let name=id.map(|id|crate::combos::name(meta,id)).unwrap_or("Unknown".into());
-                    egui::ComboBox::from_id_salt(("correct",index)).selected_text(format!("R{} · {name}",index+1)).show_ui(ui,|ui|{
-                        let q=norm(&self.lab.correction);
-                        for row in self.aug_rows.iter().filter(|r|r.key.contains(&q)){
-                            if ui.selectable_label(Some(row.id)==*id,&row.name).clicked(){
-                                let _=self.tx.send(Msg::Ui(UiCmd::Correct{start:health.start,index,id:row.id}));
-                            }
-                        }
-                    });
-                }
-            });
-        }
-        let build = if g.build.is_empty() { "unknown".to_string() } else { g.build.join(" + ") };
-        ui.label(RichText::new(format!("Build{}: {build}", if g.build_expected { " (expected)" } else { "" })).font(reg(13.0)).color(DIM));
-        for (title, value) in &g.advice {
-            ui.add_space(4.);
-            ui.label(RichText::new(title).font(bold(12.)).color(ACCENT));
-            ui.label(value);
-        }
-        ui.collapsing("Save a visible build", |ui| {
-            for entry in &g.builds {
-                let (cid, ids) = entry;
-                let saved = self.cfg.saved_builds.contains(entry);
-                ui.horizontal_wrapped(|ui| {
-                    if ui.add_enabled(!saved, egui::Button::new(if saved { "Saved" } else { "Save" })).clicked() {
-                        self.cfg.saved_builds.push(entry.clone());
-                        self.save_preferences();
-                    }
-                    ui.strong(meta.champ_name(*cid));
-                    ui.label(ids.iter().map(|id| meta.item_name(*id)).collect::<Vec<_>>().join(" · "));
-                });
-            }
-        });
         if !cards.is_empty() {
             ui.add_space(10.0);
             ui.label(RichText::new("OFFERED NOW").font(bold(12.0)).color(DIM));
@@ -971,6 +1000,13 @@ impl App {
                             }
                         });
                     });
+                    if let Some(v) = &b.verdict {
+                        ui.horizontal_wrapped(|ui| {
+                            chip(ui, v.call.label(), BG, rgb(v.call.rgb()));
+                            ui.colored_label(DIM, &v.why);
+                        });
+                        ui.colored_label(FAINT, ["", "Low confidence", "Fair confidence", "High confidence"][v.sure.min(3) as usize]);
+                    }
                     if !b.note.is_empty() {
                         ui.label(&b.note);
                     }
@@ -986,6 +1022,72 @@ impl App {
                 ui.add_space(4.0);
             }
         }
+        ui.add_space(6.0);
+        ui.label(RichText::new(format!("Next augment: pick {}", g.round)).font(semi(13.5)));
+        let health=self.shared.read().unwrap().scan_health.clone();
+        ui.colored_label(ACCENT,&health.summary);
+        if ui.button(format!("Rescan cards · {}",self.cfg.rescan_hotkey)).clicked(){let _=self.tx.send(Msg::Ui(UiCmd::Rescan));}
+        if !health.offers.is_empty() {
+            self.correct_picks(ui, meta, &health);
+        }
+        let build = if g.build.is_empty() { "unknown".to_string() } else { g.build.join(" + ") };
+        ui.label(RichText::new(format!("Build{}: {build}", if g.build_expected { " (expected)" } else { "" })).font(reg(13.0)).color(DIM));
+        for (title, value) in &g.advice {
+            ui.add_space(4.);
+            ui.label(RichText::new(title).font(bold(12.)).color(ACCENT));
+            ui.label(value);
+        }
+        ui.collapsing("Save a visible build", |ui| {
+            for entry in &g.builds {
+                let (cid, ids) = entry;
+                let saved = self.cfg.saved_builds.contains(entry);
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add_enabled(!saved, egui::Button::new(if saved { "Saved" } else { "Save" })).clicked() {
+                        self.cfg.saved_builds.push(entry.clone());
+                        self.save_preferences();
+                    }
+                    ui.strong(meta.champ_name(*cid));
+                    ui.label(ids.iter().map(|id| meta.item_name(*id)).collect::<Vec<_>>().join(" · "));
+                });
+            }
+        });
+    }
+
+    /// Each closed offer with its cards: click the one you really took.
+    fn correct_picks(&mut self, ui: &mut Ui, meta: &Meta, health: &ScanHealth) {
+        let unsure = health.offers.iter().filter(|o| o.picked.is_none()).count();
+        let title = if unsure > 0 { format!("Your picks · {unsure} to confirm") } else { "Your picks".into() };
+        egui::CollapsingHeader::new(title).id_salt("picks").default_open(true).show(ui, |ui| {
+            for (index, offer) in health.offers.iter().enumerate() {
+                let send = |id| {
+                    let _ = self.tx.send(Msg::Ui(UiCmd::Correct { start: health.start, index, id }));
+                };
+                let round = if offer.round == 0 { "Bonus".into() } else { format!("Round {}", offer.round) };
+                ui.label(RichText::new(round).font(semi(12.5)).color(if offer.picked.is_none() { WARN } else { DIM }));
+                ui.horizontal_wrapped(|ui| {
+                    for (id, _) in &offer.choices {
+                        if ui.add(egui::Button::new(crate::combos::name(meta, *id)).selected(offer.picked == Some(*id))).clicked() {
+                            send(*id);
+                        }
+                    }
+                    if let Some(id) = offer.picked.filter(|id| !offer.choices.iter().any(|c| c.0 == *id)) {
+                        let _ = ui.add(egui::Button::new(crate::combos::name(meta, id)).selected(true));
+                    }
+                    ui.menu_button("Other", |ui| {
+                        ui.text_edit_singleline(&mut self.lab.correction);
+                        let q = norm(&self.lab.correction);
+                        ScrollArea::vertical().max_height(260.).show(ui, |ui| {
+                            for row in self.aug_rows.iter().filter(|r| r.key.contains(&q)) {
+                                if ui.button(&row.name).clicked() {
+                                    send(row.id);
+                                    ui.close_menu();
+                                }
+                            }
+                        });
+                    });
+                });
+            }
+        });
     }
 
     fn sample_filter(&mut self,ui:&mut Ui){

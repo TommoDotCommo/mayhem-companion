@@ -17,6 +17,7 @@ pub struct Data {
     items: RwLock<Option<Arc<HashMap<String, DdItem>>>>,
     aug_stats: RwLock<Option<Arc<AugStatsFile>>>,
     balance: RwLock<Option<Arc<crate::balance::Balance>>>,
+    rarity: RwLock<Option<Arc<crate::odds::Published>>>,
     in_flight: Mutex<HashSet<String>>,
     failed: Mutex<HashMap<String, (Instant, String)>>,
     meta_lock: Mutex<()>,
@@ -49,6 +50,7 @@ impl Data {
             items: RwLock::new(None),
             aug_stats: RwLock::new(None),
             balance: RwLock::new(None),
+            rarity: RwLock::new(None),
             in_flight: Mutex::new(HashSet::new()),
             failed: Mutex::new(HashMap::new()),
             meta_lock: Mutex::new(()),
@@ -195,6 +197,21 @@ impl Data {
         let url = format!("https://aramkit.com/en-US/champions/{slug}");
         let html = self.fetch(&format!("aramkit-{cid}.html"), &url, Some(self.max_age.max(Duration::from_secs(43200)))).ok()?;
         crate::advisor::Reference::parse(std::str::from_utf8(&html).ok()?, patch)
+    }
+
+    /// ARAMKit's published rarity odds, or the built-in copy if its page is unreachable or changed.
+    pub fn rarity(&self, online: bool) -> Result<(), String> {
+        let page = online.then(|| {
+            let day = Some(self.max_age.max(Duration::from_secs(43200)));
+            self.fetch("aramkit-rarity.html", "https://aramkit.com/en-US/augment-rarity", day).ok()
+        });
+        let odds = page.flatten().and_then(|html| crate::odds::Published::parse(std::str::from_utf8(&html).ok()?));
+        *self.rarity.write().unwrap() = Some(Arc::new(odds.unwrap_or_default()));
+        Ok(())
+    }
+
+    pub fn rarity_cached(&self) -> Option<Arc<crate::odds::Published>> {
+        self.rarity.read().unwrap().clone()
     }
 
     pub fn aug_stats(&self) -> Result<Arc<AugStatsFile>, String> {

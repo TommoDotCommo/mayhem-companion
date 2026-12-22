@@ -79,6 +79,7 @@ pub struct Meta {
     pub ddv: String,
     pub min_games_per_pair: f64,
     pub recommendation_composition: CompositionRules,
+    pub team_score: TeamScore,
     #[serde(rename = "patchChanges")]
     pub patch_changes: PatchChanges,
 }
@@ -124,6 +125,24 @@ pub struct PatchChange {
 #[serde(default)]
 pub struct CompositionRules {
     pub lack_thresholds: HashMap<String, f64>,
+    /// Trained adjustments by team shape, e.g. "ad_front" -> "1 front|45-55% AD" -> +0.0156.
+    pub tables: HashMap<String, HashMap<String, f64>>,
+    pub table_weights: HashMap<String, f64>,
+    pub clamp: f64,
+}
+
+/// Weights of arammeta's trained team model.
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct TeamScore {
+    pub pair_logit_weight: f64,
+    pub composition_logit_weight: f64,
+}
+
+impl Default for TeamScore {
+    fn default() -> Self {
+        Self { pair_logit_weight: 6.0, composition_logit_weight: 0.75 }
+    }
 }
 
 #[derive(Debug, Default, Deserialize, Clone)]
@@ -218,6 +237,9 @@ pub struct Slot {
 pub struct Combos {
     pub top: Vec<Combo>,
     pub bot: Vec<Combo>,
+    /// Bought often, but winning less than the champion's average.
+    #[serde(rename = "popularBad")]
+    pub popular_bad: Vec<Combo>,
 }
 
 #[derive(Debug, Default, Deserialize, Clone)]

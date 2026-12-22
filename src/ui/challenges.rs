@@ -880,7 +880,7 @@ mod tests {
             meta.champs.entry(id.to_string()).or_default().name_en = format!("Champion {id}");
         }
         let meta = Arc::new(meta);
-        let session = ChampSelectState { my_champ: 2, bench: vec![1], teammates: vec![], bench_enabled: true, rerolls: None };
+        let session = ChampSelectState { my_champ: 2, bench: vec![1], teammates: vec![], bench_enabled: true, rerolls: None, trades: vec![] };
         let mut frame = |events| {
             let input =
                 RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(980., 620.))), events, ..Default::default() };

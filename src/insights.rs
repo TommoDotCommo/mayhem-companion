@@ -1,10 +1,12 @@
-//! Explainable bench ranking. Points are a heuristic, never a match win probability.
+//! Explainable bench ranking with arammeta's trained team model. It picks the winner of about 56%
+//! of games: enough to order a bench, not a match win probability.
 use crate::{
     config::Config,
     model::{champion_rating, Meta},
 };
 use std::collections::HashSet;
 
+/// One point = one percentage point of champion win rate, so every part is on the same scale.
 #[derive(Debug, Default)]
 pub struct Recommendation {
     pub score: f64,
@@ -12,6 +14,55 @@ pub struct Recommendation {
     pub synergy: f64,
     pub composition: f64,
     pub reasons: Vec<String>,
+}
+
+/// A team's shape, labelled the way the model's tables are keyed.
+struct Shape {
+    score: f64,
+    lacks: Vec<&'static str>,
+    ad_share: f64,
+}
+
+/// Partial teams are projected to five players, and count for less.
+fn shape(meta: &Meta, ids: &[u32]) -> Shape {
+    let rules = &meta.recommendation_composition;
+    let size = ids.len().max(1) as f64;
+    let team: Vec<_> = ids.iter().filter_map(|id| meta.champs.get(&id.to_string())).collect();
+    let stat = |key: &str| team.iter().filter_map(|c| c.comp.get(key)).filter(|v| v.is_finite()).sum::<f64>();
+    let count = |n: usize| match n as f64 * 5. / size {
+        n if n >= 1.5 => "2+",
+        n if n >= 0.5 => "1",
+        _ => "0",
+    };
+    let role = |tag: &str| count(team.iter().flat_map(|c| &c.tags).filter(|t| *t == tag).count());
+    let lacks: Vec<&'static str> = ["wave", "cc", "engage", "damage", "poke", "sustain", "front"]
+        .into_iter()
+        .filter(|key| rules.lack_thresholds.get(*key).is_some_and(|t| *t > 0. && stat(key) < t * (size / 5.)))
+        .collect();
+    let (physical, magic) = (stat("phys"), stat("magic"));
+    let ad_share = if physical + magic > 0. { physical / (physical + magic) } else { 0.5 };
+    let ad = match ad_share {
+        s if s < 0.35 => "<35% AD",
+        s if s < 0.45 => "35-45% AD",
+        s if s < 0.55 => "45-55% AD",
+        s if s < 0.65 => "55-65% AD",
+        _ => ">=65% AD",
+    };
+    let front = count(team.iter().filter(|c| c.comp.get("front").is_some_and(|v| *v >= 2.)).count());
+    let state = |key: &str| format!("{key} {}", if lacks.contains(&key) { "lack" } else { "ok" });
+    let score = [
+        ("ad_front", format!("{front} front|{ad}")),
+        ("poke_front", format!("{front} front|{}", state("poke"))),
+        ("wave_engage", format!("{}|{}", state("wave"), state("engage"))),
+        ("all_lacks", count(lacks.len()).to_string()),
+        ("mage_ad", format!("{}|{ad}", role("Mage"))),
+        ("marksman_ad", format!("{}|{ad}", role("Marksman"))),
+    ]
+    .iter()
+    .filter_map(|(table, key)| Some(rules.table_weights.get(*table)? * rules.tables.get(*table)?.get(key)?))
+    .sum::<f64>();
+    let clamp = if rules.clamp > 0. { rules.clamp } else { 0.05 };
+    Shape { score: score.clamp(-clamp, clamp) * ((size - 1.) / 4.).clamp(0., 1.), lacks, ad_share }
 }
 
 pub fn recommend(meta: &Meta, cfg: &Config, candidate: u32, teammates: &[u32]) -> Option<Recommendation> {
@@ -27,7 +78,7 @@ pub fn recommend(meta: &Meta, cfg: &Config, candidate: u32, teammates: &[u32]) -
         .filter(|id| **id != candidate && seen.insert(**id))
         .filter_map(|id| meta.champs.get(&id.to_string()).map(|c| (*id, c)))
         .collect();
-    let mut lifts = Vec::new();
+    let mut lifts = 0.0;
     for (id, ally) in &team {
         // Each pairing counts once; use the larger available sample if both directions exist.
         let pair = champ
@@ -38,63 +89,38 @@ pub fn recommend(meta: &Meta, cfg: &Config, candidate: u32, teammates: &[u32]) -
             .filter(|p| p.g >= meta.min_games_per_pair.max(100.0) && p.lift.is_finite())
             .max_by(|a, b| a.g.total_cmp(&b.g));
         if let Some(pair) = pair {
-            lifts.push(pair.lift.clamp(-0.025, 0.025));
-            result.reasons.push(format!(
-                "{} pairing with {} ({} games)",
-                if pair.lift >= 0.0 { "Positive" } else { "Negative" },
-                ally.name_en,
-                pair.g as u64
-            ));
+            lifts += pair.lift.clamp(-0.05, 0.05);
+            // most pairings are close to neutral: only name the ones that matter
+            if pair.lift.abs() >= 0.005 {
+                let word = if pair.lift > 0.0 { "Strong" } else { "Weak" };
+                result.reasons.push(format!("{word} with {} ({:+.1}%, {} games)", ally.name_en, pair.lift * 100.0, pair.g as u64));
+            }
         }
     }
-    if !lifts.is_empty() {
-        result.synergy = lifts.iter().sum::<f64>() / lifts.len() as f64 * 100.0;
-    }
-    if !team.is_empty() && !champ.comp.is_empty() {
-        for (key, label) in [
-            ("front", "frontline"),
-            ("engage", "engage"),
-            ("wave", "wave clear"),
-            ("cc", "crowd control"),
-            ("sustain", "sustain"),
-        ] {
-            // Only score roles when every known champion has that measurement.
-            let Some(own) = champ.comp.get(key).filter(|v| v.is_finite()) else { continue };
-            let values: Option<Vec<f64>> = team.iter().map(|(_, c)| c.comp.get(key).copied().filter(|v| v.is_finite())).collect();
-            let Some(values) = values else { continue };
-            let Some(threshold) = meta.recommendation_composition.lack_thresholds.get(key).filter(|t| **t > 0.0 && t.is_finite()) else {
-                continue;
+    if !team.is_empty() {
+        let size = (team.len() + 1) as f64;
+        // The model averages champion strength over the team and pair lift over every pair, in log
+        // odds (4 per unit of win rate near 50%). Rescale both to this champion's own points.
+        result.synergy = meta.team_score.pair_logit_weight * lifts * 50.0 / (size - 1.0);
+        let mut ids: Vec<u32> = team.iter().map(|(id, _)| *id).collect();
+        let before = shape(meta, &ids);
+        ids.push(candidate);
+        let after = shape(meta, &ids);
+        result.composition = meta.team_score.composition_logit_weight * after.score * 25.0 * size;
+        for key in before.lacks.iter().filter(|key| !after.lacks.contains(key)) {
+            let label = match *key {
+                "front" => "frontline",
+                "wave" => "wave clear",
+                "cc" => "crowd control",
+                other => other,
             };
-            let target = threshold * (team.len() + 1) as f64 / 5.0;
-            let deficit = (target - values.iter().sum::<f64>()).max(0.0);
-            let filled = own.max(0.0).min(deficit);
-            result.composition += (filled / target).min(1.0) * 0.6;
-            if filled / target >= 0.25 {
-                result.reasons.push(format!("Adds needed {label}"));
-            }
+            result.reasons.push(format!("Adds needed {label}"));
         }
-        let mix = |key: &str| -> Option<f64> {
-            Some(
-                team.iter()
-                    .map(|(_, c)| c.comp.get(key).copied().filter(|v| v.is_finite() && *v >= 0.0))
-                    .collect::<Option<Vec<_>>>()?
-                    .iter()
-                    .sum(),
-            )
-        };
-        if let (Some(physical), Some(magic), Some(cp), Some(cm)) = (mix("phys"), mix("magic"), champ.comp.get("phys"), champ.comp.get("magic")) {
-            let before_total = physical + magic;
-            let after_total = before_total + cp + cm;
-            if before_total > 0.0 && after_total > 0.0 && cp.is_finite() && cm.is_finite() && *cp >= 0.0 && *cm >= 0.0 {
-                let improvement = (physical / before_total - 0.4).abs() - ((physical + cp) / after_total - 0.4).abs();
-                result.composition += improvement.clamp(-0.25, 0.25) * 4.0;
-                if improvement > 0.05 {
-                    result.reasons.push("Balances physical and magic damage".into());
-                }
-            }
+        let off = |share: f64| (share - 0.45).abs();
+        if off(before.ad_share) - off(after.ad_share) > 0.05 {
+            result.reasons.push("Balances physical and magic damage".into());
         }
     }
-    result.composition = result.composition.clamp(-1.0, 2.5);
     result.score = result.base + result.synergy + result.composition;
     if team.is_empty() {
         result.reasons.push("Waiting for teammates; using champion strength".into());
@@ -123,18 +149,28 @@ mod tests {
         assert_eq!(recommend(&meta, &cfg, 2, &[]).unwrap().synergy, 0.0);
     }
     #[test]
-    fn gaps_and_missing_profiles_are_handled_without_inventing_data() {
+    fn team_shape_uses_the_trained_tables_and_skips_what_is_missing() {
         let meta: Meta = serde_json::from_value(json!({"champs": {
-            "1":{"g":10000,"wr":0.5,"comp":{"front":0}},
-            "2":{"g":10000,"wr":0.5,"comp":{"front":3},"pairs":[{"id":1,"g":2,"lift":0.9}]},
-            "3":{"g":10000,"wr":0.5}},"recommendation_composition":{"lack_thresholds":{"front":2}}}))
+            "1":{"g":10000,"wr":0.5,"tags":["Mage"],"comp":{"front":0,"magic":2,"phys":0}},
+            "2":{"g":10000,"wr":0.5,"tags":["Tank"],"comp":{"front":3,"magic":1,"phys":3},"pairs":[{"id":1,"g":2,"lift":0.9}]},
+            "3":{"g":10000,"wr":0.5}},
+            "recommendation_composition":{"clamp":0.05,"lack_thresholds":{"front":2},"table_weights":{"ad_front":0.5,"all_lacks":0.2},
+                "tables":{"ad_front":{"2+ front|45-55% AD":0.02,"0 front|<35% AD":-0.04},"all_lacks":{"0":0.01,"2+":-0.03}}}}))
         .unwrap();
         let cfg = Config::default();
+        // tank + mage projects to 2+ fronts, half physical, nothing lacking; two players count a quarter
         let tank = recommend(&meta, &cfg, 2, &[1]).unwrap();
-        assert!(tank.composition > 0.0);
-        assert_eq!(tank.synergy, 0.0);
-        assert_eq!(recommend(&meta, &cfg, 3, &[1]).unwrap().composition, 0.0);
+        let expected = (0.5 * 0.02 + 0.2 * 0.01) / 4.0 * 0.75 * 25.0 * 2.0;
+        assert!((tank.composition - expected).abs() < 1e-9, "{}", tank.composition);
+        assert_eq!(tank.synergy, 0.0); // two games is no sample
+        assert!(tank.reasons.iter().any(|r| r == "Adds needed frontline"));
+        assert!(tank.reasons.iter().any(|r| r.starts_with("Balances")));
+        let unknown = recommend(&meta, &cfg, 3, &[1]).unwrap();
+        assert!(unknown.composition < 0.0 && unknown.composition < tank.composition);
         assert!(recommend(&meta, &cfg, 999, &[1]).is_none());
+        // no tables (an older download): strength and pairings only
+        let bare: Meta = serde_json::from_value(json!({"champs":{"1":{"g":10,"wr":0.5},"2":{"g":10,"wr":0.5}}})).unwrap();
+        assert_eq!(recommend(&bare, &cfg, 2, &[1]).unwrap().composition, 0.0);
     }
 }
 

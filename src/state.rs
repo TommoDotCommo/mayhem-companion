@@ -28,6 +28,8 @@ pub struct Badge {
     /// (1 = highest win rate), and how many there are.
     pub rank: Option<(u32, u32)>,
     pub fit: Option<(Fit, Vec<String>)>,
+    #[serde(default)]
+    pub verdict: Option<crate::draft::Verdict>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -53,6 +55,7 @@ pub struct ScanCtl {
     pub journal: crate::advisor::Journal,
     pub review_path: Option<std::path::PathBuf>,
     pub owned: Vec<u32>,
+    pub champion: u32,
     pub enemy: crate::advisor::Opposition,
     pub goal: Vec<u32>,
     pub stars: HashMap<u32, u8>,
@@ -101,21 +104,23 @@ fn relics_file() -> std::path::PathBuf {
     crate::config::data_dir().join("relics.json")
 }
 
-pub fn save_relics(game_start: f64, ready_at: [f64; 4]) {
+pub fn save_relics(game_start: f64, ready_at: [f64; 4], margin: [f64; 4]) {
     if game_start > 0.0 {
-        let v = serde_json::json!({ "start": game_start.round(), "ready_at": ready_at });
+        let v = serde_json::json!({ "start": game_start.round(), "ready_at": ready_at, "margin": margin });
         let _ = std::fs::write(relics_file(), v.to_string());
     }
 }
 
 /// Saved relic timers, if they belong to the game that started at `game_start`.
-pub fn load_relics(game_start: f64) -> Option<[f64; 4]> {
+pub fn load_relics(game_start: f64) -> Option<([f64; 4], [f64; 4])> {
     let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(relics_file()).ok()?).ok()?;
     if (v["start"].as_f64()? - game_start).abs() >= 30.0 {
         return None;
     }
-    let a: Vec<f64> = v["ready_at"].as_array()?.iter().filter_map(|x| x.as_f64()).collect();
-    a.try_into().ok()
+    let four = |key: &str| -> Option<[f64; 4]> {
+        v[key].as_array()?.iter().filter_map(|x| x.as_f64()).collect::<Vec<_>>().try_into().ok()
+    };
+    Some((four("ready_at")?, four("margin").unwrap_or_default()))
 }
 
 impl ScanCtl {
@@ -131,6 +136,36 @@ pub struct ChampSelectState {
     pub teammates: Vec<u32>,
     pub rerolls: Option<u32>,
     pub bench_enabled: bool,
+    #[serde(default)]
+    pub trades: Vec<Trade>,
+}
+
+/// A champion swap with a teammate, as the client reports it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Trade {
+    pub id: i64,
+    pub champ: u32,
+    /// AVAILABLE (can ask), SENT, RECEIVED, ...
+    pub state: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TradeAct {
+    Request,
+    Cancel,
+    Accept,
+    Decline,
+}
+
+impl TradeAct {
+    pub fn path(self) -> &'static str {
+        match self {
+            TradeAct::Request => "request",
+            TradeAct::Cancel => "cancel",
+            TradeAct::Accept => "accept",
+            TradeAct::Decline => "decline",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -203,6 +238,7 @@ pub enum UiCmd {
     SyncHistory,
     ImportBuild { champ: u32, cluster: usize },
     SwapBench(u32),
+    Trade { id: i64, act: TradeAct },
     Reroll,
 }
 
@@ -214,12 +250,14 @@ pub type ScanRef = Arc<Mutex<ScanCtl>>;
 pub struct RelicClock {
     pub active: bool,
     pub ready_at: [f64; 4],
+    /// How far off each time could be, in seconds.
+    pub margin: [f64; 4],
     pub game_time: f64,
     pub at: Option<std::time::Instant>,
     pub my_side_blue: Option<bool>,
     /// When a slot was last marked by hotkey (for press-again-to-undo).
     pub marked: [Option<std::time::Instant>; 4],
-    pub before_mark: [f64; 4],
+    pub before_mark: [(f64, f64); 4],
     /// Minimap map area on screen (x, y, size in physical px), found by the scanner.
     pub minimap: Option<(f32, f32, f32)>,
 }
@@ -230,7 +268,7 @@ impl RelicClock {
     }
 
     pub fn start(&mut self, first_outer: f64, first_inner: f64) {
-        *self = RelicClock { active: true, ready_at: [first_inner, first_outer, first_outer, first_inner], ..*self };
+        *self = RelicClock { active: true, ready_at: [first_inner, first_outer, first_outer, first_inner], margin: [0.0; 4], ..*self };
         self.marked = [None; 4];
     }
 }
@@ -285,5 +323,7 @@ pub struct ScanHealth {
     pub last_ms: u64,
     pub summary: String,
     pub start: f64,
-    pub inferred: Vec<Option<u32>>,
+    /// This game's closed offers, for correcting picks.
+    #[serde(default)]
+    pub offers: Vec<crate::advisor::Offer>,
 }

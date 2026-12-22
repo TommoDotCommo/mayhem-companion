@@ -4,6 +4,7 @@ use crate::{collection, combos, config::Plan};
 #[derive(Default)]
 pub(super) struct Lab {
     pub plan: Plan,
+    odds: crate::odds::Scenario,
     pub query: String,
     pub category: usize,
     code: String,
@@ -35,7 +36,7 @@ impl App {
         egui::CentralPanel::default().frame(page_frame()).show(ctx, |ui| {
             page_scroll(ui, "lab", |ui| {
                 self.page_header(ui, "Build lab", "Try a build, track your collection and share a personal record.");
-                choices(ui, &mut self.lab.page, &["Planner", "Presets", "Collection", "Records"]);
+                choices(ui, &mut self.lab.page, &["Planner", "Presets", "Collection", "Records", "Odds"]);
                 if !self.lab.notice.is_empty() {
                     ui.colored_label(ACCENT, &self.lab.notice);
                 }
@@ -43,6 +44,7 @@ impl App {
                 match self.lab.page {
                     0 => self.planner(ui, meta),
                     1 => self.presets(ui, meta),
+                    4 => self.odds(ui, meta),
                     _ => self.collection(ui, meta),
                 }
             })
@@ -50,6 +52,113 @@ impl App {
         if before.0 != self.cfg.plans || before.1 != self.cfg.augment_goal {
             self.save_preferences();
         }
+    }
+
+    fn odds(&mut self, ui: &mut Ui, meta: &Meta) {
+        ui.heading("Augment odds");
+        ui.colored_label(DIM, "Your chance of being offered the augments you want, from the game's rules and published rarity odds.");
+        let p = &self.lab.plan;
+        let detail = self.data.champ_cached(p.champion);
+        if p.champion != 0 && detail.is_none() {
+            let id = p.champion;
+            self.data.load_async(format!("champ{id}"), move |d| d.champ(id).map(|_| ()), repaint);
+            ui.label("Waiting for champion samples. Choose Any champion in Planner for the full catalogue.");
+            return;
+        }
+        let targets = &p.augments;
+        if targets.is_empty() {
+            ui.label("Select up to four target augments in Planner.");
+            if ui.button("Open Planner").clicked() {
+                self.lab.category = 2;
+                self.lab.query.clear();
+                self.lab.page = 0;
+            }
+            return;
+        }
+        let Some(odds) = self.data.rarity_cached() else {
+            let online = self.cfg.aramkit;
+            self.data.load_async("rarity".into(), move |d| d.rarity(online), repaint);
+            ui.spinner();
+            return;
+        };
+        let s = &mut self.lab.odds;
+        let scope = if p.champion == 0 { "Full catalogue".into() }
+            else { format!("{} · sampled cards only", meta.champ_name(p.champion)) };
+        ui.label(format!("{scope}    /    {}", targets.iter().map(|id| combos::name(meta,*id)).collect::<Vec<_>>().join(" + ")));
+        ui.small("Each round shows three cards of one rarity. Every card rerolls once, and a card you've seen never comes back, so two targets on one screen cost you one. Rerolls stop at the first target.");
+        let mut cards: Vec<_> = meta.augs.iter().filter_map(|(key,a)| {
+            let id = key.parse::<u32>().ok()?;
+            if p.champion != 0 && !detail.as_ref()?.pool.iter().any(|x| x.id == id) { return None; }
+            Some((id, &a.name_en, RARITIES.iter().position(|r| r.0 == a.rarity)?))
+        }).collect();
+        cards.sort_by_key(|c| c.1);
+        ui.horizontal_wrapped(|ui| {
+            ui.add(egui::Slider::new(&mut s.rounds,1..=4).text("Rounds"));
+            if ui.button("Reset scenario").clicked() { *s = Default::default(); }
+        });
+        ui.collapsing("Edit pool and exclusions", |ui| {
+            ui.text_edit_singleline(&mut s.query);
+            let q = norm(&s.query);
+            ScrollArea::vertical().max_height(170.).show(ui, |ui| {
+                for &(id,name,i) in &cards {
+                    if !norm(name).contains(&q) { continue; }
+                    let mut included = !s.excluded.contains(&id);
+                    if ui.checkbox(&mut included, format!("{}   {name}",RARITIES[i].1)).changed() {
+                        if included { s.excluded.remove(&id); } else { s.excluded.insert(id); }
+                    }
+                }
+            });
+        });
+        let mut pool = [0;3];
+        let mut goals = [0;3];
+        for (id,_,i) in cards {
+            if !s.excluded.contains(&id) {
+                pool[i] += 1;
+                goals[i] += usize::from(targets.contains(&id));
+            }
+        }
+        ui.label(format!("Pool   {} prismatic   /   {} gold   /   {} silver",pool[0],pool[1],pool[2]));
+        ui.horizontal_wrapped(|ui| {
+            ui.small(format!("Rarity odds for patch {} from", odds.patch));
+            ui.hyperlink_to(RichText::new("ARAMKit").small(), "https://aramkit.com/en-US/augment-rarity");
+            ui.small("depend on the round before. Mid-game, set the rarities you've already had.");
+        });
+        egui::Grid::new("rarities").min_row_height(46.).show(ui, |ui| {
+            for label in ["Round","Rarity","Rerolls"] { ui.strong(label); }
+            ui.end_row();
+            for r in 0..s.rounds {
+                ui.label(format!("R{}",r+1));
+                let name = |k: Option<usize>| k.map_or("Not known yet", |i| RARITIES[i].1);
+                egui::ComboBox::from_id_salt(("rarity",r)).selected_text(name(s.known[r])).show_ui(ui, |ui| {
+                    for k in [None,Some(0),Some(1),Some(2)] { ui.selectable_value(&mut s.known[r], k, name(k)); }
+                });
+                ui.add(egui::DragValue::new(&mut s.rolls[r]).range(0..=3));
+                ui.end_row();
+            }
+        });
+        if goals.iter().sum::<usize>() != targets.len() {
+            ui.colored_label(WARN,"A target is excluded, missing a known rarity or absent from this sample. Check the pool or change champion.");
+            return;
+        }
+        let Some(rows) = s.project(&odds, pool, goals, true) else {
+            ui.colored_label(WARN,"Those rarities can't happen in a row, or a rarity has no cards left in the pool.");
+            return;
+        };
+        ui.separator();
+        ui.strong("Cumulative chance by round");
+        egui::Grid::new("forecast").striped(true).show(ui, |ui| {
+            for label in ["By","Any target","Full set","Set without rerolls","Prismatic","Gold","Silver"] { ui.label(label); }
+            ui.end_row();
+            for (r,(row,base)) in rows.iter().zip(s.project(&odds,pool,goals,false).unwrap()).enumerate() {
+                ui.label(format!("R{}",r+1));
+                ui.label(pct(row.any));
+                ui.colored_label(GOOD,pct(row.all));
+                ui.label(pct(base.all));
+                for v in row.rarity { ui.label(pct(v)); }
+                ui.end_row();
+            }
+        });
+        ui.small("Rarity columns show each round's chance of that rarity. Every card of a rarity is assumed equally likely. Champion samples may omit eligible cards.");
     }
 
     fn planner(&mut self, ui: &mut Ui, meta: &Meta) {
@@ -145,6 +254,14 @@ impl App {
                         }
                     });
                 }
+                for &id in &p.augments {
+                    let notes = crate::advisor::interactions(meta,p.champion,&p.augments,id,&p.items);
+                    if !notes.is_empty() {
+                        ui.label(RichText::new(combos::name(meta,id)).color(ACCENT));
+                        ui.small(notes.join("  ·  "));
+                    }
+                }
+                if !p.augments.is_empty() { ui.small("Mechanical links are possibilities. Check trigger conditions in game."); }
                 if collection::jackpot(meta,&p.augments){ui.colored_label(PINK,"Jackpot · two or more pairs");}
                 for (k,v) in combos::tracker(meta,&p.augments,&[],detail.as_ref().map(|d|d.pool.as_slice()).unwrap_or_default()){
                     ui.colored_label(DIM,format!("{k}   {v}"));
@@ -164,6 +281,27 @@ impl App {
                 });
             });
         });
+        if let (Some(detail),Some(dd)) = (self.data.champ_cached(p.champion),dd.as_ref()) {
+            let paths = crate::advisor::paths(&detail,meta,dd,&p.items,&p.augments);
+            if !paths.is_empty() {
+                ui.heading("Compare build paths");
+                ui.small("Ordered by owned items and augment fit. Stat changes compare each core with your entire draft. Costs credit components once and exclude sales.");
+                for path in paths {
+                    card(ui,|ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(&path.group.name_en).font(semi(16.)).color(ACCENT));
+                            ui.label(path.summary());
+                            if ui.add_enabled(path.core.len()<=6 && path.core!=p.items,egui::Button::new("Replace draft items")).clicked() {
+                                p.items = path.core.clone();
+                            }
+                        });
+                        ui.label(path.core.iter().map(|id|meta.item_name(*id)).collect::<Vec<_>>().join(" → "));
+                        if !path.links.is_empty() { ui.colored_label(GOOD, path.links.join(" + ")); }
+                        if !path.changes.is_empty() { ui.small(path.changes.join("   ")); }
+                    });
+                }
+            }
+        }
     }
 
     fn presets(&mut self, ui: &mut Ui, meta: &Meta) {

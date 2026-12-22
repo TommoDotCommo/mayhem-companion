@@ -48,6 +48,8 @@ pub struct Engine {
     /// Relic timers as last saved to disk (kept across a restart mid-game).
     relics_saved: [f64; 4],
     hide_panel_at: Option<Instant>,
+    /// What the overlay was last told: (dead, augment cards up).
+    death: (bool, bool),
     next_live: Instant,
     next_history: Instant,
     history_busy: Arc<AtomicBool>,
@@ -55,6 +57,9 @@ pub struct Engine {
     /// Unix seconds of the last challenge fetch (the response is large, so it's throttled).
     challenges_at: Arc<AtomicU64>,
 }
+
+/// Leads the F8 panel and the Live tab.
+const NEXT_BUY: &str = "Next buy";
 
 fn u32_of(v: &Value) -> u32 {
     v.as_u64().unwrap_or(0) as u32
@@ -83,6 +88,7 @@ impl Engine {
             picks_loaded: false,
             relics_saved: [0.0; 4],
             hide_panel_at: None,
+            death: (false, false),
             next_live: Instant::now(),
             next_history: Instant::now(),
             history_busy: Arc::new(AtomicBool::new(false)),
@@ -398,6 +404,22 @@ impl Engine {
             .unwrap_or_default();
         let teammates: Vec<u32> =
             team.iter().filter(|p| p["cellId"].as_i64() != Some(cell)).map(|p| u32_of(&p["championId"])).filter(|c| *c > 0).collect();
+        // swaps with teammates; the client has used both names for this list
+        let trades: Vec<Trade> = ["trades", "championSwaps"]
+            .iter()
+            .filter_map(|key| s[*key].as_array())
+            .flatten()
+            .filter_map(|t| {
+                let other = team.iter().find(|p| p["cellId"] == t["cellId"] && p["cellId"].as_i64() != Some(cell))?;
+                let champ = u32_of(&other["championId"]);
+                (champ > 0).then_some(Trade { id: t["id"].as_i64()?, champ, state: t["state"].as_str()?.to_string() })
+            })
+            .collect();
+        let asked = |list: &[Trade]| list.iter().filter(|t| t.state == "RECEIVED").map(|t| t.id).collect::<Vec<_>>();
+        let known = self.shared.read().unwrap().champ_select.as_ref().map(|c| asked(&c.trades)).unwrap_or_default();
+        if asked(&trades).iter().any(|id| !known.contains(id)) {
+            crate::ipc::send(&crate::ipc::ToCompanion::ShowChampSelect);
+        }
         let champ_changed = my_champ > 0 && self.imported != Some(my_champ);
         let rerolls = if champ_changed || self.shared.read().unwrap().champ_select.is_none() {
             self.rerolls()
@@ -407,7 +429,7 @@ impl Engine {
         {
             let mut sh = self.shared.write().unwrap();
             sh.champ_select =
-                Some(ChampSelectState { my_champ, bench, teammates, rerolls, bench_enabled: s["benchEnabled"].as_bool().unwrap_or(true) });
+                Some(ChampSelectState { my_champ, bench, teammates, rerolls, bench_enabled: s["benchEnabled"].as_bool().unwrap_or(true), trades });
             if my_champ > 0 {
                 sh.last_champ = Some(my_champ);
             }
@@ -433,6 +455,7 @@ impl Engine {
         {
             let mut c = self.scan.lock().unwrap();
             c.meta = Some(meta.clone());
+            c.champion = cid;
             c.ratings = ratings.clone();
             c.stars = self.cfg.augment_stars.clone();
             c.goal = self.cfg.augment_goal.clone();
@@ -516,6 +539,7 @@ impl Engine {
             .collect();
         let rating = champion_rating(&info, &self.cfg);
         PanelContent {
+            lead: None,
             title: info.name_en.clone(),
             subtitle: format!(
                 "Mayhem {} · {} tier · {:.1}% WR · {:.0}k games",
@@ -673,6 +697,18 @@ impl Engine {
                     self.status("Swap failed (someone else may have taken it)");
                 }
             }
+            UiCmd::Trade { id, act } => {
+                let ok = ["champion-swaps", "trades"]
+                    .iter()
+                    .any(|kind| lcu.send("POST", &format!("/lol-champ-select/v1/session/{kind}/{id}/{}", act.path()), None));
+                self.status(match (ok, act) {
+                    (true, TradeAct::Request) => "Swap requested",
+                    (true, TradeAct::Cancel) => "Swap request cancelled",
+                    (true, TradeAct::Accept) => "Swap accepted",
+                    (true, TradeAct::Decline) => "Swap declined",
+                    (false, _) => "Swap failed (the request may have expired)",
+                });
+            }
             UiCmd::Resume
             | UiCmd::Sleep { .. }
             | UiCmd::Correct { .. }
@@ -708,6 +744,7 @@ impl Engine {
             c.reference = Default::default();
             c.enemy = Default::default();
             c.owned.clear();
+            c.champion = 0;
             c.max_round = 1;
             c.build = BuildProfile::default();
         }
@@ -718,6 +755,7 @@ impl Engine {
         self.game_seen = false;
         self.picks_loaded = false;
         self.hide_panel_at = None;
+        self.death = (false, false);
         self.data.release_game_data();
         let idle = if let Some(until_next) = self.paused {
             if until_next {
@@ -803,7 +841,7 @@ impl Engine {
                 let start = self.scan.lock().unwrap().journal.start;
                 match crate::state::load_relics(start) {
                     Some(saved) => {
-                        r.ready_at = saved;
+                        (r.ready_at, r.margin) = saved;
                         log::info!("relic timers resumed at {game_time:.0}s");
                     }
                     None => log::info!("relic timers started at {game_time:.0}s"),
@@ -811,7 +849,7 @@ impl Engine {
             }
             if r.ready_at != self.relics_saved {
                 self.relics_saved = r.ready_at;
-                crate::state::save_relics(self.scan.lock().unwrap().journal.start, r.ready_at);
+                crate::state::save_relics(self.scan.lock().unwrap().journal.start, r.ready_at, r.margin);
             }
             r.game_time = game_time;
             r.at = Some(Instant::now());
@@ -920,7 +958,15 @@ impl Engine {
                 ));
             }
             if let Some(detail) = self.data.champ_cached(cid) {
-                if let Some(g) = advisor::route(&detail, m, &dd, &items, &journal) {
+                let taken: Vec<_> = journal.picked().collect();
+                let paths = advisor::paths(&detail, m, &dd, &items, &taken);
+                if let Some(best) = paths.first() {
+                    let g = best.group;
+                    advice.push(("Core progress".into(), best.summary()));
+                    for alt in paths.iter().skip(1).take(2) {
+                        let next = alt.core.iter().find(|id| !items.contains(id)).map(|id| m.item_name(*id)).unwrap_or_default();
+                        advice.push((format!("Alternative · {}", alt.group.name_en), format!("{}   {next}", alt.summary())));
+                    }
                     let core: Vec<_> = g.core.iter().map(|i| i.id).collect();
                     if journal.core != core {
                         let mut c = self.scan.lock().unwrap();
@@ -939,23 +985,40 @@ impl Engine {
                     advice.push((format!("Fit · {}", g.name_en), path.join(" · ")));
                     if let Some(gold) = active["currentGold"].as_f64() {
                         let route = if g.completion.is_empty() { &g.core } else { &g.completion };
-                        let costs = route
-                            .iter()
-                            .filter(|i| !items.contains(&i.id))
-                            .take(2)
-                            .filter_map(|i| {
-                                let left = advisor::remaining(&dd, i.id, &items, gold)?;
-                                let cost = if left == 0 { "affordable".into() } else { format!("~{left}g short") };
-                                Some(format!("{} ({cost})", m.item_name(i.id)))
-                            })
-                            .collect::<Vec<_>>();
-                        if !costs.is_empty() {
-                            advice.push(("Shop options".into(), costs.join(" · ")))
+                        let mut missing = route.iter().filter(|i| !items.contains(&i.id)).map(|i| i.id);
+                        let next = missing.next().and_then(|id| Some((id, advisor::remaining(&dd, id, &items, gold)?)));
+                        if let Some((id, left)) = next {
+                            let mut line = m.item_name(id);
+                            if left == 0 {
+                                line += " · you can afford it";
+                            } else {
+                                line += &format!(" · ~{left}g short");
+                                if let Some(part) = advisor::affordable_part(&dd, id, &items, gold) {
+                                    line += &format!(" · get {} now", m.item_name(part));
+                                }
+                            }
+                            advice.insert(0, (NEXT_BUY.into(), line));
+                        }
+                        if let Some(id) = missing.next() {
+                            advice.push(("Then".into(), m.item_name(id)));
                         }
                     }
                 }
             }
             let options = advisor::situational(&build, &enemy, &items, m);
+            if let Some(detail) = self.data.champ_cached(cid) {
+                // leave out anything suggested above, or already bought
+                let suggested = |name: &str| advice.iter().map(|a| &a.1).chain(&options).any(|line| line.contains(name));
+                let traps = detail.single_items.popular_bad.iter().filter_map(|c| Some((c.items.first()?.id, c)));
+                let traps: Vec<_> = traps
+                    .filter(|(id, _)| !items.contains(id) && !suggested(&m.item_name(*id)))
+                    .take(3)
+                    .map(|(id, c)| format!("{} ({:+.1}%)", m.item_name(id), c.lift * 100.))
+                    .collect();
+                if !traps.is_empty() {
+                    advice.push(("Popular but below average".into(), traps.join(" · ")));
+                }
+            }
             if !options.is_empty() {
                 advice.push(("Situational".into(), options.join(" · ")))
             }
@@ -968,7 +1031,7 @@ impl Engine {
         {
             let mut s = self.shared.write().unwrap();
             s.scan_health.start = journal.start;
-            s.scan_health.inferred = journal.offers.iter().map(|o| o.picked).collect();
+            s.scan_health.offers = journal.offers.clone();
         }
         if meta.as_ref().is_some_and(|m| crate::collection::jackpot(m, &journal.picked().collect::<Vec<_>>())) {
             advice.insert(0, ("Jackpot".into(), "Two or more inferred pairs".into()));
@@ -993,17 +1056,26 @@ impl Engine {
                     if let Some(d) = self.data.champ_cached(cid) {
                         let ratings = self.scan.lock().unwrap().ratings.clone();
                         let mut panel = self.panel(m, &d, &ratings, cid);
+                        panel.lead = new_state.advice.iter().find(|(title, _)| title == NEXT_BUY).cloned();
                         if new_state.advice.iter().any(|(title, _)| title.starts_with("Fit ·")) {
                             panel.builds.clear();
                         }
                         // Keep the overlay compact. The Live tab has every candidate pair.
                         let mut possible = 0;
+                        let mut alternatives = 0;
                         panel.builds.splice(
                             0..0,
                             new_state
                                 .advice
                                 .iter()
                                 .filter(|(title, _)| {
+                                    if title == NEXT_BUY {
+                                        return false; // it leads the panel
+                                    }
+                                    if title.starts_with("Alternative") {
+                                        alternatives += 1;
+                                        return alternatives == 1;
+                                    }
                                     if !title.starts_with("Possible") {
                                         return true;
                                     }
@@ -1018,6 +1090,14 @@ impl Engine {
                 self.shared.write().unwrap().game = Some(new_state);
                 repaint();
             }
+        }
+
+        // open the panel for the respawn wait, but never over augment cards
+        let cards = !self.shared.read().unwrap().cards.is_empty();
+        let death = (dead && self.cfg.panel_on_death, dead && self.cfg.panel_on_death && cards);
+        if death != self.death {
+            self.death = death;
+            self.overlay.send(OverlayCmd::Death { dead: death.0, cards: death.1 });
         }
 
         // without OCR, pop the panel up when an augment is due
@@ -1058,6 +1138,10 @@ impl Engine {
                 teammates: vec![pick(10), pick(70), pick(100), pick(150)],
                 rerolls: Some(2),
                 bench_enabled: true,
+                trades: vec![
+                    Trade { id: 1, champ: pick(70), state: "RECEIVED".into() },
+                    Trade { id: 2, champ: pick(100), state: "AVAILABLE".into() },
+                ],
             });
             s.status = "Demo mode".into();
         }

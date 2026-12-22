@@ -308,13 +308,13 @@ pub fn sync(dir: &Path, queues: &[i64], fetch: impl Fn(&str) -> Result<Value, St
                     game.inventory = journal.inventory;
                     game.goal = journal.goal;
                     game.offers = journal.offers;
-                    // Slot numbers must survive absent/transformed augments.
+                    // Keep empty slots: their numbers matter when an augment is absent or transformed.
                     if let Ok(personal) = personal_participant(&details, puuid, summoner) {
                         let stats = &personal["stats"];
-                        for offer in &mut game.offers {
-                            offer.recorded = stats[format!("playerAugment{}", offer.round)]
-                                .as_u64().and_then(|id| u32::try_from(id).ok()).filter(|id| *id != 0);
-                        }
+                        let slots: Vec<_> = (1..=6)
+                            .map(|i| stats[format!("playerAugment{i}")].as_u64().and_then(|id| u32::try_from(id).ok()).filter(|id| *id != 0))
+                            .collect();
+                        crate::draft::match_recorded(&mut game.offers, &slots);
                     }
                 }
                 added_id = Some(game.game_id);

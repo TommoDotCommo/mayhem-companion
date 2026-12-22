@@ -53,6 +53,8 @@ impl App {
                     let mut keep=!self.cfg.close_companion_in_game;
                     changed|=toggle(ui,"Keep the companion open",&mut keep);
                     self.cfg.close_companion_in_game=!keep;
+                    changed|=toggle(ui,&format!("Open the {} panel when you die",self.cfg.panel_hotkey.clone()),&mut self.cfg.panel_on_death);
+                    ui.colored_label(DIM,"Closes when you respawn, and stays out of the way of augment cards.");
                     changed|=toggle(ui,"ARAMKit skill priorities and win rates",&mut self.cfg.aramkit);
                     ui.colored_label(DIM,"Loads the public page for your champion. Only matching patches are shown.");
                     if keep==false {self.cfg.dashboard=false;}
@@ -72,6 +74,7 @@ impl App {
                     ui.horizontal_wrapped(|ui|for style in ["Compact","Standard","Detailed"]{
                         changed|=ui.selectable_value(&mut self.cfg.badge_mode,style.into(),style).changed();
                     });
+                    changed|=toggle(ui,"Lead with what to do",&mut self.cfg.badge_verdict);
                     sample(ui,&self.cfg);
                     for (i,label) in ["Rank","Build fit","Pair and set","Stars","Sample and reference","Other notes"].iter().enumerate(){
                         changed|=ui.add_enabled(i==0||self.cfg.badge_mode!="Compact",egui::Checkbox::new(&mut self.cfg.badge_lines[i],*label)).changed();
@@ -273,20 +276,26 @@ fn sample(ui: &mut Ui, c: &Config) {
             3
         }));
     }
-    let h = 32. + rows.len() as f32 * 14.;
+    let strip = if c.badge_verdict { 20. } else { 0. };
+    let h = 32. + strip + rows.len() as f32 * 14.;
     let r = Rect::from_center_size(pos2(x, y + 110. - h / 2.), vec2(width, h));
     ui.painter().rect_filled(r, 6., CARD_HI);
     ui.painter().rect_stroke(r, 6., Stroke::new(1_f32, ACCENT));
+    if c.badge_verdict {
+        let call = crate::draft::Call::Take;
+        ui.painter().rect_filled(Rect::from_min_size(r.min + vec2(3., 3.), vec2(width - 6., 18.)), 4., rgb(call.rgb()));
+        text_at(ui, pos2(x, r.top() + 12.), Align2::CENTER_CENTER, call.label(), bold(12.), BG);
+    }
     text_at(
         ui,
-        pos2(x, r.top() + 15.),
+        pos2(x, r.top() + strip + 15.),
         Align2::CENTER_CENTER,
         if c.badge_lines[0] { "S+    58.4%    2/47" } else { "S+    58.4%" },
         bold(13.),
         TEXT,
     );
     for (i, line) in rows.iter().enumerate() {
-        text_at(ui, pos2(x, r.top() + 33. + 14. * i as f32), Align2::CENTER_CENTER, line, reg(11.), DIM);
+        text_at(ui, pos2(x, r.top() + strip + 33. + 14. * i as f32), Align2::CENTER_CENTER, line, reg(11.), DIM);
     }
     text_at(ui, pos2(x, y + 127.), Align2::CENTER_CENTER, "Jeweled Gauntlet · sample", semi(12.), PINK);
 }

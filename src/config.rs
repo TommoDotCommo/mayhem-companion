@@ -77,6 +77,10 @@ pub struct Config {
     pub min_sample: u32,
     pub badge_mode: String,
     pub badge_lines: [bool; 6],
+    /// Lead each badge with what to do: take, reroll, close call or skip.
+    pub badge_verdict: bool,
+    /// Open the F8 panel on death and close it on respawn.
+    pub panel_on_death: bool,
     pub rescan_hotkey: String,
     pub performance: String,
     pub battery_saver: bool,
@@ -150,6 +154,8 @@ impl Default for Config {
             min_sample: 0,
             badge_mode: "Standard".into(),
             badge_lines: [true; 6],
+            badge_verdict: true,
+            panel_on_death: true,
             rescan_hotkey: "F10".into(),
             performance: "Balanced".into(),
             battery_saver: false,

@@ -12,6 +12,9 @@ pub const LEGAL: &str = "Mayhem Companion isn't endorsed by Riot Games and doesn
 
 mod advisor;
 mod combos;
+mod draft;
+mod odds;
+mod relics;
 mod collection;
 mod balance;
 mod capture;
@@ -358,6 +361,7 @@ fn render_debug(cfg: &Config, data: &Arc<data::Data>, args: &[String]) {
             y += 45;
         }
         let mut badges = scan::make_badges(&hits, &meta, &ctl);
+        scan::judge_badges(&mut badges, &meta, &ctl, &[], &[]);
         let rarity = scan::anvil_rarity(&hits, |x, y, width, height| {
             if x + width > w || y + height > h {
                 return vec![];

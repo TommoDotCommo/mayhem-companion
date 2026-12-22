@@ -7,8 +7,10 @@
 use crate::advisor::{self, Offer};
 use crate::capture::View;
 use crate::config::{data_dir, Config};
+use crate::draft;
 use crate::model::{augment_fit, norm, Meta};
 use crate::overlay::{OverlayCmd, OverlayHandle};
+use crate::relics::{self, Ambient, Event, Icon, Look, Tracker};
 use crate::state::{repaint, Badge, RelicRef, ScanMode, ScanRef, SharedRef};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -469,33 +471,13 @@ pub struct Scanner {
     relic_spacing: Option<f32>,
     /// Centre of the relic timer bar (it isn't exactly the screen centre).
     relic_mid: Option<f32>,
-    relic_absent: [u8; 4],
     relic_band_misses: u8,
-    /// Minimap watch: consecutive reads with the relic's "+" seen / clearly gone, and when
-    /// it was first not seen (a champion icon may be covering it).
-    relic_seen: [u8; 4],
-    relic_gone: [u8; 4],
-    relic_left: [Option<f64>; 4],
-    /// When the "+" was first clearly gone (not just covered).
-    relic_gone_at: [Option<f64>; 4],
-    /// The "+" has been seen since this relic was last due: only then can it be picked up.
-    relic_was_up: [bool; 4],
     relic_watch_at: Instant,
-    /// Pickup times inferred from the minimap, until the scoreboard confirms them.
-    relic_pickup_at: [Option<f64>; 4],
+    tracker: Tracker,
+    ambient: Ambient,
     /// Learned from scoreboard reads (Tab): "+" vanishing -> respawn timer start (~0: the
     /// "+" goes when the heal lands), and an icon reaching the relic -> timer start (the beam).
     cal: Calibration,
-    respawn: f64,
-    /// Minimap frame when each relic's "+" first went missing (for the debug pictures).
-    relic_gone_frame: [Option<Vec<u8>>; 4],
-    /// When a champion icon first reached the relic, and its closest approach (time, px).
-    relic_touch: [Option<f64>; 4],
-    relic_closest: [Option<(f64, f32)>; 4],
-    /// Last time the "+" was visible, and the last time an icon reached a relic that was up
-    /// just before (a likely pickup, recorded at once so a Tab right after can measure it).
-    relic_up_at: [f64; 4],
-    relic_reach: [Option<f64>; 4],
     debug_shots: u32,
     layout: Layout,
     matcher: Option<(usize, Matcher)>,
@@ -524,22 +506,11 @@ impl Scanner {
             relic_band,
             relic_spacing,
             relic_mid,
-            relic_absent: [0; 4],
             relic_band_misses: 0,
-            relic_seen: [0; 4],
-            relic_gone: [0; 4],
-            relic_left: [None; 4],
-            relic_gone_at: [None; 4],
-            relic_was_up: [false; 4],
             relic_watch_at: Instant::now(),
-            relic_pickup_at: [None; 4],
+            tracker: Tracker::new(cfg.relic_respawn),
+            ambient: Ambient::default(),
             cal: Calibration::load(cfg.relic_beam_delay),
-            respawn: cfg.relic_respawn,
-            relic_gone_frame: Default::default(),
-            relic_touch: [None; 4],
-            relic_closest: [None; 4],
-            relic_up_at: [f64::NEG_INFINITY; 4],
-            relic_reach: [None; 4],
             debug_shots: 0,
             layout,
             matcher: None,
@@ -718,77 +689,54 @@ impl Scanner {
                 seen[k] = Some(t.3);
             }
         }
-        let mut c = relics.lock().unwrap();
-        if !c.active {
+        let mut guard = relics.lock().unwrap();
+        if !guard.active {
             return;
         }
-        let now = c.now();
+        let now = guard.now();
+        let c = &mut *guard;
+        let mut learned = false;
         for k in 0..4 {
-            match seen[k] {
-                Some(secs) => {
-                    let exact = now + secs as f64 + 0.5;
-                    // how far off the timer was (the minimap watch, a hotkey, or the first spawn)
-                    if (exact - c.ready_at[k]).abs() > 1.0 {
-                        log::info!("relic {k}: scoreboard {secs}s, timer was {:+.1}s off", c.ready_at[k] - exact);
-                    }
-                    // learn pickup -> timer start from a pickup the minimap saw: a confirmed one,
-                    // or an icon reaching the relic just before this new timer
-                    let start = exact - self.respawn;
-                    if let Some(v) = self.relic_pickup_at[k].take() {
-                        let d = start - v;
-                        if (-3.0..3.0).contains(&d) {
-                            self.cal.offset.add(d);
-                            log::info!(
-                                "relic {k}: + vanished -> timer start {d:+.2}s; using {:+.2}s ({} samples)",
-                                self.cal.offset.v,
-                                self.cal.offset.n
-                            );
-                        }
-                    }
-                    if let Some(t) = self.relic_reach[k].take() {
-                        let d = start - t;
-                        if (0.0..6.0).contains(&d) {
-                            self.cal.beam.add(d);
-                            log::info!(
-                                "relic {k}: icon reached -> timer start {d:.2}s; using {:.2}s ({} samples)",
-                                self.cal.beam.v,
-                                self.cal.beam.n
-                            );
-                        }
-                    }
-                    self.cal.save();
-                    c.ready_at[k] = exact;
-                    self.relic_absent[k] = 0;
-                }
-                None => {
-                    // no timer in that slot for ~1 s of reads while others were read: it's up
-                    // (one or two misses are OCR flicker, not a respawn)
-                    self.relic_absent[k] = self.relic_absent[k].saturating_add(1);
-                    if self.relic_absent[k] >= 4 && c.ready_at[k] > now {
-                        c.ready_at[k] = now;
-                    }
-                }
+            let Some(secs) = seen[k] else {
+                self.tracker.board_blank(k, now, &mut c.ready_at, &mut c.margin);
+                continue;
+            };
+            let exact = now + secs as f64 + 0.5;
+            // how far off the timer was (the minimap watch, a hotkey, or the first spawn)
+            let off = c.ready_at[k] - exact;
+            if off.abs() > 1.0 {
+                log::info!("relic {k}: scoreboard {secs}s, timer was {off:+.1}s off (expected within {:.1}s)", c.margin[k]);
             }
+            let lesson = self.tracker.board(k, exact, &mut c.ready_at, &mut c.margin);
+            if let Some(d) = lesson.from_vanish {
+                self.cal.offset.add(d);
+                log::info!("relic {k}: + vanished -> timer start {d:+.2}s; using {:+.2}s ({} samples)", self.cal.offset.v, self.cal.offset.n);
+            }
+            if let Some(d) = lesson.from_reach {
+                self.cal.beam.add(d);
+                log::info!("relic {k}: icon reached -> timer start {d:.2}s; using {:.2}s ({} samples)", self.cal.beam.v, self.cal.beam.n);
+            }
+            learned |= lesson != Default::default();
+        }
+        if learned {
+            self.cal.save();
         }
         log::debug!("relic sync: {seen:?}");
     }
 
-    /// Watch the relics' "+" icons on the minimap (10x a second, a ~160 px square grab):
-    /// an icon that disappears was picked up, one that appears early has respawned.
-    pub fn watch_relics(&mut self, relics: &RelicRef, cfg: &Config, dead: bool) {
+    /// Watch the relics' "+" icons on the minimap (10x a second, a ~160 px square grab).
+    /// `relics::Tracker` decides what the looks mean.
+    pub fn watch_relics(&mut self, clock: &RelicRef, cfg: &Config, dead: bool) {
         if self.relic_watch_at.elapsed() < Duration::from_millis(100) {
             return;
         }
         self.relic_watch_at = Instant::now();
         let (mm, active) = {
-            let c = relics.lock().unwrap();
+            let c = clock.lock().unwrap();
             (cfg.relic_minimap.map(|m| (m[0], m[1], m[2])).or(c.minimap), c.active)
         };
         let Some((mx, my, ms)) = mm else { return };
         if !active || dead || !league_in_front() {
-            self.relic_gone = [0; 4];
-            self.relic_left = [None; 4];
-            self.relic_gone_at = [None; 4];
             return;
         }
         let r = (ms * 0.025).round().max(4.0) as i32;
@@ -801,136 +749,47 @@ impl Scanner {
         let y0 = (my + 0.36 * ms) as i32 - margin;
         let (w, h) = ((0.37 * ms) as i32 + 2 * margin, (0.35 * ms) as i32 + 2 * margin);
         let buf = self.reader.grab_raw(x0, y0, w, h).to_vec();
-        let mut state = [Icon::Gone; 4];
-        let mut icon_d: [Option<f32>; 4] = [None; 4];
-        for (i, (u, v)) in crate::state::RELIC_UV.iter().enumerate() {
+        let dimmed = self.ambient.dimmed(&buf, w, h);
+        let looks = crate::state::RELIC_UV.map(|(u, v)| {
             let (cx, cy) = ((mx + u * ms) as i32 - x0, (my + v * ms) as i32 - y0);
-            let (mut green, mut busy) = (0, 0);
+            let (score, green) = relics::plus_score(&buf, w, h, cx, cy, ms);
+            if score >= relics::PLUS && green > 0.15 {
+                return Look { icon: Icon::Up, reached: false };
+            }
+            if dimmed {
+                return Look { icon: Icon::Blind, reached: false };
+            }
+            let mut busy = 0;
             for y in (cy - r).max(0)..(cy + r + 1).min(h) {
                 for x in (cx - r).max(0)..(cx + r + 1).min(w) {
                     let k = ((y * w + x) * 4) as usize;
-                    let (b, g, rr) = (buf[k] as i32, buf[k + 1] as i32, buf[k + 2] as i32);
-                    if g > 140 && g > rr + 40 && g > b + 40 {
-                        green += 1;
-                    } else if rr.max(g).max(b) - rr.min(g).min(b) > 60 && rr.max(g).max(b) > 80 {
-                        busy += 1; // colourful: minions, a ping...
-                    }
+                    let (lo, hi) = buf[k..k + 3].iter().fold((255, 0), |(lo, hi), v| (*v.min(&lo), *v.max(&hi)));
+                    busy += i32::from(hi - lo > 60 && hi > 80); // colourful: minions, a ping...
                 }
             }
-            icon_d[i] = nearest_icon(&buf, w, h, cx as f32, cy as f32, r as f32 + ring_r, ring_r);
+            let champion = nearest_icon(&buf, w, h, cx as f32, cy as f32, r as f32 + ring_r, ring_r);
             let area = (2 * r + 1) * (2 * r + 1);
-            state[i] = if green >= 4 {
-                Icon::Up
-            } else if icon_d[i].is_some() || busy * 6 > area {
-                Icon::Covered
-            } else {
-                Icon::Gone
+            let hidden = champion.is_some() || busy * 6 > area || (score >= relics::PARTIAL && green > 0.1);
+            Look { icon: if hidden { Icon::Covered } else { Icon::Gone }, reached: champion.is_some_and(|d| d <= pickup_px) }
+        });
+        let events = {
+            let mut guard = clock.lock().unwrap();
+            let now = guard.now();
+            let c = &mut *guard;
+            self.tracker.step(now, &mut c.ready_at, &mut c.margin, looks, self.cal.beam.v, self.cal.offset.v)
+        };
+        for event in events {
+            let (relic, what) = match event {
+                Event::Taken { relic, at, margin } => {
+                    log::info!("relic {relic}: taken at {at:.1}s, within {margin:.1}s");
+                    (relic, "taken")
+                }
+                Event::UpEarly { relic, by } => {
+                    log::info!("relic {relic}: up on the minimap ({by:.0}s early)");
+                    (relic, "up-early")
+                }
             };
-        }
-        let mut c = relics.lock().unwrap();
-        let now = c.now();
-        let up: Vec<bool> = (0..4).map(|i| c.ready_at[i] <= now).collect();
-        // greyed / dimmed screen (death, a menu): every relic that should be up reads as
-        // plain gone at once. (Gone next to covered is a normal fight around the relics.)
-        if up.iter().filter(|u| **u).count() >= 2 && (0..4).filter(|i| up[*i]).all(|i| state[i] == Icon::Gone) {
-            return;
-        }
-        for i in 0..4 {
-            if state[i] == Icon::Up {
-                self.relic_up_at[i] = now;
-            } else if icon_d[i].is_some_and(|d| d <= pickup_px)
-                && now - self.relic_up_at[i] < 3.0
-                && self.relic_reach[i].map(|t| now - t > 5.0).unwrap_or(true)
-            {
-                self.relic_reach[i] = Some(now);
-                log::info!("relic {i}: icon reached it at {now:.1}s");
-            }
-            // the moment a champion icon reaches the relic = the pickup (closest approach
-            // if none quite reaches the centre)
-            if state[i] != Icon::Up {
-                if let Some(d) = icon_d[i] {
-                    if self.relic_touch[i].is_none() && d <= pickup_px {
-                        self.relic_touch[i] = Some(now);
-                    }
-                    if self.relic_closest[i].map(|(_, bd)| d < bd).unwrap_or(true) {
-                        self.relic_closest[i] = Some((now, d));
-                    }
-                }
-            }
-            match state[i] {
-                Icon::Up => {
-                    self.relic_was_up[i] = true;
-                    self.relic_gone[i] = 0;
-                    self.relic_left[i] = None;
-                    self.relic_gone_at[i] = None;
-                    self.relic_touch[i] = None;
-                    self.relic_closest[i] = None;
-                    self.relic_seen[i] = self.relic_seen[i].saturating_add(1);
-                    if !up[i] && self.relic_seen[i] >= 5 && c.ready_at[i] - now > 3.0 {
-                        log::info!("relic {i}: up on the minimap ({:.0}s early)", c.ready_at[i] - now);
-                        c.ready_at[i] = now;
-                        self.relic_pickup_at[i] = None;
-                        self.debug_shot(i, "up-early", &buf, w, h);
-                    }
-                }
-                Icon::Covered => {
-                    self.relic_seen[i] = 0;
-                    if up[i] && self.relic_left[i].is_none() {
-                        self.relic_left[i] = Some(now);
-                    }
-                }
-                Icon::Gone => {
-                    self.relic_seen[i] = 0;
-                    // a pickup is "+" seen, then gone. Never seen (spawning late, out of sight)
-                    // or not due yet: nothing to infer.
-                    if !up[i] || !self.relic_was_up[i] {
-                        if !up[i] {
-                            self.relic_was_up[i] = false;
-                        }
-                        self.relic_gone[i] = 0;
-                        self.relic_left[i] = None;
-                        self.relic_gone_at[i] = None;
-                        self.relic_touch[i] = None;
-                        self.relic_closest[i] = None;
-                        continue;
-                    }
-                    if self.relic_gone_at[i].is_none() {
-                        self.relic_gone_frame[i] = Some(buf.clone());
-                    }
-                    let gone_at = *self.relic_gone_at[i].get_or_insert(now);
-                    let hidden_at = *self.relic_left[i].get_or_insert(gone_at);
-                    self.relic_gone[i] += 1;
-                    // gone (and uncovered) for a full second; the time is back-dated below
-                    if now - gone_at >= 1.0 && self.relic_gone[i] >= 5 {
-                        // The "+" vanishes when the heal lands, which starts the 90 s. Seen
-                        // vanishing: that's the moment. Under an icon: when the icon reached
-                        // the relic plus the beam, within the covered stretch.
-                        let reach = self.relic_reach[i]
-                            .or(self.relic_touch[i])
-                            .or(self.relic_closest[i].filter(|(_, d)| *d <= pickup_px * 2.5).map(|(t, _)| t))
-                            .filter(|t| *t <= gone_at && gone_at - t < 8.0);
-                        let (since, how) = if gone_at - hidden_at <= 0.15 {
-                            (gone_at, "seen vanishing")
-                        } else if let Some(t) = reach {
-                            ((t + self.cal.beam.v).clamp(hidden_at, gone_at), "icon reached it + beam")
-                        } else {
-                            ((hidden_at + gone_at) / 2.0, "covered, mid-point")
-                        };
-                        c.ready_at[i] = since + self.cal.offset.v + self.respawn;
-                        self.relic_pickup_at[i] = Some(since);
-                        let first = self.relic_gone_frame[i].take();
-                        self.debug_shot(i, "taken-first-gone", first.as_deref().unwrap_or(&buf), w, h);
-                        self.debug_shot(i, "taken-confirmed", &buf, w, h);
-                        log::info!("relic {i}: heal landed at {since:.1}s ({how}; covered from {hidden_at:.1}s, gone at {gone_at:.1}s)");
-                        self.relic_gone[i] = 0;
-                        self.relic_left[i] = None;
-                        self.relic_gone_at[i] = None;
-                        self.relic_touch[i] = None;
-                        self.relic_closest[i] = None;
-                        self.relic_was_up[i] = false;
-                    }
-                }
-            }
+            self.debug_shot(relic, what, &buf, w, h);
         }
     }
 
@@ -1091,13 +950,14 @@ pub fn anvil_rarity(hits: &[Hit], mut read: impl FnMut(i32, i32, i32, i32) -> Ve
 pub fn make_badges(hits: &[Hit], meta: &Meta, ctl: &crate::state::ScanCtl) -> Vec<Badge> {
     let round = ctl.round();
     let taken: Vec<_> = ctl.journal.picked().collect();
-    let pairs = crate::combos::pairs(meta, &taken);
+
     hits.iter()
         .map(|h| {
             if let Some((name, _)) = advisor::shard(h.id) {
                 let (tier, note) = advisor::shard_fit(h.id, &ctl.build, &ctl.enemy);
                 let place = 1 + hits.iter().filter(|other| advisor::shard_fit(other.id, &ctl.build, &ctl.enemy).0 < tier).count();
                 return Badge {
+                    verdict: None,
                     aug_id: h.id,
                     name: format!("{name} Shard"),
                     x: h.x,
@@ -1118,7 +978,7 @@ pub fn make_badges(hits: &[Hit], meta: &Meta, ctl: &crate::state::ScanCtl) -> Ve
             let name = info.map(|a| a.name_en.clone()).unwrap_or_default();
             let (rating, used_round, global) = match ctl.ratings.get(&h.id) {
                 Some(r) => {
-                    let (rt, rd) = r.at_round(Some(round));
+                    let (rt, rd) = r.at_round((!draft::bonus(h.id)).then_some(round));
                     (Some(rt), rd, r.global)
                 }
                 None => (None, None, false),
@@ -1128,27 +988,8 @@ pub fn make_badges(hits: &[Hit], meta: &Meta, ctl: &crate::state::ScanCtl) -> Ve
                 .map(|(f, cats)| (f, cats.iter().map(|c| meta.cat_label(c)).collect::<Vec<_>>()));
             let r = rating.unwrap_or(crate::model::Rating { tier: crate::model::Tier::B, wr: f64::NAN, delta: f64::NAN, games: 0.0 });
             // rank against every augment of the same rarity (one offer = one rarity)
-            let rank = info.filter(|_| r.delta.is_finite()).map(|info| {
-                let (mut of, mut above) = (0u32, 0u32);
-                for (id, ar) in ctl.ratings.iter() {
-                    if meta.augs.get(&id.to_string()).map(|a| a.rarity == info.rarity) != Some(true) {
-                        continue;
-                    }
-                    let d = ar.at_round(Some(round)).0.delta;
-                    if d.is_finite() {
-                        of += 1;
-                        if d > r.delta {
-                            above += 1;
-                        }
-                    }
-                }
-                (above + 1, of.max(above + 1))
-            });
-            let mut notes = info.map(|a| advisor::links(meta, &ctl.journal, a, &ctl.owned)).unwrap_or_default();
-            if let Some(pair) = pairs.iter().find(|p| !p.complete && p.partner == h.id) {
-                notes.retain(|line| !line.starts_with("Shared tags") && !line.ends_with(&crate::combos::name(meta, pair.have)));
-                notes.insert(0, format!("Pair with {}", crate::combos::name(meta, pair.have)));
-            }
+            let rank = if draft::bonus(h.id) { None } else { draft::place(meta, &ctl.ratings, h.id, round) };
+            let mut notes = advisor::interactions(meta, ctl.champion, &taken, h.id, &ctl.owned);
             if ctl.goal.contains(&h.id) && !taken.contains(&h.id) {
                 let next = crate::combos::progress(&ctl.goal, &taken).0 + 1;
                 notes.insert(0, format!("My set → {next}/{}", ctl.goal.len()));
@@ -1168,6 +1009,7 @@ pub fn make_badges(hits: &[Hit], meta: &Meta, ctl: &crate::state::ScanCtl) -> Ve
                 }
             }
             Badge {
+                verdict: None,
                 note: notes.join(" · "),
                 aug_id: h.id,
                 name,
@@ -1185,6 +1027,35 @@ pub fn make_badges(hits: &[Hit], meta: &Meta, ctl: &crate::state::ScanCtl) -> Ve
             }
         })
         .collect()
+}
+
+/// Say what to do with each card. `used` = cards whose reroll is spent, `gone` = cards rerolled
+/// away on this screen. Shards and bonus screens have no rerolls to advise on.
+pub fn judge_badges(badges: &mut [Badge], meta: &Meta, ctl: &crate::state::ScanCtl, used: &[bool], gone: &[u32]) {
+    if badges.iter().any(|b| advisor::shard(b.aug_id).is_some()) {
+        return;
+    }
+    let round = ctl.round();
+    let bonus = badges.iter().all(|b| draft::bonus(b.aug_id));
+    let taken: Vec<_> = ctl.journal.picked().collect();
+    let shown = ctl.journal.offers.iter().flat_map(|o| o.choices.iter().map(|c| c.0).chain(o.rerolled.iter().copied()));
+    let seen = shown.chain(gone.iter().copied()).chain(badges.iter().map(|b| b.aug_id)).collect();
+    let rarity = badges.iter().find_map(|b| meta.augs.get(&b.aug_id.to_string())).map(|a| a.rarity.as_str()).unwrap_or_default();
+    let pool = if bonus { vec![] } else { draft::pool(meta, &ctl.ratings, rarity, round, &seen) };
+    let prior = ctl.settings.as_ref().map_or(300., |c| c.smoothing_games);
+    let cards: Vec<_> = badges
+        .iter()
+        .enumerate()
+        .map(|(i, b)| draft::Card {
+            delta: b.delta,
+            error: draft::error(ctl.ratings.get(&b.aug_id).map_or(0., |r| r.at_round(b.round).0.games), prior),
+            rerolled: used.get(i).copied().unwrap_or(false),
+            wanted: ctl.goal.contains(&b.aug_id) && !taken.contains(&b.aug_id),
+        })
+        .collect();
+    for (badge, verdict) in badges.iter_mut().zip(draft::judge(&cards, &pool)) {
+        badge.verdict = verdict;
+    }
 }
 
 /// A running average that settles after ~8 samples but keeps adapting.
@@ -1268,13 +1139,6 @@ pub fn nearest_icon(buf: &[u8], w: i32, h: i32, cx: f32, cy: f32, search: f32, r
     best
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Icon {
-    Up,
-    Covered,
-    Gone,
-}
-
 /// The game window is in front (not alt-tabbed, not another app over it).
 fn league_in_front() -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow};
@@ -1321,7 +1185,7 @@ fn key_held(vk: u32) -> bool {
     unsafe { (windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0 }
 }
 
-pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, relics: RelicRef, overlay: OverlayHandle) {
+pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, clock: RelicRef, overlay: OverlayHandle) {
     let mut scoreboard_vk = crate::overlay::parse_hotkey(&cfg.scoreboard_key).map(|(_, vk)| vk).unwrap_or(0x09);
     std::thread::Builder::new()
         .name("scanner".into())
@@ -1340,6 +1204,8 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, relics: RelicRef, ove
             let mut shown: Vec<(u32, i32, i32)> = vec![];
             // the offer that last closed: if it comes straight back, it wasn't a pick
             let mut offer = Offer::default();
+            let mut rerolls = draft::Rerolls::default();
+            let mut last_rerolls = draft::Rerolls::default();
             let mut click: Option<(u32, Instant)> = None;
             let mut pressed = false;
             let mut rarity = None;
@@ -1372,6 +1238,7 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, relics: RelicRef, ove
                     // token survives a mode change racing with this cleanup.
                     scanner = None;
                     offer = Offer::default();
+                    rerolls = Default::default();
                     click = None;
                     pressed = false;
                     rarity = None;
@@ -1406,7 +1273,7 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, relics: RelicRef, ove
                     shown.clear();
                     overlay.send(OverlayCmd::Badges(vec![]));
                     shared.write().unwrap().cards.clear();
-                    relics.lock().unwrap().minimap = None;
+                    clock.lock().unwrap().minimap = None;
                     last_minimap = Instant::now() - Duration::from_secs(60);
                     repaint();
                 }
@@ -1444,6 +1311,7 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, relics: RelicRef, ove
                 }
                 let Some(meta) = meta.filter(|_| interval > 0) else {
                     offer = Offer::default();
+                    rerolls = Default::default();
                     click = None;
                     last_closed.clear();
                     if !shown.is_empty() {
@@ -1455,13 +1323,13 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, relics: RelicRef, ove
                     std::thread::sleep(Duration::from_millis(400));
                     continue;
                 };
-                if relics.lock().unwrap().active && key_held(scoreboard_vk) {
-                    scanner.relic_sync(&relics);
+                if clock.lock().unwrap().active && key_held(scoreboard_vk) {
+                    scanner.relic_sync(&clock);
                 }
-                track_minimap(&cfg, scanner, &relics, &mut last_minimap);
+                track_minimap(&cfg, scanner, &clock, &mut last_minimap);
                 let dead = || shared.read().unwrap().game.as_ref().is_some_and(|g| g.dead);
                 if cfg.relic_timers {
-                    scanner.watch_relics(&relics, &cfg, dead());
+                    scanner.watch_relics(&clock, &cfg, dead());
                 }
                 let t0 = Instant::now();
                 // a full sweep reads ~13 strips, so only fall back to it now and then
@@ -1530,6 +1398,7 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, relics: RelicRef, ove
                         if same >= 2.min(last_closed.len()) {
                             let mut c = ctl.lock().unwrap();
                             offer = c.journal.reopen().unwrap_or_default();
+                            rerolls = std::mem::take(&mut last_rerolls);
                             c.save_picks();
                             log::info!("same offer reopened: not a pick (picks {})", c.journal.picks);
                         }
@@ -1538,7 +1407,14 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, relics: RelicRef, ove
                     // re-rate when cards change, or when round/build changed under the same cards
                     let mut badges = {
                         let c = ctl.lock().unwrap();
-                        make_badges(&hits, &meta, &c)
+                        let mut badges = make_badges(&hits, &meta, &c);
+                        // titles are centred on their cards, which sit about 19 title heights apart
+                        let places: Vec<_> = hits.iter().map(|h| (h.id, h.x + h.w / 2.)).collect();
+                        let reach = hits.iter().map(|h| h.h).fold(12., f32::max) * 7.;
+                        let used = rerolls.see(&places, reach);
+                        let gone: Vec<u32> = offer.rerolled.iter().copied().chain(offer.choices.iter().map(|c| c.0)).collect();
+                        judge_badges(&mut badges, &meta, &c, &used, &gone);
+                        badges
                     };
                     if let Some(t) = rarity {
                         for b in &mut badges {
@@ -1549,15 +1425,16 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, relics: RelicRef, ove
                         let s = shared.read().unwrap();
                         s.cards
                             .iter()
-                            .map(|b| (b.tier, b.round, &b.note, &b.fit))
-                            .ne(badges.iter().map(|b| (b.tier, b.round, &b.note, &b.fit)))
+                            .map(|b| (b.tier, b.round, &b.note, &b.fit, &b.verdict))
+                            .ne(badges.iter().map(|b| (b.tier, b.round, &b.note, &b.fit, &b.verdict)))
                     };
                     if changed {
                         if key != shown {
                             if offer.choices.iter().map(|c| c.0).ne(hits.iter().map(|h| h.id)) {
                                 click = None;
                             }
-                            offer.round = ctl.lock().unwrap().round();
+                            // bonus screens don't use up a round
+                            offer.round = if hits.iter().all(|h| draft::bonus(h.id)) { 0 } else { ctl.lock().unwrap().round() };
                             offer.rerolled.retain(|id| !hits.iter().any(|h| h.id == *id));
                             for (id, _) in &offer.choices {
                                 if !hits.iter().any(|h| h.id == *id) && !offer.rerolled.contains(id) {
@@ -1609,6 +1486,7 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, relics: RelicRef, ove
                                 c.save_picks();
                             }
                             offer = Offer::default();
+                            last_rerolls = std::mem::take(&mut rerolls);
                             c.journal.picks
                         };
                         log::info!("cards closed ({picks} augment rounds recorded)");
@@ -1650,10 +1528,10 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, relics: RelicRef, ove
                         check_view = Instant::now() + Duration::from_millis(160);
                     }
                     if cfg.relic_timers {
-                        scanner.watch_relics(&relics, &cfg, dead());
+                        scanner.watch_relics(&clock, &cfg, dead());
                     }
-                    if key_held(scoreboard_vk) && relics.lock().unwrap().active {
-                        scanner.relic_sync(&relics);
+                    if key_held(scoreboard_vk) && clock.lock().unwrap().active {
+                        scanner.relic_sync(&clock);
                         std::thread::sleep(Duration::from_millis(210));
                     }
                 }
@@ -1678,4 +1556,34 @@ fn offer_notes_preview_set_progress_without_counting_a_reroll() {
     let badges = make_badges(&[hit], &meta, &ctl);
     assert!(badges[0].note.contains("1/2"));
     assert!(!badges[0].note.contains("Pair with"));
+}
+
+#[test]
+fn verdicts_skip_seen_cards_shards_and_bonus_screens() {
+    use crate::model::{AugRating, Rating, Tier};
+    let mut meta = Meta::default();
+    let mut ctl = crate::state::ScanCtl { max_round: 4, ..Default::default() };
+    let mut ratings = HashMap::new();
+    for (id, delta) in [(1, 0.01), (2, -0.01), (3, -0.02), (4, 0.05), (5, -0.04), (3170, 0.03), (3171, 0.0)] {
+        let a = meta.augs.entry(id.to_string()).or_default();
+        (a.name_en, a.rarity) = (format!("Card {id}"), "kGold".into());
+        ratings.insert(id, AugRating { overall: Rating { tier: Tier::B, wr: 0.5, delta, games: 1e6 }, rounds: vec![], global: false });
+    }
+    ctl.ratings = std::sync::Arc::new(ratings);
+    let run = |ctl: &crate::state::ScanCtl, ids: &[u32], used: &[bool]| {
+        let hits: Vec<_> = ids.iter().enumerate().map(|(i, id)| Hit { id: *id, x: 400. * i as f32, y: 0., w: 80., h: 20. }).collect();
+        let mut badges = make_badges(&hits, &meta, ctl);
+        judge_badges(&mut badges, &meta, ctl, used, &[]);
+        badges.into_iter().map(|b| b.verdict.map(|v| (v.call.label(), v.why))).collect::<Vec<_>>()
+    };
+    // cards 4 and 5 are left: one of the two beats card 1
+    let v = run(&ctl, &[1, 2, 3], &[false; 3]);
+    assert_eq!(v[0].as_ref().unwrap().0, "BEST SO FAR");
+    assert_eq!(v[1].as_ref().unwrap().1, "Free · 50% to beat the best");
+    // card 4 was offered in an earlier round, so it can't come back
+    ctl.journal.close(Offer { round: 1, choices: vec![(4, "S 1/5".into())], ..Default::default() });
+    assert_eq!(run(&ctl, &[1, 2, 3], &[false; 3]).into_iter().map(|v| v.unwrap().0).collect::<Vec<_>>(), ["TAKE", "SKIP", "SKIP"]);
+    // bonus screens are judged on what's shown: no rerolls
+    assert_eq!(run(&ctl, &[3170, 3171], &[]).into_iter().map(|v| v.unwrap().0).collect::<Vec<_>>(), ["TAKE", "SKIP"]);
+    assert!(run(&ctl, &[advisor::SHARD_BASE, advisor::SHARD_BASE + 1], &[]).iter().all(Option::is_none));
 }

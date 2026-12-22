@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Offer {
+    /// 1-4, or 0 for a bonus screen that doesn't use up a round.
     pub round: u32,
     pub choices: Vec<(u32, String)>,
     pub picked: Option<u32>,
@@ -33,8 +34,12 @@ impl Journal {
         let mut snapshot = items.to_vec();
         snapshot.sort_unstable();
         if let Some((time, previous)) = self.inventory.last() {
-            if seconds < *time || &snapshot == previous { return false; }
-        } else if snapshot.is_empty() { return false; }
+            if seconds < *time || &snapshot == previous {
+                return false;
+            }
+        } else if snapshot.is_empty() {
+            return false;
+        }
         self.inventory.push((seconds, snapshot));
         true
     }
@@ -46,12 +51,12 @@ impl Journal {
         if offer.choices.is_empty() || offer.choices.iter().any(|(id, _)| shard(*id).is_some()) {
             return;
         }
-        self.picks += 1;
+        self.picks += u32::from(offer.round > 0);
         self.offers.push(offer);
     }
     pub fn reopen(&mut self) -> Option<Offer> {
         let mut offer = self.offers.pop()?;
-        self.picks = self.picks.saturating_sub(1);
+        self.picks = self.picks.saturating_sub(u32::from(offer.round > 0));
         offer.picked = None;
         Some(offer)
     }
@@ -109,10 +114,7 @@ pub fn opposition(meta: &Meta, dd: &HashMap<String, DdItem>, enemies: &[(u32, Ve
             }
         }
         let has = |k: &str| {
-            items
-                .iter()
-                .filter_map(|id| dd.get(&id.to_string()))
-                .any(|it| it.stats.get(k).copied().unwrap_or_default() >= 25.)
+            items.iter().filter_map(|id| dd.get(&id.to_string())).any(|it| it.stats.get(k).copied().unwrap_or_default() >= 25.)
         };
         if has("FlatArmorMod") {
             out.armor += 1;
@@ -166,81 +168,155 @@ pub fn requirements(name: &str) -> Vec<&str> {
         _ => name.strip_prefix("Upgrade ").into_iter().collect(),
     }
 }
-pub fn links(meta: &Meta, journal: &Journal, aug: &AugInfo, owned: &[u32]) -> Vec<String> {
+fn supplies(source: &AugInfo, target: &AugInfo) -> Option<&'static str> {
+    let s = source.desc_en.to_lowercase();
+    let t = target.desc_en.to_lowercase();
+    if (s.contains("apply on-hit effects") || s.contains("applies on-hit effects"))
+        && (t.starts_with("on-hit ") || t.contains("damage on-hit") || t.contains("burn on-hit"))
+    {
+        Some("On-hit")
+    } else if (s.contains("crit chance") || s.contains("critical strike chance"))
+        && (t.contains("by critical strikes")
+            || t.contains("on critical strikes")
+            || t.contains("critically strike")
+            || t.contains("your crit chance"))
+    {
+        Some("Crit")
+    } else {
+        None
+    }
+}
+
+/// Describe the connected component containing the candidate, including indirect links.
+/// Only the explicit catalogue contributes to collection milestones.
+pub fn interactions(meta: &Meta, champion: u32, picks: &[u32], candidate: u32, owned: &[u32]) -> Vec<String> {
+    let Some(a) = meta.augs.get(&candidate.to_string()) else { return vec![] };
     let mut notes = vec![];
-    for item in requirements(&aug.name_en) {
+    for item in requirements(&a.name_en) {
         let have = owned.iter().any(|id| norm(&meta.item_name(*id)) == norm(item));
         notes.push(format!("{} {item}", if have { "Owned" } else { "Needs" }));
     }
-    for other in journal.picked().filter_map(|id| meta.augs.get(&id.to_string())) {
-        // Look for an effect that supplies a trigger consumed by the other augment.
-        let supplies = |source: &AugInfo, target: &AugInfo| {
-            let s = source.desc_en.to_lowercase();
-            let t = target.desc_en.to_lowercase();
-            if (s.contains("apply on-hit effects") || s.contains("applies on-hit effects"))
-                && (t.starts_with("on-hit ") || t.contains("damage on-hit") || t.contains("burn on-hit"))
-            {
-                Some("On-hit")
-            } else if (s.contains("crit chance") || s.contains("critical strike chance"))
-                && (t.contains("by critical strikes")
-                    || t.contains("on critical strikes")
-                    || t.contains("critically strike")
-                    || t.contains("your crit chance"))
-            {
-                Some("Crit")
-            } else {
-                None
-            }
+    let desc = a.desc_en.to_lowercase();
+    if desc.contains("immobiliz") || matches!(a.name_en.as_str(), "Cruelty" | "Courage of the Colossus" | "Slap Around") {
+        let trigger = match meta.champ_name(champion) {
+            "Nautilus" => "Passive root",
+            "Annie" => "Passive stun",
+            "Ashe" => "R stun",
+            "Leona" => "Q stun",
+            "Lux" => "Q root",
+            "Malphite" => "R knock-up",
+            "Janna" => "Q knock-up",
+            _ => "Needs hard CC",
         };
-        if let Some(kind) = supplies(aug, other).or_else(|| supplies(other, aug)) {
-            notes.push(format!("{kind} + {}", other.name_en));
-            return notes;
-        }
+        notes.push(format!("Trigger? {trigger}"));
     }
-    let n = journal
-        .picked()
-        .filter_map(|id| meta.augs.get(&id.to_string()))
-        .filter(|other| {
-            aug.cats.iter().any(|c| {
-                matches!(c.as_str(), "ap" | "ad" | "crit" | "support" | "tank" | "cd") && other.cats.contains(c)
-            })
-        })
-        .count();
-    if n > 0 {
-        notes.push(format!("Shared tags ×{n}"));
+    let catalog = crate::combos::catalog(meta);
+    let mut linked = vec![candidate];
+    let mut shared = 0;
+    let mut i = 0;
+    while i < linked.len() {
+        let from = linked[i];
+        let source = &meta.augs[&from.to_string()];
+        for &id in picks {
+            if linked.contains(&id) {
+                continue;
+            }
+            let Some(other) = meta.augs.get(&id.to_string()) else { continue };
+            let known = catalog.iter().find(|&&(x, y, _)| (x, y) == (from, id) || (x, y) == (id, from));
+            let kind = known.map(|t| t.2).or_else(|| supplies(source, other)).or_else(|| supplies(other, source));
+            if let Some(kind) = kind {
+                linked.push(id);
+                if i == 0 {
+                    let label = if known.is_some() { "Pair with" } else { "Pair?" };
+                    notes.push(format!("{label} {}", other.name_en));
+                    notes.push(format!("Pair / {kind}"));
+                }
+            } else if i == 0
+                && a.cats
+                    .iter()
+                    .any(|c| matches!(c.as_str(), "ap" | "ad" | "crit" | "support" | "tank" | "cd") && other.cats.contains(c))
+            {
+                shared += 1;
+            }
+        }
+        i += 1;
+    }
+    if linked.len() > 2 {
+        notes.insert(0, format!("Chain of {} cards", linked.len()));
+    }
+    if linked.len() == 1 && shared > 0 {
+        notes.push(format!("Shared tags ×{shared}"));
     }
     notes
 }
 
-pub fn route<'a>(
+pub struct PathFit<'a> {
+    pub group: &'a Cluster,
+    pub core: Vec<u32>,
+    pub matches: usize,
+    pub links: Vec<String>,
+    pub cost: Option<u32>,
+    pub changes: Vec<String>,
+    score: usize,
+}
+
+impl PathFit<'_> {
+    pub fn summary(&self) -> String {
+        let cost = self.cost.map(|n| format!("~{n}g left")).unwrap_or_else(|| "price unknown".into());
+        format!("{}/{} core owned · {} augments · {cost}", self.matches, self.core.len(), self.links.len())
+    }
+}
+
+/// Compare cluster cores against a snapshot. No change to imported shop pages.
+pub fn paths<'a>(
     detail: &'a ChampDetail,
     meta: &Meta,
     dd: &HashMap<String, DdItem>,
     items: &[u32],
-    journal: &Journal,
-) -> Option<&'a Cluster> {
-    let score = |g: &Cluster| {
+    picks: &[u32],
+) -> Vec<PathFit<'a>> {
+    let mut paths = vec![];
+    for g in &detail.clusters.groups {
         let core: Vec<_> = g.core.iter().map(|i| i.id).collect();
+        if core.is_empty() {
+            continue;
+        }
         let profile = build_profile(dd, &core);
-        let mut points = 0;
-        for id in items {
-            if core.contains(id) {
-                points += 12
-            } else if g.options.iter().any(|i| i.id == *id) {
-                points += 2
+        let matches = core.iter().filter(|id| items.contains(id)).count();
+        let mut score = 12 * matches;
+        score += 2 * items.iter().filter(|id| !core.contains(id) && g.options.iter().any(|i| i.id == **id)).count();
+        let mut links = vec![];
+        for aug in picks.iter().filter_map(|id| meta.augs.get(&id.to_string())) {
+            let fits = matches!(augment_fit(&aug.cats, &profile), Some((Fit::Fits, _)));
+            let linked = requirements(&aug.name_en).iter().any(|n| core.iter().any(|id| norm(&meta.item_name(*id)) == norm(n)));
+            score += usize::from(fits) + 3 * usize::from(linked);
+            if fits || linked {
+                links.push(aug.name_en.clone());
             }
         }
-        for aug in journal.picked().filter_map(|id| meta.augs.get(&id.to_string())) {
-            if matches!(augment_fit(&aug.cats, &profile), Some((Fit::Fits, _))) {
-                points += 1
-            }
-            if requirements(&aug.name_en).iter().any(|n| core.iter().any(|id| meta.item_name(*id) == *n)) {
-                points += 3
+        let cost = core_remaining(dd, &core, items, 0.);
+        let mut changes = vec![];
+        if core.iter().chain(items).all(|id| dd.contains_key(&id.to_string())) {
+            for (key, label, scale) in [
+                ("FlatMagicDamageMod", "AP", 1.),
+                ("FlatPhysicalDamageMod", "AD", 1.),
+                ("FlatHPPoolMod", "HP", 1.),
+                ("FlatArmorMod", "armor", 1.),
+                ("FlatSpellBlockMod", "MR", 1.),
+                ("FlatCritChanceMod", "% crit", 100.),
+                ("PercentAttackSpeedMod", "% AS", 100.),
+            ] {
+                let sum = |ids: &[u32]| ids.iter().filter_map(|id| dd[&id.to_string()].stats.get(key)).sum::<f64>();
+                let delta = ((sum(&core) - sum(items)) * scale).round();
+                if delta != 0. {
+                    changes.push(format!("{delta:+.0} {label}"));
+                }
             }
         }
-        points
-    };
-    detail.clusters.groups.iter().rev().max_by_key(|g| score(g))
+        paths.push(PathFit { group: g, core, matches, links, cost, changes, score });
+    }
+    paths.sort_by_key(|p| std::cmp::Reverse(p.score));
+    paths
 }
 
 pub fn situational(build: &BuildProfile, enemy: &Opposition, items: &[u32], meta: &Meta) -> Vec<String> {
@@ -290,9 +366,7 @@ impl Reference {
         for row in html.split("augment-detail-row-link").skip(1) {
             let Some((row, _)) = row.split_once("</a>") else { continue };
             let id = row.split_once("/assets/augment/").and_then(|(_, s)| s.split('-').next()?.parse().ok());
-            let wr = row
-                .split_once("row-stat stat-win\"><strong>")
-                .and_then(|(_, s)| s.split_once('%')?.0.parse::<f64>().ok());
+            let wr = row.split_once("row-stat stat-win\"><strong>").and_then(|(_, s)| s.split_once('%')?.0.parse::<f64>().ok());
             if let (Some(id), Some(wr)) = (id, wr) {
                 if (0.0..=100.0).contains(&wr) {
                     result.win_rates.insert(id, wr / 100.);
@@ -370,6 +444,31 @@ pub fn shard_rarity(id: u32, value: f32) -> Option<&'static str> {
 
 /// Discount each owned component at most once, including subcomponents.
 pub fn remaining(dd: &HashMap<String, DdItem>, id: u32, owned: &[u32], gold: f64) -> Option<u32> {
+    core_remaining(dd, &[id], owned, gold)
+}
+
+/// The dearest missing component of `id` that `gold` pays for right now.
+pub fn affordable_part(dd: &HashMap<String, DdItem>, id: u32, owned: &[u32], gold: f64) -> Option<u32> {
+    fn walk(dd: &HashMap<String, DdItem>, id: u32, owned: &mut Vec<u32>, gold: f64, depth: u8, best: &mut Option<(u32, u32)>) {
+        let Some(item) = dd.get(&id.to_string()).filter(|_| depth < 5) else { return };
+        for part in item.from.iter().filter_map(|p| p.parse().ok()) {
+            if let Some(i) = owned.iter().position(|v| *v == part) {
+                owned.swap_remove(i);
+            } else if let Some(cost) = remaining(dd, part, owned, 0.).filter(|c| *c as f64 <= gold) {
+                if best.is_none_or(|b| cost > b.0) {
+                    *best = Some((cost, part));
+                }
+            } else {
+                walk(dd, part, owned, gold, depth + 1, best);
+            }
+        }
+    }
+    let mut best = None;
+    walk(dd, id, &mut owned.to_vec(), gold, 0, &mut best);
+    best.map(|b| b.1)
+}
+
+fn core_remaining(dd: &HashMap<String, DdItem>, core: &[u32], owned: &[u32], gold: f64) -> Option<u32> {
     fn credit(dd: &HashMap<String, DdItem>, id: u32, owned: &mut Vec<u32>, depth: u8) -> f64 {
         let Some(item) = dd.get(&id.to_string()) else { return 0. };
         if let Some(i) = owned.iter().position(|v| *v == id) {
@@ -381,8 +480,16 @@ pub fn remaining(dd: &HashMap<String, DdItem>, id: u32, owned: &[u32], gold: f64
         }
         item.from.iter().filter_map(|part| part.parse().ok()).map(|p| credit(dd, p, owned, depth + 1)).sum()
     }
-    let price = dd.get(&id.to_string())?.gold.total;
-    (price > 0.).then(|| (price - credit(dd, id, &mut owned.to_vec(), 0) - gold).max(0.).ceil() as u32)
+    let mut inventory = owned.to_vec();
+    let mut total = 0.;
+    for &id in core {
+        let price = dd.get(&id.to_string())?.gold.total;
+        if price <= 0. {
+            return None;
+        }
+        total += (price - credit(dd, id, &mut inventory, 0)).max(0.);
+    }
+    Some((total - gold).max(0.).ceil() as u32)
 }
 
 #[cfg(test)]
@@ -394,8 +501,13 @@ mod tests {
         let mut j = Journal::default();
         j.close(Offer { choices: vec![(SHARD_BASE, "A".into())], ..Default::default() });
         assert_eq!(j.picks, 0);
-        j.close(Offer { choices: vec![(2, "S".into())], picked: Some(2), ..Default::default() });
-        assert_eq!(j.picked().next(), Some(2));
+        j.close(Offer { round: 1, choices: vec![(2, "S".into())], picked: Some(2), ..Default::default() });
+        assert_eq!((j.picks, j.picked().next()), (1, Some(2)));
+        // a bonus screen is remembered but doesn't use up a round
+        j.close(Offer { choices: vec![(3170, "A".into())], picked: Some(3170), ..Default::default() });
+        assert_eq!((j.picks, j.offers.len()), (1, 2));
+        j.reopen();
+        assert_eq!((j.picks, j.offers.len()), (1, 1));
         let mut restored: Journal = serde_json::from_slice(&serde_json::to_vec(&j).unwrap()).unwrap();
         assert_eq!(restored.reopen().unwrap().picked, None);
         assert_eq!(restored, Journal::default());
@@ -420,15 +532,13 @@ mod tests {
     }
     #[test]
     fn resistance_tie_break_and_build_fit() {
-        let meta: Meta =
-            serde_json::from_value(json!({"champs":{"1":{"comp":{"magic":80,"phys":20,"sustain":3}}}})).unwrap();
+        let meta: Meta = serde_json::from_value(json!({"champs":{"1":{"comp":{"magic":80,"phys":20,"sustain":3}}}})).unwrap();
         let dd = serde_json::from_value(json!({"5":{"stats":{"FlatSpellBlockMod":50}}})).unwrap();
         let enemy = opposition(&meta, &dd, &[(1, vec![5, 5]), (1, vec![5])]);
         assert_eq!(enemy.resist, 2);
         let mut b = BuildProfile::default();
         b.cats.insert("ap");
-        let grade =
-            |name| shard_fit(SHARD_BASE + SHARDS.iter().position(|(n, _)| *n == name).unwrap() as u32, &b, &enemy).0;
+        let grade = |name| shard_fit(SHARD_BASE + SHARDS.iter().position(|(n, _)| *n == name).unwrap() as u32, &b, &enemy).0;
         assert!(grade("Magic Resist") < grade("Armor"));
         assert!(grade("Ability Power") < grade("Attack Damage"));
         assert!(situational(&b, &enemy, &[], &meta).iter().any(|s| s.contains("Void Staff")));
@@ -440,10 +550,11 @@ mod tests {
             json!({"itemClusters":{"groups":[{"name_en":"AD","core":[{"id":1}]},{"name_en":"AP","core":[{"id":2}]}]}}),
         )
         .unwrap();
-        let dd =
-            serde_json::from_value(json!({"2":{"gold":{"total":2800},"stats":{"FlatMagicDamageMod":90}}})).unwrap();
+        let dd = serde_json::from_value(json!({"2":{"gold":{"total":2800},"stats":{"FlatMagicDamageMod":90}}})).unwrap();
         let mut j = Journal::default();
-        let selected = |items: &[u32], j: &Journal| route(&detail, &meta, &dd, items, j).unwrap().name_en.clone();
+        let selected = |items: &[u32], j: &Journal| {
+            paths(&detail, &meta, &dd, items, &j.picked().collect::<Vec<_>>())[0].group.name_en.clone()
+        };
         assert_eq!(selected(&[], &j), "AD");
         j.close(Offer { choices: vec![(1, "A".into())], picked: Some(1), ..Default::default() });
         assert_eq!(selected(&[], &j), "AP");
@@ -452,21 +563,38 @@ mod tests {
         assert_eq!(requirements("Wooglet's Witchcap").len(), 2);
     }
     #[test]
+    fn chains_connect_indirect_cards_and_ignore_duplicates() {
+        let mut m = Meta::default();
+        for (id, name) in [(1, "Recursion"), (2, "With Haste"), (3, "Eureka"), (4, "Infinite Recursion"), (5, "Cruelty")] {
+            m.augs.entry(id.to_string()).or_default().name_en = name.into();
+        }
+        m.champs.entry("22".into()).or_default().name_en = "Ashe".into();
+        assert_eq!(interactions(&m, 22, &[2, 3, 4, 4], 1, &[])[0], "Chain of 4 cards");
+        assert!(interactions(&m, 22, &[3, 4], 1, &[]).is_empty());
+        assert!(interactions(&m, 22, &[], 5, &[])[0].contains("R stun"));
+    }
+    #[test]
     fn recipe_credit_is_not_double_counted() {
         let dd=serde_json::from_value(json!({"1":{"gold":{"total":300}},"2":{"gold":{"total":900},"from":["1","1"]},"3":{"gold":{"total":2000},"from":["2","1"]}})).unwrap();
+        assert_eq!(core_remaining(&dd, &[2, 3], &[1], 100.), Some(2500));
         assert_eq!(remaining(&dd, 3, &[1], 100.), Some(1600));
         assert_eq!(remaining(&dd, 3, &[2, 1], 100.), Some(700));
         assert_eq!(remaining(&dd, 3, &[2, 1], 810.), Some(0));
+        assert_eq!(affordable_part(&dd, 3, &[], 1000.), Some(2));
+        assert_eq!(affordable_part(&dd, 3, &[], 500.), Some(1));
+        assert_eq!(affordable_part(&dd, 3, &[2], 500.), Some(1));
+        assert_eq!(affordable_part(&dd, 3, &[2, 1], 700.), None);
+        assert_eq!(affordable_part(&dd, 3, &[], 100.), None);
     }
 }
 
 #[test]
 fn inventory_tracks_changes_and_ignores_slot_order_and_rewinds() {
     let mut j: Journal = serde_json::from_str(r#"{"start":1,"picks":0}"#).unwrap();
-    assert!(!j.observe_inventory(1,&[]));
-    assert!(j.observe_inventory(3,&[4,2,2]));
-    assert!(!j.observe_inventory(5,&[2,4,2]));
-    assert!(!j.observe_inventory(2,&[2]));
-    assert!(j.observe_inventory(7,&[4,2]));
-    assert_eq!(j.inventory.len(),2);
+    assert!(!j.observe_inventory(1, &[]));
+    assert!(j.observe_inventory(3, &[4, 2, 2]));
+    assert!(!j.observe_inventory(5, &[2, 4, 2]));
+    assert!(!j.observe_inventory(2, &[2]));
+    assert!(j.observe_inventory(7, &[4, 2]));
+    assert_eq!(j.inventory.len(), 2);
 }

@@ -13,4 +13,7 @@ pub mod challenges;
 pub mod diagnostics;
 pub mod advisor;
 pub mod combos;
+pub mod draft;
+pub mod odds;
+pub mod relics;
 pub mod collection;

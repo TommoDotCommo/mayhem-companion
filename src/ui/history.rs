@@ -26,6 +26,7 @@ fn augment_name(meta: Option<&Meta>, id: u32) -> String {
     meta.and_then(|m| m.augs.get(&id.to_string()))
         .map(|a| a.name_en.clone())
         .filter(|s| !s.is_empty())
+        .or_else(|| crate::draft::known_name(id).map(String::from))
         .unwrap_or_else(|| format!("Augment #{id}"))
 }
 
@@ -136,6 +137,16 @@ impl App {
                 self.report_id = None;
                 self.results.notice.clear();
             }
+            if self.results.view == View::Practice {
+                ui.add_space(10.);
+                match meta {
+                    Some(meta) => page_scroll(ui, "practice", |ui| self.practice(ui, meta)),
+                    None => {
+                        ui.spinner();
+                    }
+                }
+                return;
+            }
             let games = self.results.filtered(&self.history_records, meta);
             if games.is_empty() {
                 empty_state(ui, "\u{e721}", "No matching games", "Clear the filters to see all saved games.");
@@ -144,12 +155,12 @@ impl App {
             ui.add_space(6.);
             if let Some(id) = summary_strip(ui, &games, meta) {
                 self.report_id = Some(id);
-                self.results.analysis = false;
+                self.results.view = View::Reports;
                 self.results.focus = true;
                 self.results.notice.clear();
             }
             ui.add_space(8.);
-            if self.results.analysis {
+            if self.results.view == View::Insights {
                 let games: Vec<_> = games.into_iter().cloned().collect();
                 page_scroll(ui, "result-analysis", |ui| {
                     ui.heading("Highlights");
@@ -163,6 +174,7 @@ impl App {
                     } else {
                         fact_cards(ui, &facts);
                     }
+                    draft_habits(ui, &games, meta);
                     ui.add_space(12.);
                     ui.horizontal(|ui| {
                         ui.heading("Most played");
@@ -280,12 +292,20 @@ impl App {
     }
 }
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum View {
+    #[default]
+    Reports,
+    Insights,
+    Practice,
+}
+
 #[derive(Default)]
 pub(super) struct Results {
     search: String,
     patch: String,
     outcome: Option<bool>,
-    analysis: bool,
+    view: View,
     notice: String,
     focus: bool,
 }
@@ -294,8 +314,12 @@ impl Results {
     fn controls(&mut self, ui: &mut Ui, records: &[MatchRecord]) -> bool {
         let before = (self.search.clone(), self.patch.clone(), self.outcome);
         ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut self.analysis, false, "Reports");
-            ui.selectable_value(&mut self.analysis, true, "Insights");
+            for (view, label) in [(View::Reports, "Reports"), (View::Insights, "Insights"), (View::Practice, "Practice")] {
+                ui.selectable_value(&mut self.view, view, label);
+            }
+            if self.view == View::Practice {
+                return;
+            }
             ui.separator();
             ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Champion, item or augment").desired_width(215.));
             egui::ComboBox::from_id_salt("patch")
@@ -464,6 +488,59 @@ fn save_card(game: &MatchRecord, meta: Option<&Meta>) -> String {
 
     crate::collection::share(&title, &lines).map(|p| format!("Saved {}", p.display())).unwrap_or_else(|e| e)
 }
+/// How you pick across the selected games.
+fn draft_habits(ui: &mut Ui, games: &[MatchRecord], meta: Option<&Meta>) {
+    let h = crate::draft::habits(games.iter());
+    ui.add_space(12.);
+    ui.heading("Your picks");
+    if h.offers == 0 {
+        ui.colored_label(DIM, "Offers are saved while the app runs in game. Play a match to start your record.");
+        return;
+    }
+    ui.columns(4, |cols| {
+        let score = match h.trend {
+            Some((old, new)) => format!("{:.0}  ({:+.0})", h.score, new - old),
+            None => format!("{:.0}", h.score),
+        };
+        for (col, (label, value, hint)) in cols.iter_mut().zip([
+            ("Draft score", score, "100 = always the strongest card shown. The change compares the newer half of these games with the older half."),
+            ("Took the strongest", format!("{} of {}", h.took_best, h.offers), "Ranked by win rate for your champion and round when it was offered."),
+            ("Free rerolls used", format!("{} of {}", h.rerolls, h.offers * 2), "Two cards per offer can be rerolled at no cost: you keep the best one."),
+            ("Games logged", h.games.to_string(), "Only games played with the app running have offers."),
+        ]) {
+            card(col, |ui| {
+                ui.set_width(ui.available_width());
+                ui.colored_label(DIM, label);
+                ui.label(RichText::new(value).font(bold(20.)).color(ACCENT));
+                ui.small(hint);
+            });
+        }
+    });
+    if h.matches.len() >= 2 {
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 64.), Sense::hover());
+        ui.painter().rect_filled(r, 8., CARD);
+        // newest 40, oldest on the left; the scale starts at 50 because low scores are rare
+        let shown = &h.matches[h.matches.len().saturating_sub(40)..];
+        let step = (r.width() - 24.) / (shown.len() - 1) as f32;
+        let at = |i: usize| pos2(r.left() + 12. + step * i as f32, r.bottom() - 10. - 44. * ((shown[i] as f32 - 50.) / 50.).clamp(0., 1.));
+        ui.painter().add(egui::Shape::line((0..shown.len()).map(at).collect(), Stroke::new(2.0_f32, ACCENT)));
+        for i in 0..shown.len() {
+            ui.painter().circle_filled(at(i), 3., ACCENT);
+        }
+        ui.small("Draft score per game, oldest to newest");
+    }
+    if let Some((game, round, s)) = &h.worst {
+        let champion = games.iter().find(|g| g.game_id == *game).map(|g| champion_name(meta, g.champion)).unwrap_or_default();
+        ui.label(format!(
+            "Biggest miss: {} over {} ({champion}, round {round}), {} places lower",
+            augment_name(meta, s.took),
+            augment_name(meta, s.best),
+            s.behind
+        ));
+    }
+    ui.small("Win rate isn't everything: a card that fits your build or completes a pair can be worth taking over a higher one.");
+}
+
 fn review(ui: &mut Ui, game: &MatchRecord, older: &[&MatchRecord], meta: Option<&Meta>) {
     let prior: Vec<_> = older.iter().filter(|g| g.champion == game.champion).collect();
     if !prior.is_empty() {
@@ -474,7 +551,8 @@ fn review(ui: &mut Ui, game: &MatchRecord, older: &[&MatchRecord], meta: Option<
         }
     }
     if !game.offers.is_empty() {
-        ui.strong("Offer review · ratings at the time of play");
+        let score = crate::draft::match_score(game).map(|s| format!(" · draft score {s:.0}")).unwrap_or_default();
+        ui.strong(format!("Offer review · ratings at the time of play{score}"));
         for offer in &game.offers {
             let recorded = offer.recorded;
             let name = |id| augment_name(meta, id);
@@ -483,7 +561,15 @@ fn review(ui: &mut Ui, game: &MatchRecord, older: &[&MatchRecord], meta: Option<
                 .iter()
                 .map(|(id, label)| format!("{}{} ({label})", if Some(*id) == recorded { "✓ " } else { "" }, name(*id)))
                 .collect::<Vec<_>>();
-            ui.label(format!("R{}   {}", offer.round, choices.join("   ·   ")));
+            let round = if offer.round == 0 { "Bonus".into() } else { format!("R{}", offer.round) };
+            ui.label(format!("{round}   {}", choices.join("   ·   ")));
+            if let Some(s) = crate::draft::score(offer) {
+                if s.behind == 0 {
+                    ui.colored_label(GOOD, "Took the strongest card shown");
+                } else {
+                    ui.colored_label(WARN, format!("{} was {} places higher", name(s.best), s.behind));
+                }
+            }
             if !offer.rerolled.is_empty() {
                 ui.small(format!("Earlier cards  {}", offer.rerolled.iter().copied().map(name).collect::<Vec<_>>().join(" · ")));
             }
@@ -584,14 +670,14 @@ fn report(ui: &mut Ui, images: &mut Images, game: &MatchRecord, all: &[MatchReco
             ui.horizontal_wrapped(|ui| {
                 for &id in ids {
                     let (name, url) = entry(meta, group, id);
-                    egui::Frame::none().fill(PANEL).rounding(7.).inner_margin(5.).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            if !url.is_empty() {
-                                icon(ui, images.get(ui.ctx(), &url), 27., 5.);
-                            }
-                            ui.label(RichText::new(name).font(semi(13.)));
-                        });
-                    });
+                    let text = ui.painter().layout_no_wrap(name, semi(13.), TEXT);
+                    let left = if url.is_empty() { 8. } else { 40. };
+                    let (r, _) = ui.allocate_exact_size(vec2(left + text.size().x + 8., 37.), Sense::hover());
+                    ui.painter().rect_filled(r, 7., PANEL);
+                    if !url.is_empty() {
+                        paint_icon(ui, Rect::from_min_size(r.min + vec2(5., 5.), vec2(27., 27.)), images.get(ui.ctx(), &url), 5.);
+                    }
+                    ui.painter().galley(pos2(r.left() + left, r.center().y - text.size().y / 2.), text, TEXT);
                 }
             });
         }
@@ -640,7 +726,7 @@ fn reports_and_insights_filter_the_same_games() {
     let records = [game.clone(), MatchRecord { game_id: 9, win: false, ..game }];
     let mut filter = Results { search: "EUREKA".into(), outcome: Some(true), ..Default::default() };
     assert_eq!(filter.filtered(&records, Some(&meta)), vec![&records[0]]);
-    filter.analysis = true;
+    filter.view = View::Insights;
     filter.search = "  ann  ".into();
     assert_eq!(filter.filtered(&records, Some(&meta)), vec![&records[0]]);
     filter.patch = "16.2".into();

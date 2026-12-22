@@ -40,6 +40,8 @@ pub struct PanelCol {
 
 #[derive(Clone, Debug, Default)]
 pub struct PanelContent {
+    /// The one line to read first, e.g. the next item to buy.
+    pub lead: Option<(String, String)>,
     pub title: String,
     pub subtitle: String,
     pub cols: Vec<PanelCol>,
@@ -76,6 +78,8 @@ pub enum OverlayCmd {
     Panel(Option<PanelContent>),
     /// Some(show) or None = toggle.
     PanelVisible(Option<bool>),
+    /// Dead or alive, and whether augment cards are up: opens and closes the panel by itself.
+    Death { dead: bool, cards: bool },
 }
 
 #[derive(Clone)]
@@ -441,6 +445,58 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     DefWindowProcW(hwnd, msg, wp, lp)
 }
 
+/// Opens the panel on death and closes it again, without fighting the player's own F8.
+#[derive(Default)]
+struct AutoPanel {
+    /// We opened it, so we close it.
+    ours: bool,
+    /// Closed by hand: leave it closed until the next death.
+    muted: bool,
+}
+
+impl AutoPanel {
+    fn by_hand(&mut self, shown: bool) {
+        self.muted = !shown;
+        self.ours = false;
+    }
+
+    fn death(&mut self, dead: bool, cards: bool, shown: bool) -> Option<bool> {
+        if !dead {
+            self.muted = false;
+        }
+        let want = dead && !cards && !self.muted;
+        if want && !shown {
+            self.ours = true;
+            Some(true)
+        } else if !want && self.ours {
+            self.ours = false;
+            shown.then_some(false)
+        } else {
+            None
+        }
+    }
+}
+
+#[test]
+fn death_panel_never_overrides_the_player() {
+    let mut p = AutoPanel::default();
+    assert_eq!(p.death(true, false, false), Some(true));
+    assert_eq!(p.death(true, true, true), Some(false)); // out of the way of the cards
+    assert_eq!(p.death(true, false, false), Some(true));
+    assert_eq!(p.death(false, false, true), Some(false));
+    // closed by hand: stays closed for this death only
+    assert_eq!(p.death(true, false, false), Some(true));
+    p.by_hand(false);
+    assert_eq!(p.death(true, false, false), None);
+    assert_eq!(p.death(false, false, false), None);
+    assert_eq!(p.death(true, false, false), Some(true));
+    // opened by hand: respawning doesn't close it
+    let mut p = AutoPanel::default();
+    p.by_hand(true);
+    assert_eq!(p.death(true, false, true), None);
+    assert_eq!(p.death(false, false, true), None);
+}
+
 struct Overlay {
     cfg: Config,
     hinst: HINSTANCE,
@@ -453,6 +509,7 @@ struct Overlay {
     panel: Option<Layer>,
     panel_content: Option<PanelContent>,
     panel_shown: bool,
+    auto_panel: AutoPanel,
     dpi_scale: f32,
     view: View,
     follow: bool,
@@ -496,6 +553,7 @@ impl Overlay {
             panel: None,
             panel_content: None,
             panel_shown: false,
+            auto_panel: Default::default(),
             dpi_scale,
             view: View::primary(),
             follow: false,
@@ -543,6 +601,7 @@ impl Overlay {
             self.badges.clear();
             self.panel = None;
             self.panel_shown = false;
+            self.auto_panel = Default::default();
             self.panel_content = None;
             self.relic_layer = None;
             self.relic_key.clear();
@@ -741,20 +800,31 @@ impl Overlay {
                 };
                 (*f, p.text(&format!("{head}  ·  {}", cats.join(" / ")), u * 0.66, DWRITE_FONT_WEIGHT_BOLD))
             });
+            // the one thing to read first: what to do with this card
+            let verdict = b.verdict.as_ref().filter(|_| self.cfg.badge_verdict).map(|v| {
+                let head = p.text(v.call.label(), u * 0.98, DWRITE_FONT_WEIGHT_BOLD);
+                let why = (!compact).then(|| p.text(&v.why, u * 0.66, DWRITE_FONT_WEIGHT_SEMI_BOLD));
+                (v, head, why)
+            });
+            let strip_h = verdict.as_ref().map_or(0., |(_, head, why)| head.h + why.as_ref().map_or(0., |t| t.h) + u * 0.35);
+            let meter_w = u * 1.9;
+            let strip_w = verdict.as_ref().map_or(0., |(_, head, why)| {
+                (head.w + meter_w + pad * 3.).max(why.as_ref().map_or(0., |t| t.w) + pad * 2.) + 6.
+            });
             let row1 = u * 2.5;
             let row2 = fit_t.as_ref().map(|(_, t)| t.h + pad * 0.9).unwrap_or(0.0);
             let tier_w = (tier_t.w + 2.0 * pad).max(row1 - 6.0);
             let rank_w = rank_t.as_ref().map(|(a, b)| a.w.max(b.w) + 2.0 * pad).unwrap_or(0.0);
             let content_w = tier_w + pad + wr_t.w.max(sub_t.w) + pad * 2.0 + rank_w;
             let fit_w = fit_t.as_ref().map(|(_, t)| t.w + 2.0 * pad).unwrap_or(0.0);
-            let w = card_w.max(content_w).max(fit_w).ceil();
+            let w = card_w.max(content_w).max(fit_w).max(strip_w).ceil();
             let notes: Vec<_> = b
                 .note
                 .split(" · ")
                 .filter(|s| {
                     !s.is_empty()
                         && !compact
-                        && if s.starts_with("Pair") || s.starts_with("My set") {
+                        && if s.starts_with("Pair") || s.starts_with("Chain") || s.starts_with("My set") {
                             lines[2]
                         } else if s.starts_with("★") {
                             lines[3]
@@ -767,8 +837,11 @@ impl Overlay {
                 .take(if self.cfg.badge_mode == "Detailed" { 6 } else { 3 })
                 .map(|s| p.text(s, u * 0.67, DWRITE_FONT_WEIGHT_SEMI_BOLD))
                 .collect();
+            let w = notes.iter().fold(w, |width, text| width.max((text.w + u).ceil()));
             let note_h = notes.len() as f32 * u * 0.95;
-            let h = (note_h + row1 + row2 + 6.0 + if row2 > 0.0 { 3.0 } else { 0.0 }).ceil();
+            // everything below the strip starts at `top`
+            let top = 3.0 + if strip_h > 0.0 { strip_h + 3.0 } else { 0.0 };
+            let h = (top + note_h + row1 + row2 + 3.0 + if row2 > 0.0 { 3.0 } else { 0.0 }).ceil();
             let x = (b.x + b.w / 2.0 - w / 2.0) as i32;
             let y = (bottom - h).max(0.0) as i32;
             let tier = b.tier;
@@ -781,13 +854,29 @@ impl Overlay {
             let band = b.rank.map(|(r, of)| rank_band(r, of)).unwrap_or(0);
             Self::present(p, layer, x + self.view.x, y + self.view.y, w as i32, h as i32, |p| {
                 p.fill(0.5, 0.5, w - 1.0, h - 1.0, 7.0, BG, 0.95);
+                if let Some((v, head, why)) = &verdict {
+                    let ink = [0x0b, 0x10, 0x17];
+                    p.fill(3.0, 3.0, w - 6.0, strip_h, 5.0, v.call.rgb(), 1.0);
+                    p.draw(head, 3.0 + pad, 3.0 + u * 0.12, ink);
+                    // how sure the samples are: one to three bars
+                    let (bar, gap) = (u * 0.42, u * 0.18);
+                    for i in 0..3 {
+                        let height = u * (0.38 + 0.2 * i as f32);
+                        let x = w - 3.0 - pad - (3 - i) as f32 * (bar + gap) + gap;
+                        let alpha = if i < v.sure as usize { 1.0 } else { 0.25 };
+                        p.fill(x, 3.0 + u * 0.12 + head.h * 0.82 - height, bar, height, 1.0, ink, alpha);
+                    }
+                    if let Some(why) = why {
+                        p.draw(why, 3.0 + pad, 3.0 + u * 0.12 + head.h, ink);
+                    }
+                }
                 // tier block
-                p.fill(3.0, 3.0, tier_w, row1, 5.0, tier.rgb(), 1.0);
-                p.draw(&tier_t, 3.0 + (tier_w - tier_t.w) / 2.0, 3.0 + (row1 - tier_t.h) / 2.0, tier.text_rgb());
+                p.fill(3.0, top, tier_w, row1, 5.0, tier.rgb(), 1.0);
+                p.draw(&tier_t, 3.0 + (tier_w - tier_t.w) / 2.0, top + (row1 - tier_t.h) / 2.0, tier.text_rgb());
                 // win rate + what it is
                 let tx = 3.0 + tier_w + pad;
                 let block = wr_t.h + sub_t.h * 0.9;
-                let ty = 3.0 + (row1 - block) / 2.0;
+                let ty = top + (row1 - block) / 2.0;
                 p.draw(&wr_t, tx, ty, FG);
                 p.draw(&sub_t, tx, ty + wr_t.h * 0.95, DIM);
                 // rank, right-aligned
@@ -798,14 +887,14 @@ impl Overlay {
                         -1 => [0x9b, 0x2c, 0x2c],
                         _ => [0x2a, 0x31, 0x3d],
                     };
-                    p.fill(rx, 3.0, rank_w, row1, 5.0, rgb, 1.0);
+                    p.fill(rx, top, rank_w, row1, 5.0, rgb, 1.0);
                     let block = big.h + small.h * 0.85;
-                    let ry = 3.0 + (row1 - block) / 2.0;
+                    let ry = top + (row1 - block) / 2.0;
                     p.draw(big, rx + (rank_w - big.w) / 2.0, ry, [0xff, 0xff, 0xff]);
                     p.draw(small, rx + (rank_w - small.w) / 2.0, ry + big.h * 0.92, [0xd8, 0xde, 0xe6]);
                 }
                 if let Some((f, t)) = &fit_t {
-                    let fy = 3.0 + row1 + 3.0;
+                    let fy = top + row1 + 3.0;
                     p.fill(3.0, fy, w - 6.0, row2, 4.0, BG2, 1.0);
                     let rgb = match f {
                         Fit::Fits => [0x4a, 0xde, 0x80],
@@ -848,6 +937,10 @@ impl Overlay {
         let pad = s;
         let title = p.text(&c.title, s * 1.45, DWRITE_FONT_WEIGHT_BOLD);
         let sub = p.text(&c.subtitle, s * 0.85, DWRITE_FONT_WEIGHT_NORMAL);
+        let lead = c.lead.as_ref().map(|(k, v)| {
+            (p.text(&k.to_uppercase(), s * 0.8, DWRITE_FONT_WEIGHT_BOLD), p.text(v, s * 1.2, DWRITE_FONT_WEIGHT_BOLD))
+        });
+        let lead_h = lead.as_ref().map_or(0., |(_, v)| v.h + s * 1.1);
         let row_h = s * 1.55;
         struct ColT {
             head: Text,
@@ -891,11 +984,13 @@ impl Overlay {
         let builds_w = builds.iter().map(|b| label_w + s * 0.5 + b.1.w).fold(0.0, f32::max);
         let max_rows = cols.iter().map(|c| c.rows.len()).max().unwrap_or(0) as f32;
         let max_avoid = cols.iter().map(|c| c.avoid.len()).max().unwrap_or(0) as f32;
-        let inner_w = cols_w.max(title.w + s + sub.w).max(builds_w).max(footer.w);
+        let lead_w = lead.as_ref().map_or(0., |(k, v)| k.w + v.w + s * 1.6);
+        let inner_w = cols_w.max(lead_w).max(title.w + s + sub.w).max(builds_w).max(footer.w);
         let w = (inner_w + 2.0 * pad).ceil();
         let h = (pad
             + title.h
             + s * 0.5
+            + lead_h
             + s * 1.3
             + max_rows * row_h
             + max_avoid * s * 1.15
@@ -919,6 +1014,13 @@ impl Overlay {
             p.draw(&title, pad, y, FG);
             p.draw(&sub, pad + title.w + s, y + title.h - sub.h - s * 0.1, DIM);
             y += title.h + s * 0.5;
+            if let Some((k, v)) = &lead {
+                p.fill(pad * 0.5, y, w - pad, v.h + s * 0.6, 6.0, BG2, 1.0);
+                p.fill(pad * 0.5, y, 3.0, v.h + s * 0.6, 1.5, [0x4a, 0xde, 0x80], 1.0);
+                p.draw(k, pad + s * 0.2, y + s * 0.3 + (v.h - k.h) / 2.0, [0x4a, 0xde, 0x80]);
+                p.draw(v, pad + s * 0.9 + k.w, y + s * 0.3, FG);
+                y += lead_h;
+            }
             let mut x = pad;
             for col in &cols {
                 p.draw(&col.head, x, y, col.color);
@@ -993,10 +1095,7 @@ impl Overlay {
         let labels: Vec<Option<(String, f64)>> = (0..4)
             .map(|i| {
                 let rem = c.ready_at[i] - now;
-                (rem > 0.0).then(|| {
-                    let s = rem.ceil() as i64;
-                    (format!("{}:{:02}", s / 60, s % 60), rem)
-                })
+                (rem > 0.0).then(|| (crate::relics::countdown(rem, c.margin[i]), rem))
             })
             .collect();
         let key = format!("mm{:?}{mx}{my}{ms}", labels.iter().map(|l| l.as_ref().map(|l| &l.0)).collect::<Vec<_>>());
@@ -1047,12 +1146,13 @@ impl Overlay {
         }
         let now = c.now();
         if c.marked[i].is_some_and(|t| t.elapsed().as_secs_f64() < 3.0) {
-            c.ready_at[i] = c.before_mark[i];
+            (c.ready_at[i], c.margin[i]) = c.before_mark[i];
             c.marked[i] = None;
             log::info!("relic {i}: mark undone");
         } else {
-            c.before_mark[i] = c.ready_at[i];
+            c.before_mark[i] = (c.ready_at[i], c.margin[i]);
             c.ready_at[i] = now + self.cfg.relic_beam_delay + self.cfg.relic_respawn;
+            c.margin[i] = 1.0;
             c.marked[i] = Some(std::time::Instant::now());
             log::info!("relic {i}: taken (hotkey)");
         }
@@ -1108,8 +1208,15 @@ impl Overlay {
                     self.render_panel();
                 }
             }
+            OverlayCmd::Death { dead, cards } => {
+                if let Some(show) = self.auto_panel.death(dead, cards, self.panel_shown) {
+                    self.panel_shown = show;
+                    self.render_panel();
+                }
+            }
             OverlayCmd::PanelVisible(v) => {
                 self.panel_shown = v.unwrap_or(!self.panel_shown);
+                self.auto_panel.by_hand(self.panel_shown);
                 if self.panel_content.is_none() && self.panel_shown {
                     self.panel_content = Some(PanelContent {
                         title: "Mayhem Companion".into(),
