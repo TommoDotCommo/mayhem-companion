@@ -87,7 +87,7 @@ fn whose(players: &[Value], name: &str) -> Option<usize> {
     found.next().filter(|_| found.next().is_none())
 }
 /// "Turret_T1_C_05_A", "Barracks_TChaos_L1_P1"
-fn structure_side(name: &str) -> Option<&'static str> {
+pub(crate) fn structure_side(name: &str) -> Option<&'static str> {
     let side = name.split_once("_T")?.1;
     if side.starts_with('1') || side.starts_with("Order") {
         Some("ORDER")

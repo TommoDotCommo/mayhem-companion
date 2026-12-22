@@ -81,6 +81,8 @@ pub struct Meta {
     pub min_games_per_pair: f64,
     pub recommendation_composition: CompositionRules,
     pub team_score: TeamScore,
+    #[serde(rename = "draftModel", deserialize_with = "crate::matchup::lenient")]
+    pub draft_model: crate::matchup::DraftModel,
     #[serde(rename = "patchChanges")]
     pub patch_changes: PatchChanges,
 }

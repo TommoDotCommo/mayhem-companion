@@ -45,6 +45,8 @@ mod squad;
 mod replay;
 mod tape;
 mod world;
+mod matchup;
+mod board;
 
 use config::Config;
 use state::{ScanCtl, Shared};
