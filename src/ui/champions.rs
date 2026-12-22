@@ -1,0 +1,607 @@
+//! Every champion on tier shelves, and the page each one opens.
+use super::*;
+
+pub(super) const ROLES: [&str; 6] = ["Fighter", "Tank", "Mage", "Marksman", "Assassin", "Support"];
+const BUFF: Color32 = Color32::from_rgb(0x12, 0x33, 0x2c);
+const NERF: Color32 = Color32::from_rgb(0x3a, 0x1c, 0x26);
+
+/// How many tiles of at least `min` fit across, and how wide each is.
+pub(super) fn fit(avail: f32, min: f32, gap: f32) -> (usize, f32) {
+    let n = ((avail + gap) / (min + gap)).floor().max(1.);
+    (n as usize, ((avail - gap * (n - 1.)) / n).floor())
+}
+
+/// Tiles in rows; rows that are scrolled away only take up space.
+pub(super) fn tiles<T>(ui: &mut Ui, list: &[T], min: f32, height: f32, gap: f32, mut tile: impl FnMut(&mut Ui, Rect, &T)) {
+    let (n, w) = fit(ui.available_width(), min, gap);
+    ui.spacing_mut().item_spacing.y = gap;
+    for row in list.chunks(n) {
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+        if ui.is_rect_visible(r) {
+            for (i, item) in row.iter().enumerate() {
+                tile(ui, Rect::from_min_size(r.min + vec2(i as f32 * (w + gap), 0.), vec2(w, height)), item);
+            }
+        }
+    }
+}
+
+/// A tier letter beside its rows.
+pub(super) fn shelf(ui: &mut Ui, tier: Tier, count: usize, add: impl FnOnce(&mut Ui)) {
+    let r = ui.available_rect_before_wrap();
+    let inner = Rect::from_min_max(pos2(r.left() + 62., r.top()), r.max);
+    let used = ui.allocate_new_ui(egui::UiBuilder::new().max_rect(inner), add).response.rect;
+    shelf_label(ui, Rect::from_min_max(pos2(r.left(), used.top()), pos2(r.left() + 50., used.bottom())), tier, count);
+    ui.add_space(12.);
+}
+
+impl App {
+    /// A portrait with its name and one line under it.
+    pub(super) fn champ_tile(&mut self, ui: &mut Ui, meta: &Meta, r: Rect, cid: u32, line: (&str, Color32), tier: Option<Tier>) -> bool {
+        let Some(info) = meta.champs.get(&cid.to_string()) else { return false };
+        let resp = ui.interact(r, ui.id().with(("champ", cid)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &info.name_en));
+        if resp.hovered() || resp.has_focus() {
+            ui.painter().rect_filled(r, 8., CARD_HI);
+        }
+        let side = (r.height() - 44.).min(r.width() - 12.);
+        let face = Rect::from_min_size(pos2(r.center().x - side / 2., r.top() + 6.), vec2(side, side));
+        let tex = self.tex(ui.ctx(), &info.image);
+        paint_icon(ui, face, tex, 8.);
+        if let Some(tier) = tier {
+            let w = ui.painter().layout_no_wrap(tier.label().into(), bold(11.5), TEXT).size();
+            tier_pill_at(ui, pos2(face.right() - w.x - w.y * 0.76 + 4., face.bottom() - 6.), tier, 11.5);
+        }
+        if self.cfg.favorites.contains(&cid) {
+            text_at(ui, face.left_top() + vec2(3., 1.), Align2::LEFT_TOP, "★", semi(13.), TEXT);
+        }
+        let name = elide(ui, &info.name_en, semi(13.), r.width() - 4.);
+        text_at(ui, pos2(r.center().x, face.bottom() + 11.), Align2::CENTER_CENTER, &name, semi(13.), TEXT);
+        text_at(ui, pos2(r.center().x, face.bottom() + 27.), Align2::CENTER_CENTER, line.0, reg(12.), line.1);
+        resp.on_hover_text(format!("{}\n{}", info.name_en, info.tags.join(", "))).clicked()
+    }
+
+    pub(super) fn sample_filter(&mut self, ui: &mut Ui) {
+        let old = self.cfg.min_sample;
+        let name = |n: u32| if n == 0 { "All samples".to_string() } else { format!("{n}+ games") };
+        dropdown(ui, "minimum-games", &name(old), 132., |ui| {
+            for n in [0, 100, 200, 500, 1000, 5000] {
+                ui.selectable_value(&mut self.cfg.min_sample, n, name(n));
+            }
+        })
+        .on_hover_text("Hide anything with fewer games than this");
+        if old != self.cfg.min_sample {
+            self.save_preferences();
+        }
+    }
+
+    pub(super) fn tab_champions(&mut self, ctx: &egui::Context, meta: &Arc<Meta>) {
+        egui::CentralPanel::default().frame(page_frame()).show(ctx, |ui| match self.selected {
+            Some(cid) => {
+                let import = self.shared.read().unwrap().champ_select.as_ref().is_some_and(|c| c.my_champ == cid);
+                page_scroll(ui, &format!("champion-{cid}"), |ui| self.champion_page(ui, meta, cid, import, true));
+            }
+            None => self.champion_wall(ui, meta),
+        });
+    }
+
+    fn champion_wall(&mut self, ui: &mut Ui, meta: &Meta) {
+        let mut enter = false;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Champions").font(heavy(26.)));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                self.sample_filter(ui);
+                let resp = search_box(ui, &mut self.search, "Filter champions", 230.);
+                enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            });
+        });
+        ui.add_space(4.);
+        ui.horizontal(|ui| {
+            let mut role = self.role;
+            let options: Vec<_> = std::iter::once((None, "All")).chain(ROLES.map(|r| (Some(r), r))).collect();
+            segmented(ui, &mut role, &options);
+            self.role = role;
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                segmented(ui, &mut self.sort, &[(ChampSort::Tier, "Tier"), (ChampSort::Name, "Name"), (ChampSort::Games, "Popular")]);
+            });
+        });
+        ui.add_space(10.);
+        let q = norm(&self.search);
+        let mut rows: Vec<(u32, Rating, String)> = self
+            .champ_rows
+            .iter()
+            .filter(|r| r.rating.games >= self.cfg.min_sample as f64 && r.key.contains(&q))
+            .filter(|r| self.role.is_none_or(|role| meta.champs.get(&r.cid.to_string()).is_some_and(|c| c.tags.iter().any(|t| t == role))))
+            .map(|r| (r.cid, r.rating, r.name.clone()))
+            .collect();
+        match self.sort {
+            ChampSort::Tier => rows.sort_by(|a, b| b.1.delta.total_cmp(&a.1.delta)),
+            ChampSort::Name => rows.sort_by(|a, b| a.2.cmp(&b.2)),
+            ChampSort::Games => rows.sort_by(|a, b| b.1.games.total_cmp(&a.1.games)),
+        }
+        if rows.is_empty() {
+            empty_state(ui, "\u{e721}", "No champions match", "Try a shorter name, another role or fewer minimum games.");
+            return;
+        }
+        let mut open = rows.first().map(|r| r.0).filter(|_| enter && !q.is_empty());
+        page_scroll(ui, "champion-wall", |ui| {
+            let by_tier = self.sort == ChampSort::Tier;
+            let mut wall = |ui: &mut Ui, app: &mut Self, rows: &[(u32, Rating, String)]| {
+                tiles(ui, rows, 88., 108., 6., |ui, r, (cid, rating, _)| {
+                    let line = if app.sort == ChampSort::Games { games(rating.games) } else { pct(rating.wr) };
+                    if app.champ_tile(ui, meta, r, *cid, (&line, DIM), (!by_tier).then_some(rating.tier)) {
+                        open = Some(*cid);
+                    }
+                })
+            };
+            if by_tier {
+                for group in rows.chunk_by(|a, b| a.1.tier == b.1.tier) {
+                    shelf(ui, group[0].1.tier, group.len(), |ui| wall(ui, self, group));
+                }
+            } else {
+                wall(ui, self, &rows);
+            }
+            ui.add_space(8.);
+        });
+        if let Some(cid) = open {
+            self.show_champion(cid);
+        }
+    }
+
+    // ------------------------------------------------------------------ one champion
+
+    /// Everything about one champion. `full` is its own page; otherwise it sits inside Live.
+    pub(super) fn champion_page(&mut self, ui: &mut Ui, meta: &Arc<Meta>, cid: u32, import: bool, full: bool) {
+        let info = meta.champs.get(&cid.to_string()).cloned().unwrap_or_default();
+        self.champion_header(ui, meta, cid, &info, full);
+        let Some(detail) = self.data.champ_cached(cid) else {
+            let key = format!("champ{cid}");
+            ui.add_space(20.);
+            if let Some(err) = self.data.load_error(&key) {
+                ui.colored_label(BAD, format!("Couldn't load this champion's builds: {err}"));
+            } else {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.colored_label(DIM, "Loading builds and augments");
+                });
+            }
+            self.data.load_async(key, move |d| d.champ(cid).map(|_| ()), repaint);
+            return;
+        };
+        let ratings = self.ratings_for(meta, &detail, cid);
+        let base = if info.wr > 0. { info.wr } else { 0.5 };
+        if ui.available_width() > 1000. {
+            split(ui, 18., &[1.7, 1.], |cols| {
+                self.builds(&mut cols[0], meta, &detail, cid, base, import);
+                self.essentials(&mut cols[1], meta, &detail, base, false);
+            });
+        } else {
+            self.builds(ui, meta, &detail, cid, base, import);
+            self.essentials(ui, meta, &detail, base, true);
+        }
+        self.augments(ui, meta, &detail, &ratings);
+        self.pair_ideas(ui, meta, &detail, cid, &info);
+        ui.add_space(14.);
+        ui.horizontal_wrapped(|ui| {
+            let slug = norm(&info.alias);
+            ui.colored_label(FAINT, "Statistics from");
+            ui.hyperlink_to("ARAMMeta", format!("https://arammeta.com/en/champions/{slug}/?ref=mayhem-companion"));
+            ui.colored_label(FAINT, "High-bracket numbers on");
+            let kit = if info.alias == "MonkeyKing" { "wukong".into() } else { slug };
+            ui.hyperlink_to("ARAMKit", format!("https://aramkit.com/en-US/champions/{kit}?dataset=high")).on_hover_text("Opens your browser");
+        });
+        ui.add_space(16.);
+    }
+
+    fn champion_header(&mut self, ui: &mut Ui, meta: &Meta, cid: u32, info: &ChampInfo, full: bool) {
+        let rating = champion_rating(info, &self.cfg);
+        let side = if full { 92. } else { 72. };
+        ui.horizontal(|ui| {
+            let tex = self.tex(ui.ctx(), &info.image);
+            icon(ui, tex, side, 10.);
+            ui.add_space(8.);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 5.;
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&info.name_en).font(heavy(if full { 34. } else { 28. })));
+                    ui.add_space(4.);
+                    tier_pill(ui, rating.tier, 16.);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button("Plan a build").on_hover_text("Open this champion in the build planner").clicked() {
+                            self.lab.plan = crate::config::Plan { champion: cid, ..Default::default() };
+                            self.lab.page = 0;
+                            self.tab = Tab::Lab;
+                        }
+                        let fav = self.cfg.favorites.contains(&cid);
+                        let star = RichText::new(if fav { "★" } else { "☆" }).font(semi(16.)).color(if fav { ACCENT } else { DIM });
+                        let hint = if fav { "Remove from favourites" } else { "Add to favourites" };
+                        if ui.add(egui::Button::new(star)).on_hover_text(hint).clicked() {
+                            if fav {
+                                self.cfg.favorites.retain(|c| *c != cid);
+                            } else {
+                                self.cfg.favorites.push(cid);
+                            }
+                            self.save_preferences();
+                        }
+                    });
+                });
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(pct(info.wr)).font(bold(17.)).color(wr_color(info.wr - 0.5)));
+                    ui.colored_label(DIM, format!("win rate in {} games on patch {}", games(info.g), meta.patch_prefix));
+                });
+                self.balance_row(ui, cid);
+            });
+        });
+    }
+
+    /// ARAM and Mayhem balance: green is a buff, red a nerf. Hover for where it comes from.
+    fn balance_row(&mut self, ui: &mut Ui, cid: u32) {
+        let Some(all) = self.data.balance_cached() else {
+            if let Some(e) = self.data.load_error("balance") {
+                ui.colored_label(FAINT, format!("Balance changes unavailable: {e}"));
+            }
+            self.data.load_async("balance".into(), |d| d.balance().map(|_| ()), repaint);
+            return;
+        };
+        let b = all.get(&cid).cloned().unwrap_or_default();
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.;
+            let (live, removed): (Vec<_>, Vec<_>) = b.mods.iter().partition(|m| m.value.abs() > 1e-6);
+            if live.is_empty() && b.notes.is_empty() {
+                ui.label(RichText::new("No ARAM balance changes").font(reg(12.5)).color(FAINT));
+            }
+            for m in &live {
+                let (fg, bg) = if m.is_buff() { (GOOD, BUFF) } else { (BAD, NERF) };
+                let src = match (m.aram, m.mayhem) {
+                    (Some(_), Some(_)) => "Mayhem override (replaces the ARAM value)",
+                    (None, Some(_)) => "Mayhem only",
+                    _ => "ARAM balance (applies in Mayhem too)",
+                };
+                chip(ui, &format!("{} {}", m.stat.label(), m.value_text()), fg, bg)
+                    .on_hover_text(format!("{src}\nSource: League of Legends Wiki (CC BY-SA 3.0)"));
+            }
+            let removed: Vec<String> = removed
+                .iter()
+                .filter_map(|m| m.aram.map(|a| format!("{} {}", m.stat.label(), crate::balance::Modifier { value: a, ..(*m).clone() }.value_text())))
+                .collect();
+            if !removed.is_empty() {
+                chip(ui, "ARAM changes removed", DIM, CARD_HI)
+                    .on_hover_text(format!("Mayhem sets these back to normal: {}", removed.join(", ")));
+            }
+            if !b.notes.is_empty() {
+                let label = if b.notes.len() == 1 { "1 ability change".into() } else { format!("{} ability changes", b.notes.len()) };
+                chip(ui, &label, TEXT, CARD_HI).on_hover_ui(|ui| {
+                    ui.set_max_width(420.);
+                    ui.label(RichText::new("Changed in Mayhem").font(bold(14.)));
+                    for n in &b.notes {
+                        ui.label(RichText::new(format!("• {n}")).font(reg(13.)));
+                    }
+                });
+            }
+        });
+    }
+
+    /// One build style at a time (the same pages the import creates).
+    fn builds(&mut self, ui: &mut Ui, meta: &Meta, detail: &ChampDetail, cid: u32, base: f64, import: bool) {
+        let groups = &detail.clusters.groups;
+        let mut styles: Vec<(String, Vec<usize>)> = vec![];
+        for (i, g) in groups.iter().enumerate() {
+            let name = if g.name_en.is_empty() { "Build".to_string() } else { g.name_en.clone() };
+            match styles.iter_mut().find(|(n, _)| *n == name) {
+                Some((_, v)) => v.push(i),
+                None => styles.push((name, vec![i])),
+            }
+        }
+        styles.truncate(4);
+        let share = |v: &[usize]| v.iter().map(|i| groups[*i].pick).sum::<f64>();
+        let popular = (0..styles.len()).max_by(|a, b| share(&styles[*a].1).total_cmp(&share(&styles[*b].1)));
+        let best = (0..styles.len())
+            .filter(|i| groups[styles[*i].1[0]].g >= 1000.)
+            .max_by(|a, b| groups[styles[*a].1[0]].wr.total_cmp(&groups[styles[*b].1[0]].wr));
+        if self.build_style.0 != cid {
+            self.build_style = (cid, best.or(popular).unwrap_or(0));
+        }
+        self.build_style.1 = self.build_style.1.min(styles.len().saturating_sub(1));
+        section(ui, "Builds");
+        if styles.is_empty() {
+            ui.colored_label(DIM, "No build data yet this patch.");
+            return;
+        }
+        if styles.len() > 1 {
+            let names: Vec<_> = styles.iter().enumerate().map(|(i, s)| (i, s.0.as_str())).collect();
+            ui.horizontal_wrapped(|ui| segmented(ui, &mut self.build_style.1, &names));
+        }
+        let at = self.build_style.1;
+        let (name, idx) = &styles[at];
+        let main = &groups[idx[0]];
+        card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(pct(main.wr)).font(heavy(30.)).color(wr_color(main.wr - base)));
+                let tags = if styles.len() > 1 { usize::from(best == Some(at)) + usize::from(popular == Some(at)) } else { 0 };
+                let room = ui.available_width() - if import { 150. } else { 0. } - 130. * tags as f32;
+                ui.vertical(|ui| {
+                    ui.set_max_width(room.max(120.));
+                    ui.spacing_mut().item_spacing.y = 1.;
+                    ui.label(RichText::new(if styles.len() > 1 { "win rate" } else { name.as_str() }).font(semi(14.)));
+                    let n: f64 = idx.iter().map(|i| groups[*i].g).sum();
+                    let gap = (main.wr - base) * 100.;
+                    let side = if gap.abs() < 0.05 { "average".into() } else { format!("{:.1}% {} average", gap.abs(), if gap > 0. { "above" } else { "below" }) };
+                    let line = format!("{side}, {} games, {:.0}% of players", games(n), share(idx) * 100.);
+                    ui.add(egui::Label::new(RichText::new(line).color(DIM)).truncate());
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if import && primary(ui, "Import to client").clicked() {
+                        let _ = self.tx.send(Msg::Ui(UiCmd::ImportBuild { champ: cid, cluster: idx[0] }));
+                        self.notify(format!("Sent the {name} build to League"));
+                    }
+                    if styles.len() > 1 && best == Some(at) {
+                        chip(ui, "Highest win rate", GOOD, BUFF);
+                    }
+                    if styles.len() > 1 && popular == Some(at) {
+                        chip(ui, "Most played", TEXT, CARD_HI);
+                    }
+                });
+            });
+            ui.add_space(8.);
+            ui.horizontal_wrapped(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("Core").font(semi(13.)).color(DIM));
+                    ui.horizontal(|ui| {
+                        for it in &main.core {
+                            self.item_icon(ui, meta, it.id, 52., None, base);
+                        }
+                    });
+                });
+                let rest: Vec<u32> = main.completion.iter().map(|i| i.id).filter(|id| !main.core.iter().any(|c| c.id == *id)).collect();
+                if !rest.is_empty() {
+                    ui.add_space(16.);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("Then").font(semi(13.)).color(DIM));
+                        ui.horizontal(|ui| {
+                            for id in rest {
+                                self.item_icon(ui, meta, id, 40., None, base);
+                            }
+                        });
+                    });
+                }
+            });
+            if !main.options.is_empty() {
+                ui.add_space(6.);
+                ui.label(RichText::new("Best next items").font(semi(13.)).color(DIM));
+                ui.horizontal_wrapped(|ui| {
+                    for it in main.options.iter().take(8) {
+                        self.item_icon(ui, meta, it.id, 36., Some((it.wr, it.pick)), base);
+                    }
+                });
+            }
+            if idx.len() > 1 {
+                ui.add_space(6.);
+                ui.label(RichText::new("Other cores").font(semi(13.)).color(DIM));
+                ui.horizontal_wrapped(|ui| {
+                    for vi in idx.iter().skip(1) {
+                        let v = &groups[*vi];
+                        ui.spacing_mut().item_spacing.x = 4.;
+                        for it in &v.core {
+                            let tex = self.tex(ui.ctx(), &meta.item_icon(it.id));
+                            icon(ui, tex, 28., 5.).on_hover_text(meta.item_name(it.id));
+                        }
+                        ui.add_space(3.);
+                        ui.label(RichText::new(pct(v.wr)).font(semi(13.5)).color(wr_color(v.wr - base)))
+                            .on_hover_text(format!("{} games", games(v.g)));
+                        ui.add_space(18.);
+                    }
+                });
+            }
+        });
+        let saved: Vec<_> = self.cfg.saved_builds.iter().enumerate().filter(|(_, b)| b.0 == cid).map(|(i, b)| (i, b.1.clone())).collect();
+        for (index, ids) in saved {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Saved").font(semi(13.)).color(DIM));
+                ui.spacing_mut().item_spacing.x = 4.;
+                for id in ids {
+                    let tex = self.tex(ui.ctx(), &meta.item_icon(id));
+                    icon(ui, tex, 28., 5.).on_hover_text(meta.item_name(id));
+                }
+                ui.add_space(6.);
+                if link(ui, "Remove").clicked() {
+                    self.cfg.saved_builds.remove(index);
+                    self.save_preferences();
+                }
+            });
+        }
+    }
+
+    /// Boots, spells, and the items worth buying or skipping.
+    fn essentials(&mut self, ui: &mut Ui, meta: &Meta, detail: &ChampDetail, base: f64, wide: bool) {
+        let boots: Vec<_> = detail.boots.top.iter().filter_map(|c| Some((c.items.first()?.id, c.wr, c.pick))).take(3).collect();
+        let strong: Vec<_> = detail.single_items.top.iter().filter_map(|c| Some((c.items.first()?.id, c.wr, c.pick))).take(10).collect();
+        let traps: Vec<_> = detail.single_items.popular_bad.iter().filter_map(|c| Some((c.items.first()?.id, c.wr, c.pick))).take(5).collect();
+        let kit = |app: &mut Self, ui: &mut Ui| {
+            section(ui, "Boots and spells");
+            card(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    for (id, wr, pick) in &boots {
+                        app.item_icon(ui, meta, *id, 38., Some((*wr, *pick)), base);
+                    }
+                    for s in detail.spells.top.iter().take(2) {
+                        ui.add_space(8.);
+                        let (r, resp) = ui.allocate_exact_size(vec2(79., 58.), Sense::hover());
+                        for (i, it) in s.items.iter().take(2).enumerate() {
+                            let tex = app.tex(ui.ctx(), &it.icon);
+                            paint_icon(ui, Rect::from_min_size(r.min + vec2(41. * i as f32, 0.), vec2(38., 38.)), tex, 6.);
+                        }
+                        text_at(ui, r.center_bottom(), Align2::CENTER_BOTTOM, &pct(s.wr), semi(12.), wr_color(s.wr - base));
+                        resp.on_hover_text(s.items.iter().map(|i| i.name_en.as_str()).collect::<Vec<_>>().join(" and "));
+                    }
+                });
+            });
+        };
+        let items = |app: &mut Self, ui: &mut Ui| {
+            section(ui, "Strongest items");
+            card(ui, |ui| {
+                ui.set_width(ui.available_width());
+                // drop the last item rather than leave it alone on a row
+                let gap = ui.spacing().item_spacing.x;
+                let per = (((ui.available_width() + gap) / (38. + gap)) as usize).max(2);
+                let shown = strong.len() - usize::from(strong.len() > per && strong.len() % per == 1);
+                ui.horizontal_wrapped(|ui| {
+                    for (id, wr, pick) in &strong[..shown] {
+                        app.item_icon(ui, meta, *id, 38., Some((*wr, *pick)), base);
+                    }
+                });
+                if !traps.is_empty() {
+                    ui.add_space(4.);
+                    ui.label(RichText::new("Popular but below average").font(semi(13.)).color(DIM))
+                        .on_hover_text("Games with these items win less than this champion's average. Some of that is players buying them when already behind.");
+                    ui.horizontal_wrapped(|ui| {
+                        for (id, wr, pick) in &traps {
+                            app.item_icon(ui, meta, *id, 38., Some((*wr, *pick)), base);
+                        }
+                    });
+                }
+            });
+        };
+        if wide {
+            split(ui, 16., &[1., 1.4], |cols| {
+                kit(self, &mut cols[0]);
+                items(self, &mut cols[1]);
+            });
+        } else {
+            kit(self, ui);
+            items(self, ui);
+        }
+    }
+
+    /// The best augments of each rarity; everything else one click away.
+    fn augments(&mut self, ui: &mut Ui, meta: &Meta, detail: &ChampDetail, ratings: &HashMap<u32, AugRating>) {
+        section_with(ui, "Augments", |ui| {
+            segmented(ui, &mut self.round, &[(None, "Any round"), (Some(1), "1st"), (Some(2), "2nd"), (Some(3), "3rd"), (Some(4), "4th")]);
+        });
+        let lists = RARITIES.map(|(key, ..)| {
+            let mut list: Vec<(u32, Rating)> = detail
+                .top
+                .get(key)
+                .map(|l| l.iter().filter_map(|a| ratings.get(&a.id).map(|r| (a.id, r.at_round(self.round).0))).collect())
+                .unwrap_or_default();
+            list.retain(|(_, r)| r.games >= self.cfg.min_sample as f64);
+            list.sort_by(|a, b| b.1.delta.total_cmp(&a.1.delta));
+            list
+        });
+        let total: usize = lists.iter().map(Vec::len).sum();
+        if total == 0 {
+            ui.colored_label(DIM, "No augments meet the minimum number of games for this round.");
+            return;
+        }
+        let (all, mut open) = (self.all_augs, None);
+        split(ui, 14., &[1.; 3], |cols| {
+            for (i, list) in lists.iter().enumerate() {
+                let (_, title, color) = RARITIES[i];
+                card(&mut cols[i], |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 2.;
+                    ui.label(RichText::new(title).font(heavy(17.)).color(rgb(color)));
+                    ui.add_space(4.);
+                    for (id, r) in list.iter().take(if all { list.len() } else { 7 }) {
+                        if self.aug_line(ui, meta, *id, i, *r) {
+                            open = Some(*id);
+                        }
+                    }
+                    if !all && list.len() > 12 {
+                        ui.add_space(8.);
+                        ui.label(RichText::new("Avoid").font(semi(13.)).color(DIM));
+                        for (id, r) in list.iter().rev().take(3) {
+                            if self.aug_line(ui, meta, *id, i, *r) {
+                                open = Some(*id);
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        ui.add_space(4.);
+        if link(ui, &if all { "Show only the best".to_string() } else { format!("Show all {total} augments") }).clicked() {
+            self.all_augs = !all;
+        }
+        if let Some(id) = open {
+            self.show_augment(id);
+        }
+    }
+
+    fn aug_line(&mut self, ui: &mut Ui, meta: &Meta, id: u32, rarity: usize, r: Rating) -> bool {
+        let Some(info) = meta.augs.get(&id.to_string()) else { return false };
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.), Sense::click());
+        if resp.hovered() || resp.has_focus() {
+            ui.painter().rect_filled(rect.expand2(vec2(6., 0.)), 6., CARD_HI);
+        }
+        let y = rect.center().y;
+        let art = Rect::from_center_size(pos2(rect.left() + 14., y), vec2(28., 28.));
+        let tex = self.tex(ui.ctx(), &meta.aug_icon(id).unwrap_or_default());
+        aug_token(ui, art, tex, Some(rarity));
+        let wr = text_at(ui, pos2(rect.right(), y), Align2::RIGHT_CENTER, &pct(r.wr), semi(13.), wr_color(r.delta));
+        tier_pill_at(ui, pos2(rect.right() - 76., y), r.tier, 12.);
+        clipped_text(ui, pos2(art.right() + 9., y - 9.), &info.name_en, semi(13.5), TEXT, wr.right() - 84. - art.right() - 9.);
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_ui(|ui| {
+                ui.set_max_width(320.);
+                ui.label(RichText::new(&info.name_en).font(bold(15.)));
+                ui.label(clean_desc(&info.desc_en));
+                ui.colored_label(DIM, format!("{} adjusted win rate in {} games", pct(r.wr), games(r.games)));
+            })
+            .clicked()
+    }
+
+    fn pair_ideas(&mut self, ui: &mut Ui, meta: &Meta, detail: &ChampDetail, cid: u32, info: &ChampInfo) {
+        let enough = |id: &u32| detail.pool.iter().any(|v| v.id == *id && v.g >= self.cfg.min_sample as f64);
+        let pairs: Vec<_> = crate::combos::catalog(meta).into_iter().filter(|(a, b, _)| enough(a) && enough(b)).collect();
+        let plans: Vec<_> = self
+            .cfg
+            .plans
+            .iter()
+            .filter(|p| p.champion == cid || p.champion == 0 && (p.role.is_empty() || info.tags.contains(&p.role)))
+            .cloned()
+            .collect();
+        if pairs.is_empty() && plans.is_empty() {
+            return;
+        }
+        let mut open = None;
+        section(ui, "Augment pairs");
+        ui.colored_label(DIM, "Completing two pairs in one match counts as a jackpot. Pick one to plan around it.");
+        ui.horizontal_wrapped(|ui| {
+            for plan in plans {
+                if ui.button(&plan.name).on_hover_text("One of your presets").clicked() {
+                    open = Some(plan);
+                }
+            }
+            for (a, b, kind) in pairs {
+                let label = format!("{} + {}", crate::combos::name(meta, a), crate::combos::name(meta, b));
+                if ui.button(label).on_hover_text(kind).clicked() {
+                    let name = format!("{} {kind}", info.name_en);
+                    open = Some(crate::config::Plan { name, champion: cid, augments: vec![a, b], ..Default::default() });
+                }
+            }
+        });
+        if let Some(plan) = open {
+            self.lab.plan = plan;
+            self.lab.page = 0;
+            self.tab = Tab::Lab;
+        }
+    }
+
+    pub(super) fn item_icon(&mut self, ui: &mut Ui, meta: &Meta, id: u32, size: f32, stats: Option<(f64, f64)>, base: f64) {
+        let tex = self.tex(ui.ctx(), &meta.item_icon(id));
+        // one block, so wrapped rows know its size
+        let (r, resp) = ui.allocate_exact_size(vec2(size, size + if stats.is_some() { 20. } else { 0. }), Sense::hover());
+        paint_icon(ui, Rect::from_min_size(r.min, vec2(size, size)), tex, 6.);
+        if let Some((wr, _)) = stats {
+            text_at(ui, r.center_bottom(), Align2::CENTER_BOTTOM, &pct(wr), semi(12.), wr_color(wr - base));
+        }
+        resp.on_hover_ui(|ui| {
+            ui.label(RichText::new(meta.item_name(id)).font(bold(14.)));
+            if let Some((wr, pick)) = stats {
+                let (d, _) = delta_text(wr - base);
+                ui.colored_label(DIM, format!("{} win rate ({d}), bought in {:.0}% of games", pct(wr), pick * 100.));
+            }
+        });
+    }
+}

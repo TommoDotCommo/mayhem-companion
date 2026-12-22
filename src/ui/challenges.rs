@@ -36,19 +36,24 @@ fn pill(ui: &Ui, pos: egui::Pos2, level: &str) -> f32 {
     let color = level_color(level);
     paint_pill(ui, pos, &level_name(level), semi(12.0), PANEL, color)
 }
-fn bar(ui: &Ui, rect: Rect, frac: f64, color: Color32) {
-    ui.painter().rect_filled(rect, Rounding::same(rect.height() / 2.0), CARD_HI);
-    let fill = Rect::from_min_size(rect.min, vec2(rect.width() * frac.clamp(0.0, 1.0) as f32, rect.height()));
-    if fill.width() > 0.5 {
-        ui.painter().rect_filled(fill, Rounding::same(rect.height() / 2.0), color);
-    }
-}
 fn progress_text(c: &Challenge) -> (String, String) {
     if c.maxed() {
         (amount(c.value), "Highest level".into())
     } else {
-        (format!("{} / {}", amount(c.value), amount(c.next_threshold)), format!("→ {}", level_name(&c.next_level)))
+        (format!("{} / {}", amount(c.value), amount(c.next_threshold)), format!("to {}", level_name(&c.next_level)))
     }
+}
+
+/// A challenge in two lines and a bar, for the Home page.
+pub(super) fn small_goal(ui: &mut Ui, c: &Challenge) {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 46.), Sense::hover());
+    let (value, next) = progress_text(c);
+    let v = text_at(ui, r.right_top() + vec2(0., 2.), Align2::RIGHT_TOP, &value, semi(13.), TEXT);
+    clipped_text(ui, r.min + vec2(0., 1.), &c.name, semi(14.), TEXT, v.left() - r.left() - 10.);
+    clipped_text(ui, r.min + vec2(0., 20.), &c.description, reg(12.5), DIM, r.width());
+    let track = Rect::from_min_size(r.min + vec2(0., 40.), vec2(r.width(), 4.));
+    progress_bar(ui, track, c.progress().unwrap_or_default(), level_color(&c.next_level));
+    resp.on_hover_text(format!("{}\n{}\n{value} {next}", c.name, c.description));
 }
 
 /// One challenge: name and description on the left; level, progress bar and numbers on the right.
@@ -60,7 +65,7 @@ fn challenge_row(ui: &mut Ui, c: &Challenge, open: Option<bool>) -> bool {
         resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     }
     let selected = open == Some(true);
-    ui.painter().rect_filled(r, 10., if selected || resp.hovered() && open.is_some() { CARD_HI } else { CARD });
+    ui.painter().rect_filled(r, 9., if selected || resp.hovered() && open.is_some() { CARD_HI } else { PANEL });
     let ink = level_color(if c.maxed() { &c.level } else { &c.next_level });
     let mid = r.center().y;
     let p = pos2(r.left() + 25., mid);
@@ -70,14 +75,14 @@ fn challenge_row(ui: &mut Ui, c: &Challenge, open: Option<bool>) -> bool {
     let x = r.right() - (r.width() * 0.43).clamp(386., 540.);
     let start = r.min + vec2(49., 11.);
     let width = x - start.x - 12.;
-    let name = clipped_text(ui, start, &c.name, bold(16.), TEXT, width - if open.is_some() { 110. } else { 0. });
+    let name = clipped_text(ui, start, &c.name, bold(16.), TEXT, width - if open.is_some() { 122. } else { 0. });
     if open.is_some() {
         paint_pill(
             ui,
             pos2(name.right() + 9., name.center().y),
-            if selected { "Hide list" } else { "Champions  +" },
-            semi(11.5),
-            PANEL,
+            if selected { "Hide champions" } else { "Show champions" },
+            semi(12.),
+            Color32::TRANSPARENT,
             ACCENT,
         );
     }
@@ -86,7 +91,7 @@ fn challenge_row(ui: &mut Ui, c: &Challenge, open: Option<bool>) -> bool {
     let left = x + 107.;
     let right = r.right() - 18.;
     let (value, next) = progress_text(c);
-    let label = if c.maxed() || c.reverse { next } else { format!("{} left  {next}", amount(c.next_threshold - c.value)) };
+    let label = if c.maxed() || c.reverse { next } else { format!("{} left {next}", amount(c.next_threshold - c.value)) };
     let label = if ui.painter().layout_no_wrap(format!("{value}   {label}"), semi(13.), TEXT).size().x > right - left {
         progress_text(c).1
     } else {
@@ -95,7 +100,7 @@ fn challenge_row(ui: &mut Ui, c: &Challenge, open: Option<bool>) -> bool {
     let target = text_at(ui, pos2(right, r.top() + 15.), Align2::RIGHT_TOP, &label, semi(12.5), ink);
     clipped_text(ui, pos2(left, r.top() + 15.), &value, semi(13.), TEXT, target.left() - left - 6.);
     if let Some(frac) = c.progress() {
-        bar(ui, Rect::from_min_size(pos2(left, mid + 8.), vec2(right - left, 7.)), frac, ink);
+        progress_bar(ui, Rect::from_min_size(pos2(left, mid + 8.), vec2(right - left, 7.)), frac, ink);
     } else {
         text_at(
             ui,
@@ -106,7 +111,7 @@ fn challenge_row(ui: &mut Ui, c: &Challenge, open: Option<bool>) -> bool {
             DIM,
         );
     }
-    let mut tip = format!("{}   ·   {value}\n{}", c.name, c.description);
+    let mut tip = format!("{}\n{}\n{value}", c.name, c.description);
     if c.percentile > 0. && !c.capstone {
         tip += &format!("\nTop {:.1}% of players", c.percentile);
     }
@@ -144,16 +149,9 @@ fn champion_lists(ui: &mut Ui, images: &mut Images, meta: Option<&Meta>, c: &Cha
             return;
         }
         ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(search).hint_text("Search champions").desired_width(220.0));
-            for (v, label) in [
-                (ListShow::All, "All".to_string()),
-                (ListShow::Left, format!("Left · {}", left.len())),
-                (ListShow::Done, format!("Done · {}", done.len())),
-            ] {
-                if ui.selectable_label(*show == v, RichText::new(label).font(semi(12.5))).clicked() {
-                    *show = v;
-                }
-            }
+            search_box(ui, search, "Search champions", 220.);
+            let (l, d) = (format!("{} left", left.len()), format!("{} done", done.len()));
+            segmented(ui, show, &[(ListShow::All, "All"), (ListShow::Left, &l), (ListShow::Done, &d)]);
         });
         ui.add_space(4.0);
         let needle = plain(search);
@@ -210,14 +208,14 @@ fn champion_lists(ui: &mut Ui, images: &mut Images, meta: Option<&Meta>, c: &Cha
                     if dim {
                         text_at(ui, icon.right_bottom() - vec2(3.0, 2.0), Align2::RIGHT_BOTTOM, "✓", bold(13.0), GOOD);
                     }
-                    resp.on_hover_text(format!("{name} · {}", if dim { "done" } else { "left" }));
+                    resp.on_hover_text(format!("{name}, {}", if dim { "done" } else { "still to do" }));
                 }
             });
             ui.add_space(6.0);
         };
         if *show != ListShow::Done {
             if left.is_empty() {
-                ui.label(RichText::new("✓ Every champion done").font(semi(13.0)).color(GOOD));
+                ui.label(RichText::new("Every champion done").font(semi(13.0)).color(GOOD));
             } else {
                 group(ui, "left", TEXT, &left, false);
             }
@@ -302,17 +300,17 @@ fn hero(ui: &mut Ui, snap: &Snapshot, root: &Challenge, goals: &mut Goals) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 116.), Sense::hover());
     let left = if groups.is_empty() { r.width() } else { (r.width() * 0.34).max(327.) };
     let main = Rect::from_min_size(r.min, vec2(left, r.height()));
-    ui.painter().rect_filled(main, 13., Color32::from_rgb(31, 28, 58));
+    ui.painter().rect_filled(main, 10., PANEL);
     dial(ui, r.min + vec2(56., 58.), if earned { Some(1.) } else { need.map(|v| root.value / v) }, ink);
     let title = if earned && snap.equipped_title == GOD {
-        "ARAM God   ✓ Equipped"
+        "ARAM God, equipped"
     } else if earned {
-        "ARAM God   ✓"
+        "ARAM God, earned"
     } else {
         GOD
     };
     let details = if earned {
-        format!("{} points   ·   Title earned", amount(root.value))
+        format!("{} points", amount(root.value))
     } else {
         need.map(|n| format!("{} / {} points", amount(root.value), amount(n)))
             .unwrap_or_else(|| format!("{} points", amount(root.value)))
@@ -346,25 +344,25 @@ fn hero(ui: &mut Ui, snap: &Snapshot, root: &Challenge, goals: &mut Goals) {
         let resp = ui.interact(tile, ui.id().with(("category", c.id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let active = goals.view == View::Category(c.id);
         let ink = level_color(&c.level);
-        ui.painter().rect_filled(tile, 12., if resp.hovered() || active { CARD_HI } else { CARD });
+        ui.painter().rect_filled(tile, 10., if resp.hovered() || active { CARD_HI } else { PANEL });
         if active {
-            ui.painter().rect_stroke(tile, 12., Stroke::new(1_f32, ACCENT));
+            ui.painter().rect_stroke(tile.shrink(0.5), 10., Stroke::new(1_f32, ACCENT));
         }
         let start = tile.min + vec2(14., 13.);
         let width = tile.width() - 28.;
         clipped_text(ui, start, &c.name, bold(16.), TEXT, width);
-        pill(ui, start + vec2(0., 36.), &c.level);
+        text_at(ui, start + vec2(0., 36.), Align2::LEFT_CENTER, &level_name(&c.level), semi(13.), ink);
         let (value, next) = progress_text(c);
-        let target = if c.maxed() { value.clone() } else { format!("{value}   {next}") };
+        let target = if c.maxed() { value.clone() } else { format!("{value} {next}") };
         clipped_text(ui, start + vec2(0., 54.), &target, semi(12.5), DIM, width);
         if let Some(progress) = c.progress() {
-            bar(ui, Rect::from_min_size(start + vec2(0., 81.), vec2(width, 6.)), progress, ink);
+            progress_bar(ui, Rect::from_min_size(start + vec2(0., 81.), vec2(width, 6.)), progress, ink);
         }
         if resp.clicked() {
             goals.view = if active { View::Closest } else { View::Category(c.id) };
             goals.search.clear();
         }
-        resp.on_hover_text(format!("{}   ·   {value} points   {next}\nShow challenges in this category", c.name));
+        resp.on_hover_text(format!("{}: {value} points {next}\nShow the challenges in this category", c.name));
     }
 }
 fn snap_title_level(root: &Challenge) -> &str {
@@ -380,35 +378,35 @@ fn titles(ui: &mut Ui, snap: &Snapshot) {
     }
     let n = if ui.available_width() > 1120. { 3 } else { 2 };
     for row in titles.chunks(n) {
-        ui.columns(n, |cols| {
+        split(ui, 10., &vec![1.; n], |cols| {
             for (ui, (c, t)) in cols.iter_mut().zip(row) {
                 let earned = c.has(&t.level);
                 let color = if earned { GOOD } else { level_color(&t.level) };
-                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 112.), Sense::hover());
-                ui.painter().rect_filled(r, 12., CARD);
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 108.), Sense::hover());
+                ui.painter().rect_filled(r, 10., PANEL);
                 let status = if t.name == snap.equipped_title {
-                    "EQUIPPED"
+                    "Equipped"
                 } else if earned {
-                    "EARNED"
+                    "Earned"
                 } else {
-                    "LOCKED"
+                    "Locked"
                 };
                 let pos = r.min + vec2(16., 12.);
-                text_at(ui, pos, Align2::LEFT_TOP, status, semi(11.5), color);
-                clipped_text(ui, pos + vec2(0., 18.), &t.name, bold(19.), TEXT, r.width() - 32.);
+                text_at(ui, pos, Align2::LEFT_TOP, status, semi(12.5), color);
+                clipped_text(ui, pos + vec2(0., 19.), &t.name, heavy(19.), TEXT, r.width() - 32.);
                 let need = c.threshold(&t.level).filter(|v| *v > 0.);
                 let gap =
-                    need.filter(|_| !earned && !c.reverse).map(|v| format!("   ·   {} left", amount(v - c.value))).unwrap_or_default();
+                    need.filter(|_| !earned && !c.reverse).map(|v| format!(", {} left", amount(v - c.value))).unwrap_or_default();
                 clipped_text(
                     ui,
                     pos + vec2(0., 49.),
-                    &format!("{}   ·   {}{gap}", c.name, level_name(&t.level)),
+                    &format!("{}: {}{gap}", c.name, level_name(&t.level)),
                     reg(13.),
                     DIM,
                     r.width() - 32.,
                 );
                 if earned || (!c.reverse && need.is_some()) {
-                    bar(
+                    progress_bar(
                         ui,
                         Rect::from_min_size(pos + vec2(0., 78.), vec2(r.width() - 32., 6.)),
                         if earned { 1. } else { c.value / need.unwrap_or(1.) },
@@ -431,7 +429,7 @@ enum GoalState {
 impl GoalState {
     fn label(self) -> (&'static str, Color32) {
         match self {
-            Self::Open => ("Open", ACCENT),
+            Self::Open => ("To do", TEXT),
             Self::Complete => ("Done", GOOD),
             Self::Unknown => ("Unsynced", WARN),
             Self::Ineligible => ("Ineligible", FAINT),
@@ -495,59 +493,50 @@ impl App {
         }
         let focus = &mut self.tracked_challenge;
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Champion goals").font(bold(16.)).color(TEXT));
-            ui.label(RichText::new(meta.champ_name(cid)).font(semi(15.)).color(ACCENT));
+            ui.label(RichText::new(format!("Goals on {}", meta.champ_name(cid))).font(heavy(18.)));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let selected =
-                    champion_goals(snap).find(|c| Some(c.id) == *focus).map(|c| c.name.as_str()).unwrap_or("All champion goals");
-                egui::ComboBox::from_id_salt("pick-goal")
-                    .width(218.)
-                    .selected_text(elide(ui, selected, semi(13.), 180.))
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(focus, None, "All champion goals");
-                        for c in champion_goals(snap) {
-                            ui.selectable_value(focus, Some(c.id), &c.name).on_hover_text(&c.description);
-                        }
-                    })
-                    .response
-                    .on_hover_text(
-                        "Focus one goal across your pick and bench. Challenges ranking puts eligible unfinished picks first.",
-                    );
+                let selected = champion_goals(snap).find(|c| Some(c.id) == *focus).map_or("All champion goals", |c| c.name.as_str());
+                dropdown(ui, "pick-goal", selected, 218., |ui| {
+                    ui.selectable_value(focus, None, "All champion goals");
+                    for c in champion_goals(snap) {
+                        ui.selectable_value(focus, Some(c.id), &c.name).on_hover_text(&c.description);
+                    }
+                })
+                .on_hover_text("Follow one goal across your pick and the bench");
             });
         });
         let rows = ordered(snap, cid, *focus);
-        let count = if ui.available_width() < 760. { 2 } else { 3 };
         if rows.is_empty() {
-            ui.allocate_ui(vec2(ui.available_width(), 62.), |ui| {
-                ui.small("No champion goals apply to this pick.");
-            });
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 58.), Sense::hover());
+            text_at(ui, r.left_top(), Align2::LEFT_TOP, "No champion goals apply to this pick.", reg(13.), DIM);
             return;
         }
-        ui.columns(count.min(rows.len()), |cols| {
-            for (col, (c, s)) in cols.iter_mut().zip(&rows) {
+        let count = if ui.available_width() < 760. { 2 } else { 3 };
+        split(ui, 10., &vec![1.; count], |cols| {
+            for (ui, (c, s)) in cols.iter_mut().zip(&rows) {
                 let (label, color) = s.label();
-                let (r, resp) = col.allocate_exact_size(vec2(col.available_width(), 62.), Sense::click());
+                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 58.), Sense::click());
                 let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                 if resp.clicked() {
                     *focus = if *focus == Some(c.id) { None } else { Some(c.id) };
                 }
-                col.painter().rect_filled(r, 9., if resp.hovered() { CARD_HI } else { CARD });
+                ui.painter().rect_filled(r, 9., if resp.hovered() { CARD_HI } else { PANEL });
                 if Some(c.id) == *focus {
-                    col.painter().rect_stroke(r, 9., Stroke::new(1_f32, color));
+                    ui.painter().rect_stroke(r.shrink(0.5), 9., Stroke::new(1_f32, ACCENT));
                 }
-                let a = r.min + vec2(11., 7.);
-                clipped_text(col, a, &c.name, semi(14.), TEXT, r.width() - 20.);
-                let tag = text_at(col, a + vec2(0., 22.), Align2::LEFT_TOP, label, semi(12.5), color);
+                let a = r.min + vec2(12., 7.);
+                clipped_text(ui, a, &c.name, semi(13.5), TEXT, r.width() - 24.);
+                let tag = text_at(ui, a + vec2(0., 20.), Align2::LEFT_TOP, label, semi(12.5), color);
                 let (v, next) = progress_text(c);
-                let stats = if c.maxed() { format!("{v} · Max") } else { format!("{v}  {next}") };
-                clipped_text(col, pos2(tag.right() + 10., a.y + 22.), &stats, reg(12.), DIM, r.right() - tag.right() - 20.);
+                let stats = if c.maxed() { v.clone() } else { format!("{v} {next}") };
+                clipped_text(ui, pos2(tag.right() + 9., a.y + 20.), &stats, reg(12.5), DIM, r.right() - tag.right() - 20.);
                 if let Some(frac) = c.progress() {
-                    bar(col, Rect::from_min_size(a + vec2(0., 44.), vec2(r.width() - 22., 4.)), frac, level_color(&c.next_level));
+                    progress_bar(ui, Rect::from_min_size(a + vec2(0., 41.), vec2(r.width() - 24., 4.)), frac, level_color(&c.next_level));
                 }
-                resp.on_hover_text(format!("{}\n{}\n{v}   {next}\nClick to toggle focus across the bench", c.name, c.description));
+                resp.on_hover_text(format!("{}\n{}\n{v} {next}\nClick to follow it across the bench", c.name, c.description));
             }
         });
-        ui.add_space(5.);
+        ui.add_space(12.);
     }
 
     pub(super) fn picker_row(
@@ -567,17 +556,14 @@ impl App {
         };
         let rating = champion_rating(info, &self.cfg);
         let (r, resp) = ui.allocate_exact_size(
-            vec2(ui.available_width() - 3., if rows.is_empty() { 48. } else { 62. }),
+            vec2(ui.available_width() - 8., if rows.is_empty() { 48. } else { 62. }),
             if own { Sense::hover() } else { Sense::click() },
         );
         let resp = if own { resp } else { resp.on_hover_cursor(egui::CursorIcon::PointingHand) };
         if resp.hovered() {
             self.preview_champ = Some(cid);
         }
-        ui.painter().rect_filled(r, 10., if own || resp.hovered() { CARD_HI } else { CARD });
-        if own {
-            ui.painter().rect_stroke(r, 10., Stroke::new(1_f32, ACCENT));
-        }
+        ui.painter().rect_filled(r, 9., if own || resp.hovered() { CARD_HI } else { CARD });
         let side = (r.height() - 14.).min(46.);
         paint_icon(
             ui,
@@ -600,14 +586,14 @@ impl App {
             let (label, color) = if focus.is_some() {
                 (s.label().0.to_owned(), s.label().1)
             } else if open > 0 {
-                (format!("{open} open"), ACCENT)
+                (format!("{open} to do"), TEXT)
             } else if done == rows.len() {
                 ("All done".into(), GOOD)
             } else {
                 ("Unsynced".into(), WARN)
             };
             let p = pos2(start, r.top() + 42.);
-            let width = paint_pill(ui, p, &label, semi(12.), PANEL, color);
+            let width = text_at(ui, p, Align2::LEFT_CENTER, &label, semi(12.5), color).width();
             let sub = if focus.is_none() && done == rows.len() { format!("{done} completed") } else { c.name.clone() };
             clipped_text(ui, p + vec2(width + 8., -8.), &sub, reg(12.5), DIM, r.right() - start - width - 18.);
         }
@@ -633,7 +619,7 @@ impl App {
             }
             ui.small(reasons);
             if !own {
-                ui.colored_label(ACCENT, "Click to swap");
+                ui.colored_label(ACCENT, "Click to swap to this champion");
             }
         });
         resp
@@ -697,7 +683,7 @@ impl App {
                         60..=1439 => format!("{}h ago", mins / 60),
                         _ => format!("{}d ago", mins / 1440),
                     };
-                    format!("League client   ·   Updated {when}")
+                    format!("Updated {when}")
                 })
                 .unwrap_or_default();
             if data_heading(ui, "Challenges", &status) {
@@ -722,24 +708,26 @@ impl App {
             }
             ui.add_space(8.);
             let earned = snap.titles().iter().filter(|(c, t)| c.has(&t.level)).count();
-            ui.horizontal_wrapped(|ui| {
-                for (view, label) in [
+            let titles_label = format!("Titles {earned}/{}", snap.titles().len());
+            ui.horizontal(|ui| {
+                let views = [
                     (View::Closest, "Closest"),
                     (View::Aram, "All ARAM"),
-                    (View::Champions, "Champions"),
+                    (View::Champions, "By champion"),
                     (View::Other, "Any mode"),
-                    (View::Titles, &format!("Titles   {earned}/{}", snap.titles().len())),
-                ] {
-                    if ui.selectable_value(&mut self.goals.view, view, label).changed() {
-                        self.goals.search.clear();
-                    }
+                    (View::Titles, titles_label.as_str()),
+                ];
+                if segmented(ui, &mut self.goals.view, &views) {
+                    self.goals.search.clear();
                 }
                 if self.goals.view != View::Titles {
-                    ui.separator();
-                    ui.add(egui::TextEdit::singleline(&mut self.goals.search).desired_width(175.).hint_text("Find a challenge"));
-                    if self.goals.view != View::Closest {
-                        ui.checkbox(&mut self.goals.unfinished, "In progress");
-                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if self.goals.view != View::Closest {
+                            segmented(ui, &mut self.goals.unfinished, &[(false, "All"), (true, "Unfinished")]);
+                        }
+                        let w = ui.available_width().clamp(120., 230.);
+                        search_box(ui, &mut self.goals.search, "Find a challenge", w);
+                    });
                 }
             });
             ui.add_space(6.);
@@ -747,20 +735,20 @@ impl App {
             let heading = match view {
                 View::Closest => "Closest to the next level",
                 View::Aram => "All ARAM challenges",
-                View::Champions => "Champion checklists",
+                View::Champions => "Once per champion",
                 View::Other => "Any mode",
                 View::Titles => "ARAM titles",
                 View::Category(id) => snap.get(id).map(|c| c.name.as_str()).unwrap_or("ARAM"),
             };
             let rows = self.goals.rows(&snap);
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(heading).font(bold(18.)));
-                ui.small(match view {
-                    View::Champions => "Select a challenge to browse champions",
-                    View::Closest => "Ranked by progress within the current tier",
-                    View::Other => "These goals do not contribute to ARAM God",
-                    View::Titles => "Earn titles by reaching the listed tier",
-                    _ => "Select a category above to narrow the list",
+                ui.label(RichText::new(heading).font(heavy(18.)));
+                ui.colored_label(DIM, match view {
+                    View::Champions => "Click one to see which champions are left",
+                    View::Closest => "Ranked by progress towards the next tier",
+                    View::Other => "These don't count towards ARAM God",
+                    View::Titles => "Reach the listed tier to earn each one",
+                    _ => "",
                 });
             });
             let id = ui.id().with(("challenge-scroll", view));
@@ -790,7 +778,7 @@ impl App {
                 let mut section = String::new();
                 for c in rows {
                     let group = match view {
-                        View::Aram if snap.other_aram.contains(c) => "Other ARAM   ·   Outside ARAM Authority",
+                        View::Aram if snap.other_aram.contains(c) => "Other ARAM, outside ARAM Authority",
                         View::Aram => snap.get(c.parent).map(|p| p.name.as_str()).unwrap_or("ARAM"),
                         View::Other => match c.parent_name.as_str() {
                             "Guru" => "Champion mastery",
@@ -804,11 +792,12 @@ impl App {
                     };
                     if section != group {
                         section = group.into();
-                        ui.label(RichText::new(group).font(semi(14.)).color(ACCENT));
+                        ui.add_space(6.);
+                        ui.label(RichText::new(group).font(semi(14.)).color(DIM));
                     }
                     ui.push_id(c.id, |ui| self.challenge_entry(ui, meta, c));
                 }
-                ui.small("Grandmaster and Challenger cut-offs move with the ladder. Values come from the League client.");
+                ui.colored_label(FAINT, "Grandmaster and Challenger cut-offs move with the ladder. Values come from the League client.");
             });
         });
     }
@@ -863,7 +852,6 @@ mod tests {
 
     #[test]
     fn hovering_previews_and_only_a_bench_click_requests_a_swap() {
-        use egui::{Event, Modifiers, PointerButton, RawInput};
         let ctx = egui::Context::default();
         setup(&ctx);
         let cfg = Config { bench_mode: "Challenges".into(), ..Default::default() };
@@ -881,27 +869,21 @@ mod tests {
         }
         let meta = Arc::new(meta);
         let session = ChampSelectState { my_champ: 2, bench: vec![1], teammates: vec![], bench_enabled: true, rerolls: None, trades: vec![] };
-        let mut frame = |events| {
-            let input =
-                RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(980., 620.))), events, ..Default::default() };
+        let preview = std::cell::Cell::new(None);
+        let mut draw = |ctx: &egui::Context| {
             app.preview_champ = None;
-            let _ = ctx.run(input, |ctx| {
-                egui::SidePanel::left("picker").exact_width(360.).show(ctx, |ui| app.champ_select_side(ui, &meta, &session));
-                egui::CentralPanel::default().show(ctx, |ui| app.pick_board(ui, &meta, app.preview_champ.unwrap_or(2)));
-            });
-            (app.preview_champ, app.tracked_challenge)
+            egui::SidePanel::left("picker").exact_width(372.).show(ctx, |ui| app.champ_select_side(ui, &meta, &session));
+            egui::CentralPanel::default().show(ctx, |ui| app.pick_board(ui, &meta, app.preview_champ.unwrap_or(2)));
+            preview.set(app.preview_champ);
         };
-        frame(vec![]);
-        let click = |pos, pressed| Event::PointerButton { pos, pressed, button: PointerButton::Primary, modifiers: Modifiers::NONE };
-        let tile = pos2(520., 65.);
-        frame(vec![Event::PointerMoved(tile), click(tile, true)]);
-        assert_eq!(frame(vec![click(tile, false)]).1, Some(1));
-        let bench = pos2(98., 201.);
-        assert_eq!(frame(vec![Event::PointerMoved(bench)]).0, Some(1));
+        let size = vec2(980., 620.);
+        hover_text(&ctx, size, "Champion 1", &mut draw);
+        assert_eq!(preview.get(), Some(1));
         assert!(rx.try_recv().is_err());
-        frame(vec![click(bench, true)]);
-        frame(vec![click(bench, false)]);
+        click_text(&ctx, size, "Champion 1", &mut draw);
         assert!(matches!(rx.try_recv(), Ok(Msg::Ui(UiCmd::SwapBench(1)))));
         assert!(rx.try_recv().is_err());
+        click_text(&ctx, size, "To do", &mut draw);
+        assert_eq!(app.tracked_challenge, Some(1));
     }
 }

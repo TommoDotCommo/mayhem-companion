@@ -59,7 +59,7 @@ pub struct Engine {
 }
 
 /// Leads the F8 panel and the Live tab.
-const NEXT_BUY: &str = "Next buy";
+pub const NEXT_BUY: &str = "Next buy";
 
 fn u32_of(v: &Value) -> u32 {
     v.as_u64().unwrap_or(0) as u32

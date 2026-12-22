@@ -1,9 +1,13 @@
-//! Look and feel + small painted widgets for the companion window.
+//! Look and feel + the shared controls of the companion window.
+//!
+//! Colour carries one meaning each: ACCENT = clickable or selected, GOOD/BAD = better or worse,
+//! tier and rarity colours only on tiers and rarities. Pink is the logo and S+.
+//! Augments always sit in the game's cut-corner card frame; nothing else has cut corners.
 
-use crate::model::Tier;
+use crate::model::{Tier, RARITIES};
 use egui::{
-    vec2, Align2, Color32, FontData, FontDefinitions, FontFamily, FontId, Rect, Response, Rounding, Sense, Stroke,
-    TextStyle, Ui, Vec2,
+    epaint::PathStroke, pos2, vec2, Align, Align2, Color32, FontData, FontDefinitions, FontFamily, FontId, Layout, Pos2, Rect,
+    Response, RichText, Rounding, Sense, Shape, Stroke, TextStyle, Ui, UiBuilder, Vec2,
 };
 
 pub const BG: Color32 = Color32::from_rgb(0x09, 0x0d, 0x19);
@@ -17,8 +21,11 @@ pub const FAINT: Color32 = Color32::from_rgb(0x86, 0x96, 0xb7);
 pub const ACCENT: Color32 = Color32::from_rgb(0x5e, 0xe7, 0xfb);
 pub const GOOD: Color32 = Color32::from_rgb(0x54, 0xe8, 0xb6);
 pub const BAD: Color32 = Color32::from_rgb(0xff, 0x80, 0x94);
-pub const PINK: Color32 = Color32::from_rgb(255, 100, 168);
 pub const WARN: Color32 = Color32::from_rgb(0xfb, 0x92, 0x3c);
+/// Sunken: text fields, tracks and segmented controls.
+pub const FIELD: Color32 = Color32::from_rgb(0x06, 0x09, 0x13);
+/// Every control on a toolbar is this tall, so rows line up.
+pub const CONTROL: f32 = 32.0;
 
 pub fn rgb(c: [u8; 3]) -> Color32 {
     Color32::from_rgb(c[0], c[1], c[2])
@@ -49,12 +56,13 @@ pub fn setup(ctx: &egui::Context) {
             Err(_) => false,
         }
     };
-    let has_black = add("heavy", "seguibl.ttf");
     let has_icons = add("fluent", "SegoeIcons.ttf") || add("fluent", "segmdl2.ttf");
     let has_reg = add("segoe", "segoeui.ttf");
     let has_sb = add("segoe_sb", "seguisb.ttf");
     let has_b = add("segoe_b", "segoeuib.ttf");
     let has_sym = add("segoe_sym", "seguisym.ttf");
+    // Chakra Petch (OFL, assets/fonts): its clipped corners match the cards.
+    fonts.font_data.insert("display".into(), FontData::from_static(include_bytes!("../../assets/fonts/ChakraPetch-Bold.ttf")));
     let base = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
     let family = |first: Option<&str>| {
         let mut v: Vec<String> = first.into_iter().map(String::from).collect();
@@ -68,14 +76,14 @@ pub fn setup(ctx: &egui::Context) {
         v
     };
     let icons = family(has_icons.then_some("fluent"));
-    let heavy = family(has_black.then_some("heavy"));
+    let display = family(Some("display"));
     let proportional = family(None);
     let semibold = family(has_sb.then_some("segoe_sb"));
     let boldf = family(has_b.then_some("segoe_b"));
     fonts.families.insert(FontFamily::Proportional, proportional);
     fonts.families.insert(FontFamily::Name("semibold".into()), semibold);
     fonts.families.insert(FontFamily::Name("bold".into()), boldf);
-    fonts.families.insert(FontFamily::Name("heavy".into()), heavy);
+    fonts.families.insert(FontFamily::Name("heavy".into()), display);
     fonts.families.insert(FontFamily::Name("icons".into()), icons);
     ctx.set_fonts(fonts);
 
@@ -83,9 +91,11 @@ pub fn setup(ctx: &egui::Context) {
         s.text_styles.insert(TextStyle::Body, reg(14.0));
         s.text_styles.insert(TextStyle::Button, semi(14.0));
         s.text_styles.insert(TextStyle::Small, reg(12.0));
-        s.text_styles.insert(TextStyle::Heading, bold(23.0));
+        s.text_styles.insert(TextStyle::Heading, heavy(20.0));
         s.spacing.item_spacing = vec2(8.0, 6.0);
         s.spacing.button_padding = vec2(12.0, 6.0);
+        s.spacing.interact_size.y = CONTROL;
+        s.spacing.slider_width = 160.0;
         // Solid, always-visible bars: the floating default hides them until hovered, so pages didn't look scrollable.
         s.spacing.scroll = egui::style::ScrollStyle {
             bar_width: 5.0,
@@ -101,7 +111,7 @@ pub fn setup(ctx: &egui::Context) {
         *v = egui::Visuals::dark();
         v.panel_fill = BG;
         v.window_fill = PANEL;
-        v.extreme_bg_color = Color32::from_rgb(0x0a, 0x0c, 0x11);
+        v.extreme_bg_color = FIELD;
         v.faint_bg_color = CARD;
         v.override_text_color = Some(TEXT);
         v.hyperlink_color = ACCENT;
@@ -113,9 +123,9 @@ pub fn setup(ctx: &egui::Context) {
             w.rounding = Rounding::same(6.0);
         }
         v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER);
-        v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
+        v.widgets.inactive.bg_stroke = Stroke::NONE;
         v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT);
-        v.widgets.active.bg_stroke = Stroke::new(1.0_f32, PINK);
+        v.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
         v.widgets.active.fg_stroke = Stroke::new(2.0_f32, ACCENT);
         v.widgets.inactive.weak_bg_fill = CARD_HI;
         v.widgets.inactive.bg_fill = CARD_HI;
@@ -168,18 +178,28 @@ pub fn icon(ui: &mut Ui, tex: Option<egui::TextureId>, size: f32, rounding: f32)
     resp
 }
 
+/// A heading inside a page.
 pub fn section(ui: &mut Ui, title: &str) {
-    ui.add_space(14.0);
-    ui.label(egui::RichText::new(title).font(bold(13.)).color(ACCENT));
-    ui.add_space(4.0);
+    ui.add_space(16.0);
+    ui.label(RichText::new(title).font(heavy(18.0)).color(TEXT));
+    ui.add_space(2.0);
+}
+
+/// A heading with something at the right-hand end of the same line.
+pub fn section_with(ui: &mut Ui, title: &str, right: impl FnOnce(&mut Ui)) {
+    ui.add_space(16.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(title).font(heavy(18.0)).color(TEXT));
+        ui.with_layout(Layout::right_to_left(Align::Center), right);
+    });
+    ui.add_space(2.0);
 }
 
 pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     egui::Frame::none()
-        .fill(CARD)
-        .rounding(Rounding::same(13.0))
-        .stroke(Stroke::new(1.0_f32, BORDER))
-        .inner_margin(egui::Margin::same(12.0))
+        .fill(PANEL)
+        .rounding(Rounding::same(10.0))
+        .inner_margin(egui::Margin::same(14.0))
         .show(ui, add)
         .inner
 }
@@ -268,36 +288,20 @@ pub fn page_frame() -> egui::Frame {
     egui::Frame::none().fill(BG).inner_margin(egui::Margin::symmetric(26., 22.))
 }
 
-pub fn row_background(ui: &Ui, rect: Rect, selected: bool) {
-    ui.painter().rect_filled(rect, 9., if selected { CARD_HI } else { CARD });
-    if selected {
-        ui.painter().rect_filled(
-            Rect::from_center_size(egui::pos2(rect.left() + 1.5, rect.center().y), vec2(3., rect.height() * 0.55)),
-            1.5,
-            ACCENT,
-        );
-    }
-}
-
 pub fn empty_state(ui: &mut Ui, glyph: &str, title: &str, detail: &str) {
-    ui.add_space(12.);
-    card(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.vertical_centered(|ui| {
-            ui.add_space(40.);
-            ui.label(egui::RichText::new(glyph).font(symbol(36.)).color(ACCENT));
-            ui.add_space(5.);
-            ui.label(egui::RichText::new(title).font(bold(21.)).color(TEXT));
-            ui.colored_label(DIM, detail);
-            ui.add_space(40.);
-        });
+    ui.add_space(70.);
+    ui.vertical_centered(|ui| {
+        ui.label(RichText::new(glyph).font(symbol(34.)).color(FAINT));
+        ui.add_space(6.);
+        ui.label(RichText::new(title).font(heavy(21.)).color(TEXT));
+        ui.colored_label(DIM, detail);
     });
 }
 
 /// A compact page heading that keeps the data refresh action in view.
 pub fn data_heading(ui: &mut Ui, title: &str, status: &str) -> bool {
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(title).font(heavy(27.)).color(TEXT));
+        ui.label(egui::RichText::new(title).font(heavy(26.)).color(TEXT));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let refresh = ui.button("Refresh").clicked();
             ui.add(egui::Label::new(egui::RichText::new(status).font(reg(13.)).color(DIM)).truncate()).on_hover_text(status);
@@ -313,4 +317,270 @@ pub fn clipped_text(ui: &Ui, pos: egui::Pos2, text: &str, font: FontId, color: C
     let rect = Rect::from_min_size(pos, galley.size());
     ui.painter().galley(pos, galley, color);
     rect
+}
+
+// ------------------------------------------------------------------ layout
+
+/// Columns with the given weights. Unlike `Ui::columns`, text isn't stretched to both edges.
+pub fn split<R>(ui: &mut Ui, gap: f32, weights: &[f32], add: impl FnOnce(&mut [Ui]) -> R) -> R {
+    let total: f32 = weights.iter().sum();
+    let room = ui.available_width();
+    let space = (room - gap * (weights.len() as f32 - 1.)).max(0.);
+    let top = ui.cursor().min;
+    let bottom = ui.max_rect().bottom();
+    let mut x = top.x;
+    let mut cols: Vec<Ui> = weights
+        .iter()
+        .enumerate()
+        .map(|(i, weight)| {
+            let w = space * weight / total;
+            let rect = Rect::from_min_max(pos2(x, top.y), pos2(x + w, bottom));
+            x += w + gap;
+            let mut col = ui.new_child(UiBuilder::new().id_salt(("split", i)).max_rect(rect).layout(Layout::top_down(Align::Min)));
+            col.set_width(w);
+            col
+        })
+        .collect();
+    let out = add(&mut cols);
+    let h = cols.iter().map(|c| c.min_size().y).fold(0., f32::max);
+    ui.advance_cursor_after_rect(Rect::from_min_size(top, vec2(room, h)));
+    out
+}
+
+pub fn halves<R>(ui: &mut Ui, add: impl FnOnce(&mut [Ui]) -> R) -> R {
+    split(ui, 16., &[1., 1.], add)
+}
+
+// ------------------------------------------------------------------ controls
+
+/// A text box with a search icon, and a clear button once something is typed.
+pub fn search_box(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
+    let (r, _) = ui.allocate_exact_size(vec2(width, CONTROL), Sense::hover());
+    let id = ui.id().with(("search", hint));
+    let clear = Rect::from_min_max(pos2(r.right() - 28., r.top()), r.right_bottom());
+    let edit = Rect::from_min_max(pos2(r.left() + 32., r.top()), pos2(clear.left(), r.bottom()));
+    let resp = text_in(ui, r, edit, id, text, hint, usize::MAX);
+    let ink = if resp.has_focus() { ACCENT } else { FAINT };
+    text_at(ui, pos2(r.left() + 17., r.center().y), Align2::CENTER_CENTER, "\u{e721}", symbol(13.), ink);
+    if !text.is_empty() {
+        let x = ui.interact(clear, id.with("clear"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        text_at(ui, clear.center(), Align2::CENTER_CENTER, "\u{e711}", symbol(11.), if x.hovered() { TEXT } else { FAINT });
+        if x.on_hover_text("Clear").clicked() {
+            text.clear();
+        }
+    }
+    resp
+}
+
+/// A plain text box, as tall as the other controls.
+pub fn field(ui: &mut Ui, id: &str, text: &mut String, hint: &str, width: f32, limit: usize) -> Response {
+    let (r, _) = ui.allocate_exact_size(vec2(width, CONTROL), Sense::hover());
+    let id = ui.id().with(("field", id));
+    text_in(ui, r, r.shrink2(vec2(11., 0.)), id, text, hint, limit)
+}
+
+fn text_in(ui: &mut Ui, frame: Rect, edit: Rect, id: egui::Id, text: &mut String, hint: &str, limit: usize) -> Response {
+    let focused = ui.memory(|m| m.has_focus(id));
+    ui.painter().rect(frame, 6., FIELD, Stroke::new(1.0_f32, if focused { ACCENT } else { BORDER }));
+    // a child of its own, so the row carries on after the frame and not after the text
+    let mut inner = ui.new_child(UiBuilder::new().max_rect(edit).layout(Layout::left_to_right(Align::Center)));
+    inner.add(
+        egui::TextEdit::singleline(text)
+            .id(id)
+            .frame(false)
+            .margin(egui::Margin::ZERO)
+            .char_limit(limit)
+            .hint_text(RichText::new(hint).color(FAINT))
+            .desired_width(edit.width()),
+    )
+}
+
+/// One choice out of a few, in a single control. Returns true when it changed.
+pub fn segmented<T: PartialEq + Clone>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
+    let font = semi(13.5);
+    let widths: Vec<f32> =
+        options.iter().map(|(_, l)| ui.painter().layout_no_wrap(l.to_string(), font.clone(), TEXT).size().x + 24.).collect();
+    let (r, _) = ui.allocate_exact_size(vec2(widths.iter().sum::<f32>() + 6., CONTROL), Sense::hover());
+    ui.painter().rect_filled(r, 7., FIELD);
+    let mut x = r.left() + 3.;
+    let mut changed = false;
+    for (i, ((option, label), w)) in options.iter().zip(widths).enumerate() {
+        let cell = Rect::from_min_size(pos2(x, r.top() + 3.), vec2(w, r.height() - 6.));
+        x += w;
+        let resp = ui.interact(cell, ui.id().with(("segment", *label, i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let on = *value == *option;
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, on, *label));
+        if on {
+            ui.painter().rect_filled(cell, 5., CARD_HI);
+        }
+        if resp.has_focus() {
+            ui.painter().rect_stroke(cell, 5., Stroke::new(1.0_f32, ACCENT));
+        }
+        let ink = if on { ACCENT } else if resp.hovered() { TEXT } else { DIM };
+        text_at(ui, cell.center(), Align2::CENTER_CENTER, label, font.clone(), ink);
+        if resp.clicked() && !on {
+            *value = option.clone();
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// A button that opens a list. `add` fills the list; a click inside closes it.
+pub fn dropdown(ui: &mut Ui, id: &str, label: &str, width: f32, add: impl FnOnce(&mut Ui)) -> Response {
+    let (r, resp) = ui.allocate_exact_size(vec2(width, CONTROL), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let popup = ui.id().with((id, "list"));
+    let open = ui.memory(|m| m.is_popup_open(popup));
+    let edge = if open || resp.hovered() || resp.has_focus() { ACCENT } else { BORDER };
+    ui.painter().rect(r, 6., PANEL, Stroke::new(1.0_f32, edge));
+    clipped_text(ui, pos2(r.left() + 12., r.center().y - 9.), label, semi(13.5), TEXT, width - 40.);
+    text_at(ui, pos2(r.right() - 15., r.center().y), Align2::CENTER_CENTER, "\u{e70d}", symbol(10.), DIM);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, label));
+    if resp.clicked() {
+        ui.memory_mut(|m| m.toggle_popup(popup));
+    }
+    egui::popup::popup_below_widget(ui, popup, &resp, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+        ui.set_min_width(width - 14.);
+        egui::ScrollArea::vertical().max_height(320.).show(ui, add);
+    });
+    resp
+}
+
+/// The main action of a page. At most one per view.
+pub fn primary(ui: &mut Ui, label: &str) -> Response {
+    ui.add(egui::Button::new(RichText::new(label).font(bold(14.)).color(BG)).fill(ACCENT).min_size(vec2(0., CONTROL)))
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A text-only action.
+pub fn link(ui: &mut Ui, label: &str) -> Response {
+    let resp = ui.add(egui::Label::new(RichText::new(label).font(semi(13.5)).color(ACCENT)).selectable(false).sense(Sense::click()));
+    if resp.hovered() {
+        ui.painter().hline(resp.rect.x_range(), resp.rect.bottom(), Stroke::new(1.0_f32, ACCENT));
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+// ------------------------------------------------------------------ augment cards
+
+/// The outline of an in-game augment card: a rectangle with its corners cut.
+fn cut_corners(r: Rect, cut: f32) -> Vec<Pos2> {
+    vec![
+        pos2(r.left() + cut, r.top()),
+        pos2(r.right() - cut, r.top()),
+        pos2(r.right(), r.top() + cut),
+        pos2(r.right(), r.bottom() - cut),
+        pos2(r.right() - cut, r.bottom()),
+        pos2(r.left() + cut, r.bottom()),
+        pos2(r.left(), r.bottom() - cut),
+        pos2(r.left(), r.top() + cut),
+    ]
+}
+
+/// A card frame in its rarity's colour; prismatic shifts across the frame as it does in game.
+pub fn card_frame(ui: &Ui, r: Rect, cut: f32, rarity: Option<usize>, fill: Color32, width: f32) {
+    let (back, edge) = frame_shapes(r, cut, rarity, fill, width);
+    ui.painter().add(back);
+    ui.painter().add(edge);
+}
+
+pub fn frame_shapes(r: Rect, cut: f32, rarity: Option<usize>, fill: Color32, width: f32) -> (Shape, Shape) {
+    let points = cut_corners(r, cut);
+    let stroke = match rarity {
+        Some(0) => PathStroke::new_uv(width, |rect: Rect, p: Pos2| {
+            let t = ((p.x - rect.left()) / rect.width().max(1.) + (p.y - rect.top()) / rect.height().max(1.)) / 2.;
+            let stops = [[255., 143., 208.], [190., 150., 255.], [112., 214., 255.]];
+            let (a, b, t) = if t < 0.5 { (stops[0], stops[1], t * 2.) } else { (stops[1], stops[2], t * 2. - 1.) };
+            let mix = |i: usize| egui::lerp(a[i]..=b[i], t.clamp(0., 1.)) as u8;
+            Color32::from_rgb(mix(0), mix(1), mix(2))
+        }),
+        Some(i) => PathStroke::new(width, rgb(RARITIES[i.min(2)].2)),
+        None => PathStroke::new(width, BORDER),
+    };
+    (Shape::convex_polygon(points.clone(), fill, Stroke::NONE), Shape::closed_line(points, stroke))
+}
+
+/// An augment's icon in its small card frame.
+pub fn aug_token(ui: &Ui, r: Rect, tex: Option<egui::TextureId>, rarity: Option<usize>) {
+    card_frame(ui, r.shrink(0.75), r.width() * 0.18, rarity, FIELD, 1.5);
+    if let Some(id) = tex {
+        egui::Image::new(egui::load::SizedTexture::new(id, r.size() * 0.76)).paint_at(ui, r.shrink(r.width() * 0.12));
+    }
+}
+
+/// The tier letter that heads a shelf.
+pub fn shelf_label(ui: &Ui, r: Rect, tier: Tier, count: usize) {
+    let color = rgb(tier.rgb());
+    ui.painter().rect_filled(r, 8., PANEL);
+    // the letter stays in view while its shelf scrolls past
+    let top = r.top().max(ui.clip_rect().top()).min(r.bottom() - 62.).max(r.top());
+    text_at(ui, pos2(r.center().x, top + 26.), Align2::CENTER_CENTER, tier.label(), heavy(26.), color);
+    text_at(ui, pos2(r.center().x, top + 49.), Align2::CENTER_CENTER, &count.to_string(), reg(12.), DIM);
+}
+
+/// How clearly the samples separate two cards: 1-3 bars.
+pub fn confidence(ui: &Ui, right_bottom: Pos2, sure: u8, ink: Color32) {
+    for i in 0..3u8 {
+        let h = 6. + 4. * i as f32;
+        let r = Rect::from_min_size(pos2(right_bottom.x - 21. + 8. * i as f32, right_bottom.y - h), vec2(5., h));
+        ui.painter().rect_filled(r, 1., if i < sure { ink } else { ink.linear_multiply(0.28) });
+    }
+}
+
+pub fn progress_bar(ui: &Ui, r: Rect, frac: f64, color: Color32) {
+    let round = Rounding::same(r.height() / 2.);
+    ui.painter().rect_filled(r, round, CARD_HI);
+    let fill = Rect::from_min_size(r.min, vec2(r.width() * frac.clamp(0., 1.) as f32, r.height()));
+    if fill.width() > 0.5 {
+        ui.painter().rect_filled(fill, round, color);
+    }
+}
+
+/// A short message at the bottom of the window. `age` in seconds; it fades out after four.
+pub fn toast(ctx: &egui::Context, text: &str, age: f32) {
+    let fade = (1. - (age - 3.6) / 0.4).clamp(0., 1.);
+    egui::Area::new("toast".into()).order(egui::Order::Foreground).anchor(Align2::CENTER_BOTTOM, vec2(0., -26.)).interactable(false).show(ctx, |ui| {
+        ui.set_opacity(fade);
+        egui::Frame::none().fill(CARD_HI).rounding(8.).stroke(Stroke::new(1.0_f32, ACCENT)).inner_margin(egui::Margin::symmetric(16., 10.)).show(ui, |ui| {
+            ui.set_max_width(560.);
+            ui.label(RichText::new(text).font(semi(14.)).color(TEXT));
+        });
+    });
+}
+
+// ------------------------------------------------------------------ driving the UI in tests
+
+#[cfg(test)]
+fn frame(ctx: &egui::Context, size: Vec2, events: Vec<egui::Event>, draw: &mut impl FnMut(&egui::Context)) -> Vec<(String, Rect)> {
+    fn walk(shape: &Shape, out: &mut Vec<(String, Rect)>) {
+        match shape {
+            Shape::Text(t) => out.push((t.galley.text().to_string(), t.visual_bounding_rect())),
+            Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            _ => {}
+        }
+    }
+    let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), events, ..Default::default() };
+    let mut out = vec![];
+    ctx.run(input, |ctx| draw(ctx)).shapes.iter().for_each(|s| walk(&s.shape, &mut out));
+    out
+}
+
+/// Moves the pointer onto the first painted text that reads exactly `text` (tooltips paint last).
+#[cfg(test)]
+pub fn hover_text(ctx: &egui::Context, size: Vec2, text: &str, mut draw: impl FnMut(&egui::Context)) -> Pos2 {
+    frame(ctx, size, vec![], &mut draw);
+    let painted = frame(ctx, size, vec![], &mut draw);
+    let at = painted.iter().find(|(t, _)| t == text).unwrap_or_else(|| panic!("{text:?} isn't on screen: {painted:?}")).1.center();
+    frame(ctx, size, vec![egui::Event::PointerMoved(at)], &mut draw);
+    at
+}
+
+#[cfg(test)]
+pub fn click_text(ctx: &egui::Context, size: Vec2, text: &str, mut draw: impl FnMut(&egui::Context)) {
+    let pos = hover_text(ctx, size, text, &mut draw);
+    for pressed in [true, false] {
+        let button = egui::PointerButton::Primary;
+        frame(ctx, size, vec![egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE }], &mut draw);
+    }
 }

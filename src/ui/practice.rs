@@ -67,77 +67,90 @@ impl App {
         ui.horizontal(|ui| {
             let image = meta.champs.get(&q.champion.to_string()).map(|c| c.image.clone()).unwrap_or_default();
             let tex = self.tex(ui.ctx(), &image);
-            icon(ui, tex, 46., 8.);
+            icon(ui, tex, 56., 8.);
+            ui.add_space(4.);
             ui.vertical(|ui| {
-                ui.label(RichText::new(format!("{} · round {}", meta.champ_name(q.champion), q.round)).font(bold(20.)));
-                let source = if q.took.is_some() { "From one of your games" } else { "Made-up offer with this patch's numbers" };
-                ui.colored_label(DIM, format!("{source}. Which card has the highest win rate here?"));
+                ui.label(RichText::new(format!("{}, round {}", meta.champ_name(q.champion), q.round)).font(heavy(24.)));
+                let source = if q.took.is_some() { "This offer is from one of your games." } else { "A made-up offer with this patch's numbers." };
+                ui.colored_label(DIM, format!("{source} Which card wins most here?"));
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.practice.total > 0 {
-                    ui.label(RichText::new(format!("{} / {}", self.practice.right, self.practice.total)).font(bold(22.)).color(ACCENT));
+                    ui.label(RichText::new(format!("{} of {} right", self.practice.right, self.practice.total)).font(heavy(20.)));
                 }
             });
         });
-        ui.add_space(8.);
+        ui.add_space(12.);
         let best = q.best();
-        ui.columns(q.cards.len(), |cols| {
+        // 1, 2 and 3 pick a card; Enter goes on
+        let key = ui.input(|i| {
+            [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3].iter().position(|k| i.key_pressed(*k)).and_then(|n| q.cards.get(n)).map(|c| c.0)
+        });
+        let next = ui.input(|i| i.key_pressed(egui::Key::Enter)) && ui.memory(|m| m.focused().is_none());
+        let mut chosen = key.filter(|_| answer.is_none());
+        split(ui, 16., &vec![1.; q.cards.len()], |cols| {
             for (ui, (id, (rank, of))) in cols.iter_mut().zip(&q.cards) {
                 let Some(info) = meta.augs.get(&id.to_string()) else {
                     ui.label(format!("Augment #{id}"));
                     continue;
                 };
-                let edge = match answer {
-                    Some(_) if *id == best => GOOD,
-                    Some(a) if *id == a => BAD,
-                    _ => BORDER,
+                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 300.), Sense::click());
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, answer.is_none(), &info.name_en));
+                let right = answer.is_some() && *id == best;
+                let wrong = answer == Some(*id) && !right;
+                let faded = answer.is_some() && !right && !wrong;
+                let lit = right || answer.is_none() && (resp.hovered() || resp.has_focus());
+                let rarity = RARITIES.iter().position(|x| x.0 == info.rarity);
+                card_frame(ui, r.shrink(1.5), 18., rarity.filter(|_| !faded), if lit { CARD_HI } else { CARD }, 2.);
+                let inner = r.shrink2(vec2(20., 22.));
+                let art = Rect::from_center_size(pos2(r.center().x, inner.top() + 36.), vec2(72., 72.));
+                if let Some(tex) = self.images.get(ui.ctx(), &meta.aug_icon(*id).unwrap_or_default()) {
+                    paint_icon(ui, art, Some(tex), 0.);
+                }
+                let ink = if faded { DIM } else { TEXT };
+                let center = |ui: &Ui, y: f32, text: String, font: egui::FontId, color: Color32, rows: usize| {
+                    let mut job = egui::text::LayoutJob::simple(text, font, color, inner.width());
+                    job.halign = Align::Center;
+                    job.wrap.max_rows = rows;
+                    let galley = ui.fonts(|f| f.layout_job(job));
+                    let h = galley.size().y;
+                    ui.painter().galley(pos2(r.center().x, y), galley, color);
+                    y + h
                 };
-                let shown = egui::Frame::none()
-                    .fill(CARD)
-                    .stroke(Stroke::new(if edge == BORDER { 1.0_f32 } else { 2. }, edge))
-                    .rounding(Rounding::same(12.))
-                    .inner_margin(Margin::same(14.))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.set_min_height(210.);
-                        let tex = self.images.get(ui.ctx(), &meta.aug_icon(*id).unwrap_or_default());
-                        icon(ui, tex, 44., 8.);
-                        ui.label(RichText::new(&info.name_en).font(bold(17.)));
-                        if let Some((_, rarity, color)) = RARITIES.iter().find(|r| r.0 == info.rarity) {
-                            ui.label(RichText::new(*rarity).font(semi(12.)).color(rgb(*color)));
-                        }
-                        ui.label(RichText::new(clean_desc(&info.desc_en)).font(reg(13.)).color(DIM));
-                        if answer.is_some() {
-                            let color = if *id == best { GOOD } else { TEXT };
-                            ui.label(RichText::new(format!("{} of {of}", ordinal(*rank))).font(bold(16.)).color(color));
-                            if q.took == Some(*id) {
-                                ui.colored_label(ACCENT, "You took this one");
-                            }
-                        }
-                    })
-                    .response
-                    .interact(Sense::click());
-                if answer.is_none() && shown.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                    self.practice.answer = Some(*id);
-                    self.practice.total += 1;
-                    self.practice.right += usize::from(*id == best);
+                let y = center(ui, art.bottom() + 10., info.name_en.clone(), heavy(20.), ink, 2);
+                center(ui, y + 6., clean_desc(&info.desc_en), reg(13.), DIM, 5);
+                if answer.is_some() {
+                    let color = if right { GOOD } else if wrong { BAD } else { DIM };
+                    let took = if q.took == Some(*id) { ", you took it" } else { "" };
+                    center(ui, r.bottom() - 40., format!("{} of {of}{took}", ordinal(*rank)), semi(15.), color, 1);
+                } else if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    chosen = Some(*id);
                 }
             }
         });
-        ui.add_space(8.);
-        if let Some(a) = self.practice.answer {
-            let place = |id: u32| q.cards.iter().find(|c| c.0 == id).map(|c| c.1 .0).unwrap_or(0);
-            let (text, color) = if a == best {
-                ("Right: that's the strongest of the three.".to_string(), GOOD)
-            } else {
-                let behind = place(a).saturating_sub(place(best));
-                (format!("{} is stronger here, by {behind} places.", crate::combos::name(meta, best)), WARN)
-            };
-            ui.label(RichText::new(text).font(semi(15.)).color(color));
-            if ui.button("Next offer").clicked() {
-                self.practice.question = None;
-            }
+        if let Some(id) = chosen {
+            self.practice.answer = Some(id);
+            self.practice.total += 1;
+            self.practice.right += usize::from(id == best);
         }
-        ui.small("Ranks come from win rates for this champion and round. Your build and pairs can still make another card the better pick.");
+        ui.add_space(12.);
+        if let Some(a) = answer {
+            let place = |id: u32| q.cards.iter().find(|c| c.0 == id).map(|c| c.1 .0).unwrap_or(0);
+            ui.horizontal(|ui| {
+                if primary(ui, "Next offer").on_hover_text("Enter").clicked() || next {
+                    self.practice.question = None;
+                }
+                ui.add_space(6.);
+                let (text, color) = if a == best {
+                    ("Right, that's the strongest of the three.".to_string(), GOOD)
+                } else {
+                    let behind = place(a).saturating_sub(place(best));
+                    (format!("{} is stronger here, by {behind} places.", crate::combos::name(meta, best)), WARN)
+                };
+                ui.label(RichText::new(text).font(semi(15.)).color(color));
+            });
+        } else {
+            ui.colored_label(FAINT, "Click a card or press 1, 2 or 3. Your build and pairs can still make another card the better pick in a real game.");
+        }
     }
 }

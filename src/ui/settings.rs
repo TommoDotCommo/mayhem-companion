@@ -1,176 +1,307 @@
 use super::*;
 
-fn group(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
-    card(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.label(RichText::new(title).font(bold(18.)).color(TEXT));
-        ui.add_space(3.);
-        add(ui);
-    });
-    ui.add_space(8.);
-}
+const PAGES: [&str; 7] = ["Champion select", "In game", "Card badges", "Shortcuts", "Performance", "Updates and data", "Troubleshooting"];
 
-fn toggle(ui: &mut Ui, label: &str, value: &mut bool) -> bool {
-    let (rect, mut resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.), Sense::click());
+/// A switch with its label and, below, what it does.
+fn toggle(ui: &mut Ui, label: &str, hint: &str, value: &mut bool) -> bool {
+    let w = ui.available_width();
+    let note = (!hint.is_empty()).then(|| ui.painter().layout(hint.to_string(), reg(13.), DIM, w - 80.));
+    let h = 32. + note.as_ref().map_or(0., |n| n.size().y + 6.);
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
     if resp.clicked() {
         *value = !*value;
         resp.mark_changed();
     }
     resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *value, label));
-    let track = Rect::from_center_size(rect.right_center() - vec2(20., 0.), vec2(38., 21.));
+    let line = rect.top() + 16.;
+    let track = Rect::from_center_size(pos2(rect.right() - 21., line), vec2(38., 21.));
     let t = ui.ctx().animate_bool(resp.id, *value);
     let x = egui::lerp(track.left() + 10.5..=track.right() - 10.5, t);
     ui.painter().rect_filled(track, 11., if *value { ACCENT } else { CARD_HI });
     ui.painter().circle_filled(pos2(x, track.center().y), 7., if *value { BG } else { DIM });
     if resp.has_focus() || resp.hovered() {
-        ui.painter().rect_stroke(track.expand(1.), 12., Stroke::new(1.0_f32, TEXT));
+        ui.painter().rect_stroke(track.expand(1.5), 12., Stroke::new(1.0_f32, ACCENT));
     }
-    text_at(ui, rect.left_center(), Align2::LEFT_CENTER, label, semi(14.), if resp.hovered() { ACCENT } else { TEXT });
+    text_at(ui, pos2(rect.left(), line), Align2::LEFT_CENTER, label, semi(14.5), TEXT);
+    if let Some(note) = note {
+        ui.painter().galley(pos2(rect.left(), rect.top() + 30.), note, DIM);
+    }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).changed()
+}
+
+/// A label on the left, its control on the right.
+fn row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(label).font(semi(14.5)));
+        ui.with_layout(Layout::right_to_left(Align::Center), add);
+    });
+}
+
+fn size_slider(value: &mut f32, range: std::ops::RangeInclusive<f32>) -> egui::Slider<'_> {
+    egui::Slider::new(value, range)
+        .step_by(0.05)
+        .custom_formatter(|v, _| format!("{:.0}%", v * 100.))
+        .custom_parser(|s| s.trim().trim_end_matches('%').parse::<f64>().ok().map(|v| v / 100.))
+}
+
+fn hint(ui: &mut Ui, text: &str) {
+    ui.add(egui::Label::new(RichText::new(text).font(reg(13.)).color(DIM)).wrap());
 }
 
 impl App {
     pub(super) fn tab_settings(&mut self, ctx: &egui::Context) {
-        egui::CentralPanel::default().frame(page_frame()).show(ctx,|ui|page_scroll(ui,"settings-page",|ui|{
-            self.page_header(ui,"Settings",&format!("Mayhem Companion   /   v{}     ·     Changes save automatically",env!("CARGO_PKG_VERSION")));
-            let mut changed=false;
-            ui.spacing_mut().item_spacing.x=16.;
-            ui.columns(2,|cols|{
-                group(&mut cols[0],"Champion select",|ui|{
-                    changed|=toggle(ui,"Open on champion select",&mut self.cfg.open_companion_in_champ_select);
-                    changed|=toggle(ui,"Show champion goals in Live",&mut self.cfg.show_champion_challenges);
-                    ui.colored_label(DIM,"Hover a bench champion to preview goals. Select a goal to compare eligibility across the bench.");
-                });
-                group(&mut cols[0],"Build imports",|ui|{
-                    changed|=toggle(ui,"Import item builds automatically",&mut self.cfg.import_item_set);
-                    changed|=toggle(ui,"Replace builds from other tools",&mut self.cfg.replace_tool_builds);
-                    ui.colored_label(DIM,"Only recognized tool builds for the current champion are replaced. Personal builds are kept.");
-                    ui.separator();
-                    changed|=ui.radio_value(&mut self.cfg.combined_item_sets,false,"Separate page for each build style").changed();
-                    changed|=ui.radio_value(&mut self.cfg.combined_item_sets,true,"All builds on one page").changed();
-                });
-                group(&mut cols[0],"In game",|ui|{
-                    let mut keep=!self.cfg.close_companion_in_game;
-                    changed|=toggle(ui,"Keep the companion open",&mut keep);
-                    self.cfg.close_companion_in_game=!keep;
-                    changed|=toggle(ui,&format!("Open the {} panel when you die",self.cfg.panel_hotkey.clone()),&mut self.cfg.panel_on_death);
-                    ui.colored_label(DIM,"Closes when you respawn, and stays out of the way of augment cards.");
-                    changed|=toggle(ui,"ARAMKit skill priorities and win rates",&mut self.cfg.aramkit);
-                    ui.colored_label(DIM,"Loads the public page for your champion. Only matching patches are shown.");
-                    if keep==false {self.cfg.dashboard=false;}
-                    if toggle(ui,"Persistent live dashboard",&mut self.cfg.dashboard){
-                        if self.cfg.dashboard{self.cfg.close_companion_in_game=false;}
-                        changed=true;
+        egui::SidePanel::left("settings-list")
+            .exact_width(224.)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(egui::Frame::none().fill(BG).inner_margin(Margin { left: 26., right: 6., top: 22., bottom: 18. }))
+            .show(ctx, |ui| {
+                ui.label(RichText::new("Settings").font(heavy(26.)));
+                ui.add_space(8.);
+                ui.spacing_mut().item_spacing.y = 2.;
+                for (i, name) in PAGES.iter().enumerate() {
+                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.), Sense::click());
+                    let on = self.settings_page == i;
+                    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, *name));
+                    if on || resp.hovered() || resp.has_focus() {
+                        ui.painter().rect_filled(r, 7., if on { CARD_HI } else { PANEL });
                     }
-                    if monitor(ui,"Companion",&mut self.cfg.companion_monitor,"Last position"){
-                        if let Some(hwnd)=placement::own_window(crate::overlay::COMPANION_TITLE){placement::move_to(hwnd,&self.cfg.companion_monitor);}
-                        changed=true;
+                    text_at(ui, pos2(r.left() + 12., r.center().y), Align2::LEFT_CENTER, name, semi(14.), if on { ACCENT } else { DIM });
+                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        self.settings_page = i;
                     }
-                    changed|=monitor(ui,"F8 panel",&mut self.cfg.overlay_monitor,"Follow League");
-                    ui.small("Badges and timers always follow the game.");
-                    changed|=layout_editor(ui,&mut self.cfg);
-                });
-                group(&mut cols[0],"Card badges",|ui|{
-                    ui.horizontal_wrapped(|ui|for style in ["Compact","Standard","Detailed"]{
-                        changed|=ui.selectable_value(&mut self.cfg.badge_mode,style.into(),style).changed();
-                    });
-                    changed|=toggle(ui,"Lead with what to do",&mut self.cfg.badge_verdict);
-                    sample(ui,&self.cfg);
-                    for (i,label) in ["Rank","Build fit","Pair and set","Stars","Sample and reference","Other notes"].iter().enumerate(){
-                        changed|=ui.add_enabled(i==0||self.cfg.badge_mode!="Compact",egui::Checkbox::new(&mut self.cfg.badge_lines[i],*label)).changed();
-                    }
-                });
-                group(&mut cols[0],"Shortcuts",|ui|{
-                    changed|=edit_keys(ui,&mut self.cfg,&mut self.lab.keys);
-                });
-                group(&mut cols[1],"Power and performance",|ui|{
-                    ui.horizontal_wrapped(|ui|for profile in ["Eco","Balanced","Responsive"]{
-                        changed|=ui.selectable_value(&mut self.cfg.performance,profile.into(),profile).changed();
-                    });
-                    ui.small("Eco doubles the scan interval. Responsive halves it.");
-                    changed|=toggle(ui,"Use Eco on battery",&mut self.cfg.battery_saver);
-                    changed|=toggle(ui,"Release unused RAM after games",&mut self.cfg.trim_on_idle);
-                    changed|=toggle(ui,"Allow update checks while dormant",&mut self.cfg.idle_updates);
-                    ui.small("Sleep, pause and automatic startup are available in the tray.");
-                });
-                group(&mut cols[1],"Overlay check",|ui|{
-                    let s=self.shared.read().unwrap();
-                    let health=&s.scan_health;
-                    if !health.summary.is_empty(){
-                        ui.colored_label(ACCENT,&health.summary);
-                        if health.last_ms>0{
-                            ui.small(format!("Last sample {}s ago · text similarity estimates OCR quality",(crate::collection::now_ms().saturating_sub(health.last_ms))/1000));
-                            ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
-                        }
-                    }
-                    let step=self.lab.wizard;
-                    ui.strong(format!("Step {} of 3",step+1));
-                    match step{
-                        0=>{ui.label(if s.client==Client::Connected {"League connected. Start a Mayhem match."}else{"Open League. If it stays offline, check the League folder in config.json."});}
-                        1=>{
-                            ui.label(if !self.cfg.scan_cards {"Scanning is disabled in config.json."}else if s.game.is_none(){"Waiting for an active match. Use borderless or windowed mode."}else{"Open an offer, then rescan. Check the card count and text match above."});
-                            if ui.add_enabled(s.game.is_some(),egui::Button::new("Recalibrate and rescan")).clicked(){let _=self.tx.send(Msg::Ui(UiCmd::Rescan));}
-                        }
-                        _=>{
-                            ui.label("Check alignment in the sample. Adjust scale under Overlay layout. Correct missed picks in Live.");
-                            if ui.button("View latest local screenshot").clicked(){
-                                match latest_preview(ctx){Ok(t)=>self.lab.preview=Some(t),Err(e)=>self.settings_status=e}
-                            }
-                            if let Some(t)=self.lab.preview.as_ref(){
-                                ui.add(egui::Image::new(t).max_width(ui.available_width()));
-                                if ui.button("Hide screenshot").clicked(){self.lab.preview=None;}
-                            }
-                        }
-                    }
-                    ui.horizontal(|ui|{
-                        if ui.add_enabled(step>0,egui::Button::new("Back")).clicked(){self.lab.wizard-=1;}
-                        if ui.button(if step==2{"Restart checks"}else{"Next"}).clicked(){self.lab.wizard=(step+1)%3;}
-                    });
-                });
-                group(&mut cols[1],"Updates",|ui|{
-                    changed|=toggle(ui,"Download app updates",&mut self.cfg.auto_update_app);
-                    ui.colored_label(DIM,"Checks at launch and every six hours. Quit from the tray and reopen to install a verified update.");
-                    changed|=toggle(ui,"Refresh ARAM data",&mut self.cfg.auto_update_data);
-                    ui.colored_label(DIM,format!("Refreshes every {} hours. Cached data stays available offline.",self.cfg.cache_hours));
-                    ui.add_space(6.);
-                    ui.horizontal_wrapped(|ui|{
-                        if ui.button("Check for updates").clicked(){let _=self.tx.send(Msg::Ui(UiCmd::CheckUpdates));}
-                        if ui.button("Refresh data now").clicked(){
-                            self.data.load_async("refresh".into(),|d|d.refresh(),repaint);
-                            let _=self.tx.send(Msg::Ui(UiCmd::RefreshData));
-                        }
-                    });
-                    let status=self.shared.read().unwrap().update_status.clone();
-                    if !status.is_empty(){ui.colored_label(ACCENT,status);}
-                    if let Some(e)=self.data.load_error("refresh"){ui.colored_label(BAD,e);}
-                });
-                group(&mut cols[1],"Diagnostics",|ui|{
-                    changed|=toggle(ui,"Save screenshots when badges appear",&mut self.cfg.save_diagnostics);
-                    ui.colored_label(DIM,format!("Captures the entire screen, including names and chat. The newest {} screenshots and scanner notes stay on this PC.",crate::diagnostics::MAX_CAPTURES));
-                    ui.colored_label(DIM,format!("Press {} during a game for a single capture, even when automatic capture is off.",self.cfg.capture_hotkey));
-                    let (shots,bytes)=crate::diagnostics::usage();
-                    ui.label(RichText::new(format!("{shots} saved   ·   {:.1} MB",bytes as f64/1e6)).font(semi(13.)).color(ACCENT));
-                    ui.horizontal_wrapped(|ui|{
-                        if ui.button("Create ZIP").clicked(){
-                            self.settings_status=match crate::diagnostics::zip(){
-                                Ok((path,n))=>{
-                                    let _=std::process::Command::new("explorer").arg(format!("/select,{}",path.display())).spawn();
-                                    format!("Saved {n} screenshots and the log to {}",path.display())
-                                }
-                                Err(e)=>format!("Couldn't create the ZIP: {e}")
-                            };
-                        }
-                        if ui.add_enabled(shots>0,egui::Button::new("Delete screenshots")).clicked(){
-                            self.lab.preview=None;
-                            crate::diagnostics::clear();
-                            self.settings_status="Diagnostic screenshots deleted".into();
-                        }
-                    });
-                    if !self.settings_status.is_empty(){ui.label(&self.settings_status);}
+                }
+                ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                    ui.label(RichText::new(format!("Mayhem Companion {}", env!("CARGO_PKG_VERSION"))).font(reg(12.5)).color(FAINT));
                 });
             });
-            if changed{self.settings_status="Settings saved".into();self.save_preferences();}
-        }));
+        egui::CentralPanel::default().frame(page_frame()).show(ctx, |ui| {
+            page_scroll(ui, &format!("settings-{}", self.settings_page), |ui| {
+                ui.set_max_width(640.);
+                ui.label(RichText::new(PAGES[self.settings_page]).font(heavy(22.)));
+                ui.add_space(6.);
+                ui.spacing_mut().item_spacing.y = 10.;
+                let changed = match self.settings_page {
+                    0 => self.set_select(ui),
+                    1 => self.set_game(ui),
+                    2 => self.set_badges(ui),
+                    3 => {
+                        let applied = edit_keys(ui, &mut self.cfg, &mut self.lab.keys);
+                        if applied {
+                            self.notify("Shortcuts updated");
+                        }
+                        applied
+                    }
+                    4 => self.set_performance(ui),
+                    5 => self.set_updates(ui),
+                    _ => self.set_trouble(ui, ctx),
+                };
+                if changed {
+                    self.save_preferences();
+                }
+                ui.add_space(20.);
+            })
+        });
+    }
+
+    fn set_select(&mut self, ui: &mut Ui) -> bool {
+        let c = &mut self.cfg;
+        let mut changed = toggle(ui, "Open when champion select starts", "", &mut c.open_companion_in_champ_select);
+        let goals = "Shows which one-per-champion challenges your pick and the bench still have to do.";
+        changed |= toggle(ui, "Champion goals", goals, &mut c.show_champion_challenges);
+        section(ui, "Builds in the League client");
+        changed |= toggle(ui, "Import builds automatically", "Adds item pages for your champion to the in-game shop.", &mut c.import_item_set);
+        let replace = "Removes pages other build tools made for the same champion. Pages you made yourself are kept.";
+        changed |= toggle(ui, "Replace builds from other tools", replace, &mut c.replace_tool_builds);
+        row(ui, "Item pages", |ui| {
+            changed |= segmented(ui, &mut c.combined_item_sets, &[(false, "One per build"), (true, "All on one page")]);
+        });
+        changed
+    }
+
+    fn set_game(&mut self, ui: &mut Ui) -> bool {
+        let c = &mut self.cfg;
+        let mut changed = false;
+        let mut keep = !c.close_companion_in_game;
+        if toggle(ui, "Keep this window open during matches", "", &mut keep) {
+            c.close_companion_in_game = !keep;
+            changed = true;
+        }
+        if !keep {
+            c.dashboard = false;
+        }
+        let live = "Stays open, then shows the match report as soon as the game ends.";
+        if toggle(ui, "Use it as a live dashboard", live, &mut c.dashboard) {
+            if c.dashboard {
+                c.close_companion_in_game = false;
+            }
+            changed = true;
+        }
+        let panel = format!("Open the {} panel when you die", c.panel_hotkey);
+        changed |= toggle(ui, &panel, "Closes when you respawn, and stays out of the way of augment cards.", &mut c.panel_on_death);
+        let kit = "Loads ARAMKit's public page for your champion. Only shown when it's for the same patch.";
+        changed |= toggle(ui, "Skill order and win rates from ARAMKit", kit, &mut c.aramkit);
+        section(ui, "Screens");
+        row(ui, "This window", |ui| {
+            if monitor(ui, "companion-screen", &mut c.companion_monitor, "Where I left it") {
+                if let Some(hwnd) = placement::own_window(crate::overlay::COMPANION_TITLE) {
+                    placement::move_to(hwnd, &c.companion_monitor);
+                }
+                changed = true;
+            }
+        });
+        row(ui, "In-game panel", |ui| changed |= monitor(ui, "panel-screen", &mut c.overlay_monitor, "Same as League"));
+        hint(ui, "Card badges and relic timers always follow the game.");
+        section(ui, "Panel position");
+        changed | layout_editor(ui, c)
+    }
+
+    fn set_badges(&mut self, ui: &mut Ui) -> bool {
+        let c = &mut self.cfg;
+        let mut changed = false;
+        hint(ui, "Badges sit above each card while an offer is open. This is how yours look now.");
+        sample(ui, c);
+        row(ui, "Detail", |ui| {
+            let options = ["Compact", "Standard", "Detailed"].map(|s| (s.to_string(), s));
+            changed |= segmented(ui, &mut c.badge_mode, &options);
+        });
+        changed |= toggle(ui, "Lead with what to do", "Puts take, reroll or skip at the top of each badge.", &mut c.badge_verdict);
+        for (i, label) in ["Rank", "Build fit", "Pair and set", "Stars", "Sample and reference", "Other notes"].iter().enumerate() {
+            ui.add_enabled_ui(i == 0 || c.badge_mode != "Compact", |ui| changed |= toggle(ui, label, "", &mut c.badge_lines[i]));
+        }
+        if c.badge_mode == "Compact" {
+            hint(ui, "Compact badges only show the rank. Choose Standard or Detailed for the rest.");
+        }
+        ui.add_space(4.);
+        row(ui, "Size", |ui| changed |= ui.add(size_slider(&mut c.badge_scale, 0.65..=1.25)).changed());
+        changed
+    }
+
+    fn set_performance(&mut self, ui: &mut Ui) -> bool {
+        let c = &mut self.cfg;
+        let mut changed = false;
+        row(ui, "How often to look for cards", |ui| {
+            let options = [("Eco", "Eco"), ("Balanced", "Balanced"), ("Responsive", "Responsive")].map(|(v, l)| (v.to_string(), l));
+            changed |= segmented(ui, &mut c.performance, &options);
+        });
+        hint(ui, "Eco checks half as often as Balanced, Responsive twice as often.");
+        changed |= toggle(ui, "Use Eco on battery", "", &mut c.battery_saver);
+        changed |= toggle(ui, "Free unused memory after games", "", &mut c.trim_on_idle);
+        changed |= toggle(ui, "Check for updates while asleep", "", &mut c.idle_updates);
+        hint(ui, "Sleep, pause and start with Windows are in the tray icon's menu.");
+        changed
+    }
+
+    fn set_updates(&mut self, ui: &mut Ui) -> bool {
+        let mut changed = false;
+        let app = "Checks at launch and every six hours. Quit from the tray and reopen to install one.";
+        changed |= toggle(ui, "Download app updates", app, &mut self.cfg.auto_update_app);
+        let data = format!("Refreshes every {} hours. The last download keeps working offline.", self.cfg.cache_hours);
+        changed |= toggle(ui, "Refresh statistics", &data, &mut self.cfg.auto_update_data);
+        ui.horizontal(|ui| {
+            if ui.button("Check for app updates").clicked() {
+                let _ = self.tx.send(Msg::Ui(UiCmd::CheckUpdates));
+            }
+            if ui.button("Refresh statistics now").clicked() {
+                self.data.load_async("refresh".into(), |d| d.refresh(), repaint);
+                let _ = self.tx.send(Msg::Ui(UiCmd::RefreshData));
+                self.notify("Refreshing statistics");
+            }
+        });
+        let status = self.shared.read().unwrap().update_status.clone();
+        if !status.is_empty() {
+            ui.label(status);
+        }
+        if let Some(e) = self.data.load_error("refresh") {
+            ui.colored_label(BAD, format!("Couldn't refresh statistics: {e}"));
+        }
+        changed
+    }
+
+    fn set_trouble(&mut self, ui: &mut Ui, ctx: &egui::Context) -> bool {
+        let (client, playing, health) = {
+            let s = self.shared.read().unwrap();
+            (s.client, s.game.is_some(), s.scan_health.clone())
+        };
+        hint(ui, "If badges don't show up on your cards, go through these.");
+        let step = self.lab.wizard;
+        let steps = ["League", "Reading cards", "Alignment"];
+        segmented(ui, &mut self.lab.wizard, &[(0, steps[0]), (1, steps[1]), (2, steps[2])]);
+        card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            match step {
+                0 if client == Client::Connected => {
+                    ui.colored_label(GOOD, "League is connected.");
+                    ui.label("Start a Mayhem match, then go to the next step.");
+                }
+                0 => {
+                    ui.colored_label(WARN, "League isn't connected.");
+                    ui.label("Open the League client. If this doesn't change, check league_dir in config.json.");
+                }
+                1 => {
+                    ui.label(if !self.cfg.scan_cards {
+                        "Card reading is turned off by scan_cards in config.json."
+                    } else if !playing {
+                        "Waiting for a match. League has to run borderless or windowed."
+                    } else {
+                        "Open an augment offer, then read the cards again. The line below should count them."
+                    });
+                    if ui.add_enabled(playing, egui::Button::new("Read the cards again")).clicked() {
+                        let _ = self.tx.send(Msg::Ui(UiCmd::Rescan));
+                    }
+                }
+                _ => {
+                    ui.label("Compare a saved screenshot with your screen. Change the badge size under Card badges if they don't line up.");
+                    if self.lab.preview.is_none() {
+                        if ui.button("Show the latest screenshot").clicked() {
+                            match latest_preview(ctx) {
+                                Ok(t) => self.lab.preview = Some(t),
+                                Err(e) => self.notify(e),
+                            }
+                        }
+                    } else if ui.button("Hide the screenshot").clicked() {
+                        self.lab.preview = None;
+                    }
+                    if let Some(t) = &self.lab.preview {
+                        ui.add(egui::Image::new(t).max_width(ui.available_width()));
+                    }
+                }
+            }
+            if !health.summary.is_empty() {
+                let age = crate::collection::now_ms().saturating_sub(health.last_ms) / 1000;
+                let when = if health.last_ms > 0 { format!(" ({age}s ago)") } else { String::new() };
+                hint(ui, &format!("{}{when}", health.summary));
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+            }
+        });
+        section(ui, "Screenshots");
+        let auto = format!(
+            "Each one is the whole screen, including names and chat. The newest {} stay on this PC and are never uploaded.",
+            crate::diagnostics::MAX_CAPTURES
+        );
+        let changed = toggle(ui, "Save one whenever badges appear", &auto, &mut self.cfg.save_diagnostics);
+        hint(ui, &format!("{} saves one during a match even when this is off.", self.cfg.capture_hotkey));
+        let (shots, bytes) = crate::diagnostics::usage();
+        let count = if shots == 1 { "1 screenshot".into() } else { format!("{shots} screenshots") };
+        ui.label(format!("{count} saved, {:.1} MB", bytes as f64 / 1e6));
+        ui.horizontal(|ui| {
+            if ui.button("Create ZIP").on_hover_text("Screenshots and the log, to attach to a bug report").clicked() {
+                let text = match crate::diagnostics::zip() {
+                    Ok((path, n)) => {
+                        let _ = std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn();
+                        format!("Saved {n} screenshots and the log to {}", path.display())
+                    }
+                    Err(e) => format!("Couldn't create the ZIP: {e}"),
+                };
+                self.notify(text);
+            }
+            if ui.add_enabled(shots > 0, egui::Button::new("Delete screenshots")).clicked() {
+                self.lab.preview = None;
+                crate::diagnostics::clear();
+                self.notify("Deleted the saved screenshots");
+            }
+        });
+        changed
     }
 }
 
@@ -204,63 +335,108 @@ fn valid_keys(keys: &[String]) -> bool {
 
 fn edit_keys(ui: &mut Ui, c: &mut Config, edit: &mut Option<Vec<String>>) -> bool {
     let keys = edit.get_or_insert_with(|| bindings(c));
-    egui::Grid::new("key-map").show(ui, |ui| {
-        for (id, label) in
-            ["Companion", "Panel", "Screenshot", "Rescan", "Quit", "Scoreboard", "Blue inner", "Blue outer", "Red outer", "Red inner"]
-                .iter()
-                .enumerate()
-        {
-            ui.label(*label);
-            ui.add(egui::TextEdit::singleline(&mut keys[id]).char_limit(30).desired_width(152.));
-            ui.end_row();
+    let names = [
+        "Open or close this window",
+        "In-game panel",
+        "Take a screenshot",
+        "Read the cards again",
+        "Quit the app",
+        "Scoreboard (one key)",
+        "Blue inner relic taken",
+        "Blue outer relic taken",
+        "Red outer relic taken",
+        "Red inner relic taken",
+    ];
+    for (id, label) in names.iter().enumerate() {
+        if id == 6 {
+            section(ui, "Relic timers");
+            hint(ui, "Optional. Press one when you see a relic taken; press again to undo.");
         }
-    });
-    ui.small("Example Ctrl+F10. The scoreboard uses one key. Blank relic keys disable those shortcuts.");
-    let valid = valid_keys(keys);
-    if !valid {
-        ui.colored_label(WARN, "Check for invalid keys or duplicates.");
+        row(ui, label, |ui| {
+            field(ui, label, &mut keys[id], "Not set", 160., 30);
+        });
     }
-    ui.horizontal_wrapped(|ui| {
-        if ui.button("Defaults").clicked() {
-            *keys = bindings(&Config::default());
-        }
-        if ui.button("Undo").clicked() {
+    let valid = valid_keys(keys);
+    if valid {
+        hint(ui, "Write combinations like Ctrl+F10.");
+    } else {
+        ui.colored_label(WARN, "One of these isn't a key League can share, or is used twice.");
+    }
+    let dirty = *keys != bindings(c);
+    let mut apply = false;
+    ui.horizontal(|ui| {
+        apply = ui.add_enabled_ui(valid && dirty, |ui| primary(ui, "Apply")).inner.clicked();
+        if ui.add_enabled(dirty, egui::Button::new("Undo")).clicked() {
             *keys = bindings(c);
         }
-        if ui.add_enabled(valid && keys != &bindings(c), egui::Button::new("Apply keys")).clicked() {
-            c.companion_hotkey = keys[0].clone();
-            c.panel_hotkey = keys[1].clone();
-            c.capture_hotkey = keys[2].clone();
-            c.rescan_hotkey = keys[3].clone();
-            c.quit_hotkey = keys[4].clone();
-            c.scoreboard_key = keys[5].clone();
-            c.relic_hotkeys = keys[6..].to_vec();
-            return true;
+        if ui.button("Restore defaults").clicked() {
+            *keys = bindings(&Config::default());
         }
-        false
-    })
-    .inner
+    });
+    if apply {
+        c.companion_hotkey = keys[0].clone();
+        c.panel_hotkey = keys[1].clone();
+        c.capture_hotkey = keys[2].clone();
+        c.rescan_hotkey = keys[3].clone();
+        c.quit_hotkey = keys[4].clone();
+        c.scoreboard_key = keys[5].clone();
+        c.relic_hotkeys = keys[6..].to_vec();
+    }
+    apply
 }
 
 fn monitor(ui: &mut Ui, id: &str, selected: &mut String, default: &str) -> bool {
     let old = selected.clone();
-    ui.label(id);
-    egui::ComboBox::from_id_salt(id)
-        .width(220.)
-        .selected_text(if old.is_empty() { default } else { old.trim_start_matches(r"\\.\") })
-        .show_ui(ui, |ui| {
-            ui.selectable_value(selected, String::new(), default);
-            for (name, v) in crate::capture::displays() {
-                let label = format!("{} · {}×{}", name.trim_start_matches(r"\\.\"), v.width, v.height);
-                ui.selectable_value(selected, name, label);
-            }
-        });
+    let short = |name: &str| name.trim_start_matches(r"\\.\").to_string();
+    dropdown(ui, id, &if old.is_empty() { default.to_string() } else { short(&old) }, 220., |ui| {
+        ui.selectable_value(selected, String::new(), default);
+        for (name, v) in crate::capture::displays() {
+            let label = format!("{}, {}×{}", short(&name), v.width, v.height);
+            ui.selectable_value(selected, name, label);
+        }
+    });
     *selected != old
 }
 
+/// The part of the overlay that can be moved, on a small picture of the screen.
+fn layout_editor(ui: &mut Ui, cfg: &mut Config) -> bool {
+    let mut changed = false;
+    let view = crate::capture::display(&cfg.overlay_monitor).or_else(crate::capture::View::game).unwrap_or_else(crate::capture::View::primary);
+    let (sw, sh, dpi) = (view.width as f32, view.height as f32, view.dpi as f32 / 96.);
+    let scale = (ui.available_width().min(500.) / sw).min(260. / sh);
+    hint(ui, &format!("Drag the {} panel to where you want it.", cfg.panel_hotkey));
+    let (screen, _) = ui.allocate_exact_size(vec2(sw * scale, sh * scale), Sense::hover());
+    ui.painter().rect(screen, 6., FIELD, Stroke::new(1.0_f32, BORDER));
+    let size = vec2(880., 565.) * (dpi * cfg.panel_scale * scale);
+    let x = if cfg.panel_x < 0 { screen.width() - size.x + cfg.panel_x as f32 * scale } else { cfg.panel_x as f32 * scale };
+    let y = cfg.panel_y as f32 * dpi * scale;
+    let limit = (screen.size() - size).max(egui::Vec2::ZERO);
+    let at = vec2(x, y).max(egui::Vec2::ZERO).min(limit);
+    let panel = Rect::from_min_size(screen.min + at, size.min(screen.size()));
+    let drag = ui.interact(panel, ui.id().with("move-f8"), Sense::drag()).on_hover_cursor(egui::CursorIcon::Grab);
+    let edge = if drag.hovered() || drag.dragged() { ACCENT } else { BORDER };
+    ui.painter().rect(panel, 5., CARD_HI, Stroke::new(1.0_f32, edge));
+    text_at(ui, panel.center(), Align2::CENTER_CENTER, &cfg.panel_hotkey, bold(15.), TEXT);
+    if drag.dragged() {
+        let next = (at + drag.drag_delta()).max(egui::Vec2::ZERO).min(limit);
+        cfg.panel_x = (next.x / scale).round() as i32;
+        cfg.panel_y = (next.y / scale / dpi).round() as i32;
+    }
+    changed |= drag.drag_stopped();
+    row(ui, "Panel size", |ui| changed |= ui.add(size_slider(&mut cfg.panel_scale, 0.6..=1.4)).changed());
+    if ui.button("Reset position and size").clicked() {
+        let defaults = Config::default();
+        cfg.panel_x = defaults.panel_x;
+        cfg.panel_y = defaults.panel_y;
+        cfg.panel_scale = defaults.panel_scale;
+        changed = true;
+    }
+    changed
+}
+
 fn sample(ui: &mut Ui, c: &Config) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 145.), Sense::hover());
-    ui.painter().rect_filled(rect, 10., BG);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 164.), Sense::hover());
+    ui.painter().rect_filled(rect, 10., PANEL);
     let x = rect.center().x;
     let y = rect.top();
     let width = (154. * c.badge_scale).min(rect.width() - 12.);
@@ -278,7 +454,7 @@ fn sample(ui: &mut Ui, c: &Config) {
     }
     let strip = if c.badge_verdict { 20. } else { 0. };
     let h = 32. + strip + rows.len() as f32 * 14.;
-    let r = Rect::from_center_size(pos2(x, y + 110. - h / 2.), vec2(width, h));
+    let r = Rect::from_center_size(pos2(x, y + 126. - h / 2.), vec2(width, h));
     ui.painter().rect_filled(r, 6., CARD_HI);
     ui.painter().rect_stroke(r, 6., Stroke::new(1_f32, ACCENT));
     if c.badge_verdict {
@@ -297,7 +473,7 @@ fn sample(ui: &mut Ui, c: &Config) {
     for (i, line) in rows.iter().enumerate() {
         text_at(ui, pos2(x, r.top() + strip + 33. + 14. * i as f32), Align2::CENTER_CENTER, line, reg(11.), DIM);
     }
-    text_at(ui, pos2(x, y + 127.), Align2::CENTER_CENTER, "Jeweled Gauntlet · sample", semi(12.), PINK);
+    text_at(ui, pos2(x, y + 144.), Align2::CENTER_CENTER, "Jeweled Gauntlet", semi(12.), DIM);
 }
 
 fn latest_preview(ctx: &egui::Context) -> Result<egui::TextureHandle, String> {

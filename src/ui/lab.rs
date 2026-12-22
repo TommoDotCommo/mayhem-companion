@@ -19,14 +19,27 @@ pub(super) struct Lab {
     pub preview: Option<egui::TextureHandle>,
 }
 
-fn choices(ui: &mut Ui, current: &mut usize, labels: &[&str]) -> bool {
-    let before = *current;
-    ui.horizontal_wrapped(|ui| {
-        for (i, title) in labels.iter().enumerate() {
-            ui.selectable_value(current, i, *title);
+fn rarity_of(meta: &Meta, id: u32) -> Option<usize> {
+    meta.augs.get(&id.to_string()).and_then(|a| RARITIES.iter().position(|r| r.0 == a.rarity))
+}
+
+/// A slot of the build being planned; click a filled one to take it out.
+fn slot(ui: &mut Ui, size: f32, tex: Option<egui::TextureId>, name: Option<&str>, augment: Option<Option<usize>>) -> bool {
+    let (r, resp) = ui.allocate_exact_size(vec2(size, size), if name.is_some() { Sense::click() } else { Sense::hover() });
+    match (name, augment) {
+        (Some(_), Some(rarity)) => aug_token(ui, r, tex, rarity),
+        (Some(_), None) => paint_icon(ui, r, tex, 7.),
+        (None, Some(_)) => card_frame(ui, r.shrink(1.), size * 0.18, None, FIELD, 1.),
+        (None, None) => {
+            ui.painter().rect(r.shrink(0.5), 7., FIELD, Stroke::new(1.0_f32, BORDER));
         }
-    });
-    *current != before
+    }
+    let Some(name) = name else { return false };
+    if resp.hovered() {
+        ui.painter().rect_filled(r, 7., Color32::from_black_alpha(150));
+        text_at(ui, r.center(), Align2::CENTER_CENTER, "\u{e711}", symbol(14.), TEXT);
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("{name}\nClick to remove")).clicked()
 }
 
 impl App {
@@ -34,19 +47,25 @@ impl App {
         self.load_history(true);
         let before = (self.cfg.plans.clone(), self.cfg.augment_goal.clone());
         egui::CentralPanel::default().frame(page_frame()).show(ctx, |ui| {
-            page_scroll(ui, "lab", |ui| {
-                self.page_header(ui, "Build lab", "Try a build, track your collection and share a personal record.");
-                choices(ui, &mut self.lab.page, &["Planner", "Presets", "Collection", "Records", "Odds"]);
-                if !self.lab.notice.is_empty() {
-                    ui.colored_label(ACCENT, &self.lab.notice);
-                }
-                ui.add_space(8.);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Lab").font(heavy(26.)));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let pages = [(0, "Planner"), (1, "Presets"), (2, "Collection"), (3, "Records"), (4, "Odds")];
+                    segmented(ui, &mut self.lab.page, &pages);
+                });
+            });
+            ui.add_space(8.);
+            if self.lab.page == 0 {
+                self.planner(ui, meta);
+                return;
+            }
+            page_scroll(ui, &format!("lab-{}", self.lab.page), |ui| {
                 match self.lab.page {
-                    0 => self.planner(ui, meta),
                     1 => self.presets(ui, meta),
                     4 => self.odds(ui, meta),
                     _ => self.collection(ui, meta),
                 }
+                ui.add_space(16.);
             })
         });
         if before.0 != self.cfg.plans || before.1 != self.cfg.augment_goal {
@@ -55,24 +74,40 @@ impl App {
     }
 
     fn odds(&mut self, ui: &mut Ui, meta: &Meta) {
-        ui.heading("Augment odds");
-        ui.colored_label(DIM, "Your chance of being offered the augments you want, from the game's rules and published rarity odds.");
         let p = &self.lab.plan;
         let detail = self.data.champ_cached(p.champion);
+        let targets = p.augments.clone();
+        if targets.is_empty() {
+            empty_state(ui, "\u{e8b1}", "Which augments do you want?", "Pick up to four in the planner to see how likely a match is to offer them.");
+            ui.vertical_centered(|ui| {
+                ui.add_space(6.);
+                if primary(ui, "Choose augments").clicked() {
+                    self.lab.category = 2;
+                    self.lab.query.clear();
+                    self.lab.page = 0;
+                }
+            });
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Chance of being offered").font(semi(15.)));
+            for id in &targets {
+                let (r, _) = ui.allocate_exact_size(vec2(30., 30.), Sense::hover());
+                let tex = self.images.get(ui.ctx(), &meta.aug_icon(*id).unwrap_or_default());
+                aug_token(ui, r, tex, rarity_of(meta, *id));
+                ui.label(combos::name(meta, *id));
+                ui.add_space(6.);
+            }
+            let scope = if p.champion == 0 { "on any champion".into() } else { format!("on {}", meta.champ_name(p.champion)) };
+            ui.colored_label(DIM, scope);
+            if link(ui, "Change").clicked() {
+                self.lab.page = 0;
+            }
+        });
         if p.champion != 0 && detail.is_none() {
             let id = p.champion;
             self.data.load_async(format!("champ{id}"), move |d| d.champ(id).map(|_| ()), repaint);
-            ui.label("Waiting for champion samples. Choose Any champion in Planner for the full catalogue.");
-            return;
-        }
-        let targets = &p.augments;
-        if targets.is_empty() {
-            ui.label("Select up to four target augments in Planner.");
-            if ui.button("Open Planner").clicked() {
-                self.lab.category = 2;
-                self.lab.query.clear();
-                self.lab.page = 0;
-            }
+            ui.spinner();
             return;
         }
         let Some(odds) = self.data.rarity_cached() else {
@@ -82,298 +117,482 @@ impl App {
             return;
         };
         let s = &mut self.lab.odds;
-        let scope = if p.champion == 0 { "Full catalogue".into() }
-            else { format!("{} · sampled cards only", meta.champ_name(p.champion)) };
-        ui.label(format!("{scope}    /    {}", targets.iter().map(|id| combos::name(meta,*id)).collect::<Vec<_>>().join(" + ")));
-        ui.small("Each round shows three cards of one rarity. Every card rerolls once, and a card you've seen never comes back, so two targets on one screen cost you one. Rerolls stop at the first target.");
         let mut cards: Vec<_> = meta.augs.iter().filter_map(|(key,a)| {
             let id = key.parse::<u32>().ok()?;
             if p.champion != 0 && !detail.as_ref()?.pool.iter().any(|x| x.id == id) { return None; }
             Some((id, &a.name_en, RARITIES.iter().position(|r| r.0 == a.rarity)?))
         }).collect();
         cards.sort_by_key(|c| c.1);
-        ui.horizontal_wrapped(|ui| {
-            ui.add(egui::Slider::new(&mut s.rounds,1..=4).text("Rounds"));
-            if ui.button("Reset scenario").clicked() { *s = Default::default(); }
+        let mut pool = [0; 3];
+        let mut goals = [0; 3];
+        for (id, _, i) in &cards {
+            if !s.excluded.contains(id) {
+                pool[*i] += 1;
+                goals[*i] += usize::from(targets.contains(id));
+            }
+        }
+        let missing = goals.iter().sum::<usize>() != targets.len();
+        let rows = if missing { None } else { s.project(&odds, pool, goals, true) };
+        let base = if missing { None } else { s.project(&odds, pool, goals, false) };
+        ui.add_space(6.);
+        match rows.as_ref().zip(base) {
+            Some((rows, base)) => {
+                split(ui, 10., &vec![1.; rows.len()], |cols| {
+                    for (r, (ui, (row, base))) in cols.iter_mut().zip(rows.iter().zip(base)).enumerate() {
+                        card(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.spacing_mut().item_spacing.y = 2.;
+                            ui.colored_label(DIM, if r == 0 { "In round 1".into() } else { format!("By round {}", r + 1) });
+                            ui.label(RichText::new(pct(row.any)).font(heavy(28.)));
+                            ui.label(if targets.len() == 1 { "to see it" } else { "to see any of them" });
+                            ui.add_space(6.);
+                            if targets.len() > 1 {
+                                ui.label(RichText::new(format!("{} for all {}", pct(row.all), targets.len())).font(semi(14.)));
+                            }
+                            ui.colored_label(DIM, format!("{} without rerolls", pct(base.all)));
+                            ui.add_space(6.);
+                            let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 7.), Sense::hover());
+                            let mut x = bar.left();
+                            for (i, v) in row.rarity.iter().enumerate() {
+                                let w = bar.width() * *v as f32;
+                                ui.painter().rect_filled(Rect::from_min_size(pos2(x, bar.top()), vec2((w - 1.).max(0.), 7.)), 2., rgb(RARITIES[i].2));
+                                x += w;
+                            }
+                            let tip = RARITIES.iter().zip(row.rarity).map(|(r, v)| format!("{} {}", r.1, pct(v))).collect::<Vec<_>>();
+                            ui.interact(bar.expand(4.), ui.id().with("rarity-bar"), Sense::hover()).on_hover_text(tip.join("\n"));
+                        });
+                    }
+                });
+                ui.colored_label(FAINT, "The bar shows how likely each rarity is in that round: prismatic, gold, silver.");
+            }
+            None if missing => {
+                ui.colored_label(WARN, "One of these augments is left out below, or has no games on this champion. Put it back or change champion.");
+            }
+            None => {
+                ui.colored_label(WARN, "Those rarities can't follow each other, or one of them has no cards left. Change the rounds below.");
+            }
+        }
+
+        section_with(ui, "Your match", |ui| {
+            if ui.button("Reset").clicked() {
+                *s = Default::default();
+            }
         });
-        ui.collapsing("Edit pool and exclusions", |ui| {
-            ui.text_edit_singleline(&mut s.query);
+        ui.colored_label(DIM, "Mid-game, set the rarities you've already had: each round's odds depend on the one before.");
+        split(ui, 10., &[1.; 4], |cols| {
+            for (r, ui) in cols.iter_mut().enumerate() {
+                card(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let mut played = r < s.rounds;
+                    if ui.add_enabled(r > 0, egui::Checkbox::new(&mut played, format!("Round {}", r + 1))).changed() {
+                        s.rounds = if played { r + 1 } else { r };
+                    }
+                    ui.add_enabled_ui(r < s.rounds, |ui| {
+                        let name = |k: Option<usize>| k.map_or("Rarity unknown", |i| RARITIES[i].1);
+                        let w = ui.available_width();
+                        dropdown(ui, "rarity", name(s.known[r]), w, |ui| {
+                            for k in [None, Some(0), Some(1), Some(2)] {
+                                ui.selectable_value(&mut s.known[r], k, name(k));
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.colored_label(DIM, "Rerolls");
+                            let options = [(0, "0"), (1, "1"), (2, "2"), (3, "3")];
+                            if w > 190. {
+                                segmented(ui, &mut s.rolls[r], &options);
+                            } else {
+                                ui.add(egui::DragValue::new(&mut s.rolls[r]).range(0..=3));
+                            }
+                        });
+                    });
+                });
+            }
+        });
+        ui.add_space(8.);
+        ui.collapsing(format!("Cards in the pool: {} prismatic, {} gold, {} silver", pool[0], pool[1], pool[2]), |ui| {
+            ui.colored_label(DIM, "Untick augments you've already been shown.");
+            search_box(ui, &mut s.query, "Find an augment", 260.);
             let q = norm(&s.query);
-            ScrollArea::vertical().max_height(170.).show(ui, |ui| {
-                for &(id,name,i) in &cards {
-                    if !norm(name).contains(&q) { continue; }
+            ScrollArea::vertical().max_height(220.).show(ui, |ui| {
+                for &(id, name, i) in &cards {
+                    if !norm(name).contains(&q) {
+                        continue;
+                    }
                     let mut included = !s.excluded.contains(&id);
-                    if ui.checkbox(&mut included, format!("{}   {name}",RARITIES[i].1)).changed() {
-                        if included { s.excluded.remove(&id); } else { s.excluded.insert(id); }
+                    if ui.checkbox(&mut included, RichText::new(name).color(rgb(RARITIES[i].2))).changed() {
+                        if included {
+                            s.excluded.remove(&id);
+                        } else {
+                            s.excluded.insert(id);
+                        }
                     }
                 }
             });
         });
-        let mut pool = [0;3];
-        let mut goals = [0;3];
-        for (id,_,i) in cards {
-            if !s.excluded.contains(&id) {
-                pool[i] += 1;
-                goals[i] += usize::from(targets.contains(&id));
-            }
-        }
-        ui.label(format!("Pool   {} prismatic   /   {} gold   /   {} silver",pool[0],pool[1],pool[2]));
-        ui.horizontal_wrapped(|ui| {
-            ui.small(format!("Rarity odds for patch {} from", odds.patch));
-            ui.hyperlink_to(RichText::new("ARAMKit").small(), "https://aramkit.com/en-US/augment-rarity");
-            ui.small("depend on the round before. Mid-game, set the rarities you've already had.");
+        ui.collapsing("How this works", |ui| {
+            ui.label("Each round shows three cards of one rarity. Every card can be rerolled, and a card you've seen never comes back, so two wanted cards on one screen cost you one. Rerolling stops at the first card you want.");
+            ui.label("Every card of a rarity is assumed equally likely. For a single champion, only cards with recorded games count, so a few may be missing.");
+            ui.horizontal(|ui| {
+                ui.label(format!("Rarity odds for patch {} are from", odds.patch));
+                ui.hyperlink_to("ARAMKit", "https://aramkit.com/en-US/augment-rarity");
+            });
         });
-        egui::Grid::new("rarities").min_row_height(46.).show(ui, |ui| {
-            for label in ["Round","Rarity","Rerolls"] { ui.strong(label); }
-            ui.end_row();
-            for r in 0..s.rounds {
-                ui.label(format!("R{}",r+1));
-                let name = |k: Option<usize>| k.map_or("Not known yet", |i| RARITIES[i].1);
-                egui::ComboBox::from_id_salt(("rarity",r)).selected_text(name(s.known[r])).show_ui(ui, |ui| {
-                    for k in [None,Some(0),Some(1),Some(2)] { ui.selectable_value(&mut s.known[r], k, name(k)); }
-                });
-                ui.add(egui::DragValue::new(&mut s.rolls[r]).range(0..=3));
-                ui.end_row();
-            }
-        });
-        if goals.iter().sum::<usize>() != targets.len() {
-            ui.colored_label(WARN,"A target is excluded, missing a known rarity or absent from this sample. Check the pool or change champion.");
-            return;
-        }
-        let Some(rows) = s.project(&odds, pool, goals, true) else {
-            ui.colored_label(WARN,"Those rarities can't happen in a row, or a rarity has no cards left in the pool.");
-            return;
-        };
-        ui.separator();
-        ui.strong("Cumulative chance by round");
-        egui::Grid::new("forecast").striped(true).show(ui, |ui| {
-            for label in ["By","Any target","Full set","Set without rerolls","Prismatic","Gold","Silver"] { ui.label(label); }
-            ui.end_row();
-            for (r,(row,base)) in rows.iter().zip(s.project(&odds,pool,goals,false).unwrap()).enumerate() {
-                ui.label(format!("R{}",r+1));
-                ui.label(pct(row.any));
-                ui.colored_label(GOOD,pct(row.all));
-                ui.label(pct(base.all));
-                for v in row.rarity { ui.label(pct(v)); }
-                ui.end_row();
-            }
-        });
-        ui.small("Rarity columns show each round's chance of that rarity. Every card of a rarity is assumed equally likely. Champion samples may omit eligible cards.");
     }
 
+    /// Catalogue on the left, the build on the right; each scrolls by itself.
     fn planner(&mut self, ui: &mut Ui, meta: &Meta) {
+        let h = ui.available_height();
+        split(ui, 20., &[1., 1.25], |cols| {
+            cols[0].set_height(h);
+            self.catalogue(&mut cols[0], meta);
+            let ui = &mut cols[1];
+            page_scroll(ui, "plan", |ui| self.plan(ui, meta));
+        });
+    }
+
+    fn catalogue(&mut self, ui: &mut Ui, meta: &Meta) {
+        let lab = &mut self.lab;
+        let p = &mut lab.plan;
+        if segmented(ui, &mut lab.category, &[(0, "Champion"), (1, "Items"), (2, "Augments")]) {
+            lab.query.clear();
+        }
+        let w = ui.available_width();
+        search_box(ui, &mut lab.query, "Search this patch", w);
+        let q = norm(&lab.query);
+        let mut list: Vec<(u32, &str, String)> = match lab.category {
+            0 => meta.champs.iter().filter_map(|(id, c)| Some((id.parse().ok()?, c.name_en.as_str(), c.tags.join(", ")))).collect(),
+            1 => meta.item_lut.iter().filter_map(|(id, c)| Some((id.parse().ok()?, c.e.as_str(), format!("{:.0} gold", c.p)))).collect(),
+            _ => meta.augs.iter().filter_map(|(id, c)| Some((id.parse().ok()?, c.name_en.as_str(), String::new()))).collect(),
+        };
+        list.retain(|(_, n, _)| norm(n).contains(&q));
+        list.sort_by_key(|(_, n, _)| *n);
+        if list.is_empty() {
+            ui.colored_label(DIM, "Nothing by that name in this patch.");
+        }
+        ui.spacing_mut().item_spacing.y = 2.;
+        ScrollArea::vertical().id_salt(("catalog", lab.category, &lab.query)).auto_shrink([false, false]).show_rows(ui, 42., list.len(), |ui, range| {
+            for &(id, name, ref detail) in &list[range] {
+                let (on, full) = match lab.category {
+                    0 => (p.champion == id, false),
+                    1 => (p.items.contains(&id), p.items.len() >= 6),
+                    _ => (p.augments.contains(&id), p.augments.len() >= 4),
+                };
+                let can = on || !full;
+                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 6., 42.), if can { Sense::click() } else { Sense::hover() });
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, can, on, name));
+                if on || can && (resp.hovered() || resp.has_focus()) {
+                    ui.painter().rect_filled(r, 7., CARD_HI);
+                }
+                let y = r.center().y;
+                let art = Rect::from_center_size(pos2(r.left() + 23., y), vec2(32., 32.));
+                let url = match lab.category {
+                    0 => meta.champs[&id.to_string()].image.clone(),
+                    1 => meta.item_icon(id),
+                    _ => meta.aug_icon(id).unwrap_or_default(),
+                };
+                let tex = self.images.get(ui.ctx(), &url);
+                if lab.category == 2 {
+                    aug_token(ui, art, tex, rarity_of(meta, id));
+                } else {
+                    paint_icon(ui, art, tex, 6.);
+                }
+                let mark = if on { "\u{e73e}" } else { "" };
+                text_at(ui, pos2(r.right() - 16., y), Align2::CENTER_CENTER, mark, symbol(13.), ACCENT);
+                let d = text_at(ui, pos2(r.right() - 32., y), Align2::RIGHT_CENTER, detail, reg(12.5), DIM);
+                clipped_text(ui, pos2(art.right() + 10., y - 10.), name, semi(14.), if can { TEXT } else { FAINT }, d.left() - art.right() - 18.);
+                if can && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    if lab.category == 0 {
+                        p.champion = if on { 0 } else { id };
+                    } else {
+                        let v = if lab.category == 1 { &mut p.items } else { &mut p.augments };
+                        if on {
+                            v.retain(|x| *x != id);
+                        } else {
+                            v.push(id);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    fn plan(&mut self, ui: &mut Ui, meta: &Meta) {
         let dd = self.data.items_cached();
         if dd.is_none() {
             self.data.load_async("items".into(), |d| d.items().map(|_| ()), repaint);
         }
+        let detail = self.data.champ_cached(self.lab.plan.champion);
+        if self.lab.plan.champion != 0 && detail.is_none() {
+            let id = self.lab.plan.champion;
+            self.data.load_async(format!("champ{id}"), move |d| d.champ(id).map(|_| ()), repaint);
+        }
         let lab = &mut self.lab;
         let p = &mut lab.plan;
-        ui.columns(2,|col|{
-            card(&mut col[0],|ui|{
-                ui.set_width(ui.available_width());
-                if choices(ui,&mut lab.category,&["Champions","Items","Augments"]) {lab.query.clear();}
-                ui.add(egui::TextEdit::singleline(&mut lab.query).hint_text("Search this patch").desired_width(f32::INFINITY));
-                if lab.category==2 && ui.small_button("Load my tracked augments").clicked(){p.augments=self.cfg.augment_goal.clone();}
-                let q=norm(&lab.query);
-                let mut list:Vec<(u32,&str,String)>=match lab.category{
-                    0=>meta.champs.iter().filter_map(|(id,c)|Some((id.parse().ok()?,c.name_en.as_str(),c.tags.join(" / ")))).collect(),
-                    1=>meta.item_lut.iter().filter_map(|(id,c)|Some((id.parse().ok()?,c.e.as_str(),format!("{:.0}g",c.p)))).collect(),
-                    _=>meta.augs.iter().filter_map(|(id,c)|Some((id.parse().ok()?,c.name_en.as_str(),c.rarity.trim_start_matches('k').into()))).collect()
-                };
-                list.retain(|(_,n,_)|norm(n).contains(&q));
-                list.sort_by_key(|(_,n,_)|*n);
-                if list.is_empty(){ui.colored_label(DIM,"No matches for this search.");}
-                ScrollArea::vertical().id_salt(("catalog",lab.category,&lab.query)).max_height(425.).show_rows(ui,32.,list.len(),|ui,range|{
-                    for &(id,name,ref detail) in &list[range]{
-                        let (on,full)=match lab.category{0=>(p.champion==id,false),1=>(p.items.contains(&id),p.items.len()>=6),_=>(p.augments.contains(&id),p.augments.len()>=4)};
-                        ui.horizontal(|ui|{
-                            let url=match lab.category{0=>meta.champs[&id.to_string()].image.clone(),1=>meta.item_icon(id),_=>meta.aug_icon(id).unwrap_or_default()};
-                            icon(ui,self.images.get(ui.ctx(),&url),25.,5.);
-                            if ui.add_enabled(on||!full,egui::SelectableLabel::new(on,RichText::new(name).font(semi(14.)))).clicked(){
-                                if lab.category==0 {p.champion=if on{0}else{id};}
-                                else {
-                                    let v=if lab.category==1{&mut p.items}else{&mut p.augments};
-                                    if on {v.retain(|x|*x!=id);}else{v.push(id);}
-                                }
-                            }
-                            ui.with_layout(Layout::right_to_left(Align::Center),|ui|{ui.colored_label(DIM,detail);});
-                        });
-                    }
-                });
-            });
-            card(&mut col[1],|ui|{
-                ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui|{
-                    if let Some(c)=meta.champs.get(&p.champion.to_string()){
-                        icon(ui,self.images.get(ui.ctx(),&c.image),40.,8.);
-                    }
-                    ui.label(RichText::new(if p.champion==0{"Any champion"}else{meta.champ_name(p.champion)}).font(bold(22.)));
-                    egui::ComboBox::from_id_salt("role").selected_text(if p.role.is_empty(){"Any role"}else{&p.role}).show_ui(ui,|ui|{
-                        for role in ["","Mage","Tank","Fighter","Assassin","Marksman","Support"] {
-                            ui.selectable_value(&mut p.role,role.to_string(),if role.is_empty(){"Any role"}else{role});
+        let empty = p.items.is_empty() && p.augments.is_empty();
+        ui.horizontal(|ui| {
+            if let Some(c) = meta.champs.get(&p.champion.to_string()) {
+                icon(ui, self.images.get(ui.ctx(), &c.image), 52., 8.);
+            }
+            ui.vertical(|ui| {
+                ui.label(RichText::new(if p.champion == 0 { "Any champion" } else { meta.champ_name(p.champion) }).font(heavy(22.)));
+                ui.horizontal(|ui| {
+                    let label = if p.role.is_empty() { "Any role" } else { &p.role }.to_string();
+                    dropdown(ui, "role", &label, 122., |ui| {
+                        for role in std::iter::once("").chain(champions::ROLES) {
+                            ui.selectable_value(&mut p.role, role.to_string(), if role.is_empty() { "Any role" } else { role });
                         }
                     });
-                });
-                ui.add(egui::TextEdit::singleline(&mut p.name).char_limit(48).hint_text("Name this preset"));
-                let cost:f64=p.items.iter().filter_map(|id|meta.item_lut.get(&id.to_string())).map(|i|i.p).sum();
-                ui.colored_label(ACCENT,format!("Items   {}/6    ·    {:.0}g",p.items.len(),cost));
-                ui.horizontal_wrapped(|ui|{
-                    for id in p.items.clone(){if ui.small_button(format!("{}  ×",meta.item_name(id))).clicked(){p.items.retain(|x|*x!=id);}}
-                });
-                if p.items.is_empty(){ui.small("Choose items to estimate gold, stats and build fit.");}
-                let profile=dd.as_ref().map(|d|build_profile(d,&p.items));
-                if let (Some(profile),Some(dd))=(&profile,&dd){
-                    ui.label(profile.labels(meta).join(" / "));
-                    ui.horizontal_wrapped(|ui|{
-                        for (stat,title) in [("FlatMagicDamageMod","AP"),("FlatPhysicalDamageMod","AD"),("FlatHPPoolMod","HP"),("FlatArmorMod","armor"),("FlatSpellBlockMod","MR")]{
-                            let sum:f64=p.items.iter().filter_map(|id|dd.get(&id.to_string())?.stats.get(stat)).sum();
-                            if sum>0.{ui.colored_label(GOOD,format!("+{sum:.0} {title}"));}
-                        }
-                    });
-                }
-                ui.separator();
-                ui.colored_label(PINK,format!("Augments   {}/4",p.augments.len()));
-                let detail=self.data.champ_cached(p.champion);
-                if p.champion!=0 && detail.is_none(){
-                    let id=p.champion;
-                    self.data.load_async(format!("champ{id}"),move|d|d.champ(id).map(|_|()),repaint);
-                }
-                for id in p.augments.clone(){
-                    ui.horizontal_wrapped(|ui|{
-                        if ui.small_button(format!("{}  ×",combos::name(meta,id))).clicked(){p.augments.retain(|x|*x!=id);}
-                        if let Some(a)=meta.augs.get(&id.to_string()){
-                            if let Some((f,_))=profile.as_ref().and_then(|b|augment_fit(&a.cats,b)){
-                                let (text,color)=match f{Fit::Fits=>("Fits",GOOD),Fit::Off=>("Off build",WARN),Fit::Any=>("Flexible",DIM)};
-                                ui.colored_label(color,text);
-                            }
-                            if let Some(d)=&detail{
-                                if let Some(stat)=d.pool.iter().find(|s|s.id==id){
-                                    ui.small(format!("{} · {:.0} games",pct(stat.wr),stat.g));
-                                }else if !d.pool.is_empty(){ui.colored_label(WARN,"No champion sample");}
-                            }
-                        }
-                    });
-                }
-                for &id in &p.augments {
-                    let notes = crate::advisor::interactions(meta,p.champion,&p.augments,id,&p.items);
-                    if !notes.is_empty() {
-                        ui.label(RichText::new(combos::name(meta,id)).color(ACCENT));
-                        ui.small(notes.join("  ·  "));
-                    }
-                }
-                if !p.augments.is_empty() { ui.small("Mechanical links are possibilities. Check trigger conditions in game."); }
-                if collection::jackpot(meta,&p.augments){ui.colored_label(PINK,"Jackpot · two or more pairs");}
-                for (k,v) in combos::tracker(meta,&p.augments,&[],detail.as_ref().map(|d|d.pool.as_slice()).unwrap_or_default()){
-                    ui.colored_label(DIM,format!("{k}   {v}"));
-                }
-                ui.small("Estimates use listed item stats and individual card samples. Passives, purchase restrictions and ability scaling are excluded.");
-                ui.horizontal_wrapped(|ui|{
-                    if ui.add_enabled(!p.name.trim().is_empty()&&(!p.augments.is_empty()||!p.items.is_empty()),egui::Button::new("Save preset")).clicked(){
-                        if let Some(old)=self.cfg.plans.iter_mut().find(|v|v.name==p.name){*old=p.clone();}else{self.cfg.plans.push(p.clone());}
-                        lab.notice=format!("Saved {}",p.name);
-                    }
-                    if ui.add_enabled(!p.augments.is_empty(),egui::Button::new("Track this set")).clicked(){
-                        self.cfg.augment_goal=p.augments.clone();
-                        lab.notice="Tracking in Live and F8".into();
-                    }
-                    if ui.button("Copy code").clicked(){ui.ctx().copy_text(p.code());lab.notice="Build code copied".into();}
-                    if ui.button("Reset").clicked(){*p=Plan::default();lab.notice.clear();}
+                    let w = ui.available_width() - 10.;
+                    field(ui, "name", &mut p.name, "Name this build", w, 48);
                 });
             });
         });
-        if let (Some(detail),Some(dd)) = (self.data.champ_cached(p.champion),dd.as_ref()) {
-            let paths = crate::advisor::paths(&detail,meta,dd,&p.items,&p.augments);
+
+        let cost: f64 = p.items.iter().filter_map(|id| meta.item_lut.get(&id.to_string())).fold(0., |sum, i| sum + i.p);
+        section_with(ui, "Items", |ui| {
+            if !p.items.is_empty() {
+                ui.colored_label(DIM, format!("{} gold", crate::facts::thousands(cost as u64)));
+            }
+        });
+        ui.horizontal(|ui| {
+            for i in 0..6 {
+                let id = p.items.get(i).copied();
+                let tex = id.and_then(|id| self.images.get(ui.ctx(), &meta.item_icon(id)));
+                if slot(ui, 48., tex, id.map(|id| meta.item_name(id)).as_deref(), None) {
+                    p.items.remove(i);
+                }
+            }
+        });
+        let profile = dd.as_ref().map(|d| build_profile(d, &p.items));
+        if let (Some(profile), Some(dd), false) = (&profile, &dd, p.items.is_empty()) {
+            let mut parts = profile.labels(meta);
+            for (stat, title) in [
+                ("FlatMagicDamageMod", "ability power"),
+                ("FlatPhysicalDamageMod", "attack damage"),
+                ("FlatHPPoolMod", "health"),
+                ("FlatArmorMod", "armor"),
+                ("FlatSpellBlockMod", "magic resist"),
+            ] {
+                let sum: f64 = p.items.iter().filter_map(|id| dd.get(&id.to_string())?.stats.get(stat)).sum();
+                if sum > 0. {
+                    parts.push(format!("{sum:.0} {title}"));
+                }
+            }
+            ui.colored_label(DIM, parts.join(", ")).on_hover_text("From listed item stats. Passives and ability scaling aren't counted.");
+        }
+
+        section_with(ui, "Augments", |ui| {
+            if !self.cfg.augment_goal.is_empty() && p.augments != self.cfg.augment_goal && link(ui, "Use my set").clicked() {
+                p.augments = self.cfg.augment_goal.clone();
+            }
+        });
+        ui.horizontal(|ui| {
+            for i in 0..4 {
+                let id = p.augments.get(i).copied();
+                let tex = id.and_then(|id| self.images.get(ui.ctx(), &meta.aug_icon(id).unwrap_or_default()));
+                if slot(ui, 56., tex, id.map(|id| combos::name(meta, id)).as_deref(), Some(id.and_then(|id| rarity_of(meta, id)))) {
+                    p.augments.remove(i);
+                }
+            }
+        });
+        for &id in &p.augments {
+            let Some(a) = meta.augs.get(&id.to_string()) else { continue };
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(&a.name_en).font(semi(14.)));
+                if let Some((f, _)) = profile.as_ref().filter(|_| !p.items.is_empty()).and_then(|b| augment_fit(&a.cats, b)) {
+                    let (text, color) = match f {
+                        Fit::Fits => ("fits these items", GOOD),
+                        Fit::Off => ("doesn't fit these items", WARN),
+                        Fit::Any => ("works with any items", DIM),
+                    };
+                    ui.colored_label(color, text);
+                }
+                if let Some(d) = &detail {
+                    if let Some(stat) = d.pool.iter().find(|s| s.id == id) {
+                        ui.colored_label(DIM, format!("{} in {} games", pct(stat.wr), games(stat.g)));
+                    } else if !d.pool.is_empty() {
+                        ui.colored_label(WARN, "no games on this champion");
+                    }
+                }
+            });
+            let mut notes = crate::advisor::interactions(meta, p.champion, &p.augments, id, &p.items);
+            notes.retain(|n| !n.starts_with("Shared tags"));
+            if !notes.is_empty() {
+                ui.label(RichText::new(notes.join(". ")).font(reg(13.)).color(DIM)).on_hover_text("Possible links. Check the exact trigger in game.");
+            }
+        }
+        for (k, v) in combos::tracker(meta, &p.augments, &[], detail.as_ref().map(|d| d.pool.as_slice()).unwrap_or_default()) {
+            let (state, kind) = k.split_once(" · ").unwrap_or((&k, ""));
+            let state = if state == "Possible" { "Possible pair" } else { "Completed pair" };
+            ui.colored_label(DIM, format!("{state}: {v} ({})", kind.to_lowercase()));
+        }
+        if collection::jackpot(meta, &p.augments) {
+            ui.colored_label(GOOD, "Jackpot: two or more completed pairs");
+        }
+        if empty {
+            ui.add_space(6.);
+            ui.colored_label(DIM, "Pick a champion, up to six items and up to four augments from the list. Click a slot to empty it.");
+        }
+        ui.add_space(12.);
+        ui.horizontal_wrapped(|ui| {
+            let named = !p.name.trim().is_empty();
+            let save = ui.add_enabled_ui(named && !empty, |ui| primary(ui, "Save preset")).inner;
+            if save.on_disabled_hover_text("Name the build and add something to it first").clicked() {
+                match self.cfg.plans.iter_mut().find(|v| v.name == p.name) {
+                    Some(old) => *old = p.clone(),
+                    None => self.cfg.plans.push(p.clone()),
+                }
+                lab.notice = format!("Saved {}", p.name);
+            }
+            if ui
+                .add_enabled(!p.augments.is_empty(), egui::Button::new("Track augments"))
+                .on_hover_text("Make these your set, so Live and the in-game panel follow them")
+                .clicked()
+            {
+                self.cfg.augment_goal = p.augments.clone();
+                lab.notice = "Now tracking these augments in game".into();
+            }
+            if ui.add_enabled(!p.augments.is_empty(), egui::Button::new("Odds")).on_hover_text("How likely a match is to offer these").clicked() {
+                lab.page = 4;
+            }
+            if ui.add_enabled(!empty, egui::Button::new("Copy code")).clicked() {
+                ui.ctx().copy_text(p.code());
+                lab.notice = "Copied the build code".into();
+            }
+            if ui.button("Clear").clicked() {
+                *p = Plan::default();
+            }
+        });
+        if let (Some(detail), Some(dd)) = (&detail, dd.as_ref()) {
+            let paths = crate::advisor::paths(detail, meta, dd, &p.items, &p.augments);
             if !paths.is_empty() {
-                ui.heading("Compare build paths");
-                ui.small("Ordered by owned items and augment fit. Stat changes compare each core with your entire draft. Costs credit components once and exclude sales.");
-                for path in paths {
-                    card(ui,|ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new(&path.group.name_en).font(semi(16.)).color(ACCENT));
-                            ui.label(path.summary());
-                            if ui.add_enabled(path.core.len()<=6 && path.core!=p.items,egui::Button::new("Replace draft items")).clicked() {
+                section(ui, "Proven builds to compare");
+            }
+            for path in paths {
+                card(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&path.group.name_en).font(semi(15.)));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let new = path.core.len() <= 6 && path.core != p.items;
+                            if ui.add_enabled(new, egui::Button::new("Use these items")).clicked() {
                                 p.items = path.core.clone();
                             }
                         });
-                        ui.label(path.core.iter().map(|id|meta.item_name(*id)).collect::<Vec<_>>().join(" → "));
-                        if !path.links.is_empty() { ui.colored_label(GOOD, path.links.join(" + ")); }
-                        if !path.changes.is_empty() { ui.small(path.changes.join("   ")); }
                     });
-                }
+                    ui.horizontal(|ui| {
+                        for id in &path.core {
+                            icon(ui, self.images.get(ui.ctx(), &meta.item_icon(*id)), 34., 6.).on_hover_text(meta.item_name(*id));
+                        }
+                        ui.add(egui::Label::new(RichText::new(path.summary()).color(DIM)).wrap());
+                    });
+                    if !path.links.is_empty() {
+                        ui.colored_label(GOOD, path.links.join(" + "));
+                    }
+                    if !path.changes.is_empty() {
+                        ui.label(RichText::new(format!("Against your items: {}", path.changes.join(", "))).font(reg(12.5)).color(DIM));
+                    }
+                });
             }
         }
+        ui.add_space(16.);
     }
 
     fn presets(&mut self, ui: &mut Ui, meta: &Meta) {
         ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.lab.code).hint_text("Paste a MAY1 share code").desired_width(340.));
-            if ui.button("Preview import").clicked() {
+            field(ui, "code", &mut self.lab.code, "Paste a build code from a friend", 360., usize::MAX);
+            if ui.add_enabled(!self.lab.code.trim().is_empty(), egui::Button::new("Open code")).clicked() {
                 match Plan::decode(&self.lab.code, meta) {
                     Ok(plan) => {
                         self.lab.plan = plan;
                         self.lab.page = 0;
-                        self.lab.notice = "Imported draft · save it to keep it".into();
+                        self.lab.notice = "Opened in the planner. Save it to keep it.".into();
                     }
                     Err(e) => self.lab.notice = e,
                 }
             }
         });
-        ui.small("Saving with the same preset name replaces it. Tracking applies your selected goal to all champions.");
-        if !self.cfg.saved_builds.is_empty() {
-            ui.collapsing("Builds saved from Live", |ui| {
-                for (index, (champion, items)) in self.cfg.saved_builds.iter().enumerate() {
-                    ui.horizontal_wrapped(|ui| {
-                        let name = meta.champ_name(*champion);
-                        if ui.button(format!("Edit {name} #{}", index + 1)).clicked() {
-                            let known: Vec<_> =
-                                items.iter().copied().filter(|id| meta.item_lut.contains_key(&id.to_string())).take(6).collect();
-                            self.lab.notice = format!("Loaded {} of {} items available for this patch", known.len(), items.len());
-                            self.lab.plan =
-                                Plan { name: format!("{name} #{}", index + 1), champion: *champion, items: known, ..Default::default() };
-                            self.lab.page = 0;
-                        }
-                        ui.small(items.iter().map(|id| meta.item_name(*id)).collect::<Vec<_>>().join(" · "));
-                    });
+        if self.cfg.plans.is_empty() && self.cfg.saved_builds.is_empty() {
+            empty_state(ui, "\u{e74e}", "No presets yet", "Plan a build and give it a name to keep it here.");
+            ui.vertical_centered(|ui| {
+                ui.add_space(6.);
+                if primary(ui, "Open the planner").clicked() {
+                    self.lab.page = 0;
                 }
             });
+            return;
         }
-        if self.cfg.plans.is_empty() {
-            ui.colored_label(DIM, "Create a named item or augment build in Planner to save your first preset.");
-        }
+        ui.add_space(8.);
         for (idx, p) in self.cfg.plans.clone().into_iter().enumerate() {
             ui.push_id(idx, |ui| {
                 card(ui, |ui| {
                     ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        if let Some(c) = meta.champs.get(&p.champion.to_string()) {
+                            icon(ui, self.images.get(ui.ctx(), &c.image), 44., 7.);
+                        }
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.;
+                            ui.label(RichText::new(&p.name).font(heavy(18.)));
+                            let who = if p.champion == 0 { "Any champion" } else { meta.champ_name(p.champion) };
+                            ui.colored_label(DIM, if p.role.is_empty() { who.to_string() } else { format!("{who}, {}", p.role.to_lowercase()) });
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.button("Delete").clicked() {
+                                self.cfg.plans.remove(idx);
+                                self.lab.notice = format!("Deleted {}", p.name);
+                            }
+                            if ui.button("Copy code").clicked() {
+                                ui.ctx().copy_text(p.code());
+                                self.lab.notice = "Copied the build code".into();
+                            }
+                            if ui.add_enabled(!p.augments.is_empty(), egui::Button::new("Track")).on_hover_text("Follow these augments in game").clicked() {
+                                self.cfg.augment_goal = p.augments.clone();
+                                self.lab.notice = format!("Now tracking {}", p.name);
+                            }
+                            if ui.button("Edit").clicked() {
+                                self.lab.plan = p.clone();
+                                self.lab.page = 0;
+                            }
+                        });
+                    });
                     ui.horizontal_wrapped(|ui| {
-                        ui.strong(&p.name);
-                        ui.colored_label(ACCENT, if p.champion == 0 { "Any champion" } else { meta.champ_name(p.champion) });
-                        ui.small(&p.role);
-                        if ui.button("Edit").clicked() {
-                            self.lab.plan = p.clone();
-                            self.lab.page = 0;
+                        for id in &p.augments {
+                            let (r, resp) = ui.allocate_exact_size(vec2(38., 38.), Sense::hover());
+                            aug_token(ui, r, self.images.get(ui.ctx(), &meta.aug_icon(*id).unwrap_or_default()), rarity_of(meta, *id));
+                            resp.on_hover_text(combos::name(meta, *id));
                         }
-                        if ui.button("Copy code").clicked() {
-                            ui.ctx().copy_text(p.code());
-                            self.lab.notice = "Build code copied".into();
+                        if !p.augments.is_empty() && !p.items.is_empty() {
+                            ui.add_space(8.);
                         }
-                        if ui.add_enabled(!p.augments.is_empty(), egui::Button::new("Track")).clicked() {
-                            self.cfg.augment_goal = p.augments.clone();
-                            self.lab.notice = format!("Tracking {}", p.name);
-                        }
-                        if ui.button("Remove").clicked() {
-                            self.cfg.plans.remove(idx);
+                        for id in &p.items {
+                            icon(ui, self.images.get(ui.ctx(), &meta.item_icon(*id)), 36., 6.).on_hover_text(meta.item_name(*id));
                         }
                     });
-                    ui.label(
-                        p.augments
-                            .iter()
-                            .map(|id| combos::name(meta, *id))
-                            .chain(p.items.iter().map(|id| meta.item_name(*id)))
-                            .collect::<Vec<_>>()
-                            .join("   ·   "),
-                    );
                 })
             });
+        }
+        if !self.cfg.saved_builds.is_empty() {
+            section(ui, "Saved from matches");
+            for (index, (champion, items)) in self.cfg.saved_builds.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    let name = meta.champ_name(*champion);
+                    ui.add_sized([130., CONTROL], egui::Label::new(RichText::new(name).font(semi(14.))).truncate());
+                    for id in items {
+                        icon(ui, self.images.get(ui.ctx(), &meta.item_icon(*id)), 32., 5.).on_hover_text(meta.item_name(*id));
+                    }
+                    if ui.button("Edit").clicked() {
+                        let known: Vec<_> =
+                            items.iter().copied().filter(|id| meta.item_lut.contains_key(&id.to_string())).take(6).collect();
+                        if known.len() < items.len() {
+                            self.lab.notice = format!("{} of {} items are in this patch's data", known.len(), items.len());
+                        }
+                        self.lab.plan =
+                            Plan { name: format!("{name} #{}", index + 1), champion: *champion, items: known, ..Default::default() };
+                        self.lab.page = 0;
+                    }
+                });
+            }
         }
     }
 
@@ -381,120 +600,157 @@ impl App {
         let records = self.lab.page == 3;
         let all = &self.history_records;
         let now = collection::now_ms();
-        let mut games = all.as_slice();
-        if records {
-            choices(ui, &mut self.lab.period, &["All matches", "Session", "7 days", "30 days"]);
-            games = match self.lab.period {
-                1 => collection::session(all, now),
-                2 | 3 => {
-                    let age = if self.lab.period == 2 { 7 } else { 30 };
-                    &all[..all.partition_point(|g| now.saturating_sub(g.created_ms) <= age * 86_400_000)]
-                }
-                _ => games,
-            };
-        }
+        let periods = [(0, "All matches"), (1, "This session"), (2, "7 days"), (3, "30 days")];
+        let mut save = false;
+        ui.horizontal(|ui| {
+            if records {
+                segmented(ui, &mut self.lab.period, &periods);
+            } else {
+                search_box(ui, &mut self.lab.book_filter, "Find an augment", 240.);
+                segmented(ui, &mut self.lab.missing, &[(false, "All"), (true, "Missing")]);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                save = ui.add_enabled(!all.is_empty(), egui::Button::new("Save image")).on_hover_text("A card of these totals to share").clicked();
+            });
+        });
+        let games = match self.lab.period {
+            _ if !records => all.as_slice(),
+            1 => collection::session(all, now),
+            n @ (2 | 3) => {
+                let age = if n == 2 { 7 } else { 30 };
+                &all[..all.partition_point(|g| now.saturating_sub(g.created_ms) <= age * 86_400_000)]
+            }
+            _ => all.as_slice(),
+        };
         let book = collection::book(meta, games);
         let found = meta.augs.keys().filter(|id| id.parse::<u32>().ok().is_some_and(|id| book.cards.contains_key(&id))).count();
         let complete = book.pairs.values().filter(|v| **v > 0).count();
         let metrics = [
-            ("Augments", format!("{found} / {}", meta.augs.len()), ACCENT),
-            ("Pairs", format!("{complete} / {}", book.pairs.len()), GOOD),
-            ("Jackpots", book.jackpots.to_string(), PINK),
-            ("Sets completed", book.sets.to_string(), TEXT),
+            ("Augments played", format!("{found} of {}", meta.augs.len()), Some(found as f64 / meta.augs.len().max(1) as f64), ""),
+            ("Pairs completed", format!("{complete} of {}", book.pairs.len()), Some(complete as f64 / book.pairs.len().max(1) as f64), ""),
+            ("Jackpots", book.jackpots.to_string(), None, "Matches with two or more completed pairs"),
+            ("Sets completed", book.sets.to_string(), None, "Matches where you picked everything in your tracked set of two or more"),
         ];
-        ui.columns(4, |cols| {
-            for (col, (label, value, color)) in cols.iter_mut().zip(&metrics) {
-                card(col, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.colored_label(DIM, *label);
-                    ui.label(RichText::new(value).font(bold(20.)).color(*color));
-                });
+        ui.add_space(6.);
+        split(ui, 10., &[1.; 4], |cols| {
+            for (ui, (label, value, frac, hint)) in cols.iter_mut().zip(&metrics) {
+                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 80.), Sense::hover());
+                ui.painter().rect_filled(r, 10., PANEL);
+                text_at(ui, r.min + vec2(14., 11.), Align2::LEFT_TOP, label, reg(13.), DIM);
+                text_at(ui, r.min + vec2(14., 31.), Align2::LEFT_TOP, value, heavy(22.), TEXT);
+                if let Some(frac) = frac {
+                    progress_bar(ui, Rect::from_min_size(r.min + vec2(14., 66.), vec2(r.width() - 28., 4.)), *frac, GOOD);
+                }
+                if !hint.is_empty() {
+                    resp.on_hover_text(*hint);
+                }
             }
         });
-        ui.small(
-            "A jackpot means two or more catalog pairs in one match. Sets require at least two tracked cards. All counts are personal.",
-        );
-        ui.horizontal_wrapped(|ui| {
-            ui.strong(collection::record(games));
-            if ui.add_enabled(!games.is_empty(), egui::Button::new("Save achievement card")).clicked() {
-                let mut lines = vec![collection::record(games)];
-                lines.extend(metrics.iter().map(|(k, v, _)| format!("{k}    {v}")));
-                let title =
-                    if records { ["All matches", "Session", "Last 7 days", "Last 30 days"][self.lab.period] } else { "My collection" };
-                self.lab.notice = collection::share(title, &lines).map(|p| format!("Saved {}", p.display())).unwrap_or_else(|e| e);
-            }
-        });
+        if save {
+            let mut lines = vec![collection::record(games)];
+            lines.extend(metrics.iter().map(|(k, v, ..)| format!("{k}    {v}")));
+            let title = if records { periods[self.lab.period].1 } else { "My collection" };
+            self.lab.notice = collection::share(title, &lines).map(|p| format!("Saved {}", p.display())).unwrap_or_else(|e| e);
+        }
+        let mut go = None;
         if records {
             if games.is_empty() {
-                ui.colored_label(DIM, "No recorded matches in this period.");
+                empty_state(ui, "\u{e735}", "No matches in this period", "Pick a longer period, or play one.");
                 return;
             }
-            ui.heading("Champion records");
+            section_with(ui, "Best game on each champion", |ui| {
+                ui.colored_label(DIM, tidy(&collection::record(games)));
+            });
             let mut rows: Vec<_> = book.champions.iter().collect();
             rows.sort_by_key(|(_, r)| std::cmp::Reverse(r.0));
-            egui::Grid::new("records").striped(true).spacing([38., 8.]).show(ui, |ui| {
-                for s in ["Champion", "Most damage", "Most kills", "Most assists"] {
-                    ui.strong(s);
+            ui.spacing_mut().item_spacing.y = 3.;
+            for (id, (damage, kills, assists)) in rows {
+                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 42.), Sense::click());
+                ui.painter().rect_filled(r, 8., if resp.hovered() { CARD_HI } else { PANEL });
+                let y = r.center().y;
+                let tex = self.images.get(ui.ctx(), &meta.champs.get(&id.to_string()).map(|c| c.image.clone()).unwrap_or_default());
+                paint_icon(ui, Rect::from_center_size(pos2(r.left() + 24., y), vec2(30., 30.)), tex, 6.);
+                clipped_text(ui, pos2(r.left() + 50., y - 10.), meta.champ_name(*id), semi(14.5), TEXT, r.width() * 0.4 - 60.);
+                for (at, value) in [
+                    (0.4, format!("{} damage", crate::facts::thousands(*damage))),
+                    (0.63, format!("{kills} kills")),
+                    (0.8, format!("{assists} assists")),
+                ] {
+                    text_at(ui, pos2(r.left() + r.width() * at, y), Align2::LEFT_CENTER, &value, reg(14.), TEXT);
                 }
-                ui.end_row();
-                for (id, (d, k, a)) in rows {
-                    ui.label(meta.champ_name(*id));
-                    ui.colored_label(ACCENT, d.to_string());
-                    ui.label(k.to_string());
-                    ui.label(a.to_string());
-                    ui.end_row();
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    go = Some(shell::Hit::Champion(*id));
+                }
+            }
+            if !book.rare.is_empty() {
+                section(ui, "Seen together only once");
+                ui.colored_label(DIM, "Groups of three or more augments you've had in just one match.");
+                for (ids, _) in &book.rare {
+                    ui.horizontal(|ui| {
+                        for id in ids {
+                            let (r, resp) = ui.allocate_exact_size(vec2(34., 34.), Sense::hover());
+                            aug_token(ui, r, self.images.get(ui.ctx(), &meta.aug_icon(*id).unwrap_or_default()), rarity_of(meta, *id));
+                            resp.on_hover_text(combos::name(meta, *id));
+                        }
+                        ui.add(egui::Label::new(ids.iter().map(|id| combos::name(meta, *id)).collect::<Vec<_>>().join(", ")).truncate());
+                    });
+                }
+            }
+        } else {
+            let q = norm(&self.lab.book_filter);
+            let show = |count: usize, name: &str| (count == 0 || !self.lab.missing) && norm(name).contains(&q);
+            let mut plan = None;
+            section(ui, "Pairs");
+            let pairs: Vec<_> = combos::catalog(meta)
+                .into_iter()
+                .map(|(a, b, kind)| (a, b, kind, book.pairs[&(a, b)], format!("{} + {}", combos::name(meta, a), combos::name(meta, b))))
+                .filter(|(.., count, label)| show(*count, label))
+                .collect();
+            champions::tiles(ui, &pairs, 300., 46., 6., |ui, r, (a, b, kind, count, label)| {
+                let resp = ui.interact(r, ui.id().with(("pair", a, b)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                ui.painter().rect_filled(r, 8., if resp.hovered() { CARD_HI } else { PANEL });
+                for (i, id) in [a, b].into_iter().enumerate() {
+                    let at = pos2(r.left() + 24. + 34. * i as f32, r.center().y);
+                    let tex = self.images.get(ui.ctx(), &meta.aug_icon(*id).unwrap_or_default());
+                    aug_token(ui, Rect::from_center_size(at, vec2(30., 30.)), tex, rarity_of(meta, *id).filter(|_| *count > 0));
+                }
+                let n = if *count > 0 { count.to_string() } else { String::new() };
+                let n = text_at(ui, pos2(r.right() - 14., r.center().y), Align2::RIGHT_CENTER, &n, semi(14.), GOOD);
+                let ink = if *count > 0 { TEXT } else { DIM };
+                clipped_text(ui, pos2(r.left() + 82., r.center().y - 9.), label, semi(13.), ink, n.left() - r.left() - 90.);
+                if resp.on_hover_text(format!("{label}\n{kind}\nCompleted in {count} matches. Click to plan it.")).clicked() {
+                    plan = Some(Plan { name: kind.to_string(), augments: vec![*a, *b], ..Default::default() });
                 }
             });
-            ui.heading("One-time discoveries");
-            ui.small("Three or more augments seen together only once in the selected period.");
-            for (ids, _) in &book.rare {
-                ui.label(ids.iter().map(|id| combos::name(meta, *id)).collect::<Vec<_>>().join("  +  "));
+            section(ui, "Augments");
+            let cards: Vec<_> = self
+                .aug_rows
+                .iter()
+                .map(|r| (r, book.cards.get(&r.id).copied().unwrap_or(0)))
+                .filter(|(r, n)| show(*n, &r.name))
+                .collect();
+            champions::tiles(ui, &cards, 190., 46., 6., |ui, r, (row, count)| {
+                let resp = ui.interact(r, ui.id().with(("book", row.id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                ui.painter().rect_filled(r, 8., if resp.hovered() { CARD_HI } else { PANEL });
+                let y = r.center().y;
+                let tex = self.images.get(ui.ctx(), &row.icon);
+                aug_token(ui, Rect::from_center_size(pos2(r.left() + 25., y), vec2(32., 32.)), tex, Some(row.rarity).filter(|_| *count > 0));
+                let n = if *count > 0 { count.to_string() } else { String::new() };
+                let n = text_at(ui, pos2(r.right() - 12., y), Align2::RIGHT_CENTER, &n, semi(14.), GOOD);
+                let ink = if *count > 0 { TEXT } else { DIM };
+                clipped_text(ui, pos2(r.left() + 50., y - 9.), &row.name, semi(13.), ink, n.left() - r.left() - 58.);
+                if resp.clicked() {
+                    go = Some(shell::Hit::Augment(row.id));
+                }
+            });
+            ui.colored_label(FAINT, "Numbers are how many of your matches each one was in.");
+            if let Some(plan) = plan {
+                self.lab.plan = plan;
+                self.lab.page = 0;
             }
-            return;
         }
-        ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.lab.book_filter).hint_text("Find an augment"));
-            ui.checkbox(&mut self.lab.missing, "Missing only");
-        });
-        let q = norm(&self.lab.book_filter);
-        ui.columns(2, |cols| {
-            cols[0].heading("Pair checklist");
-            for (a, b, kind) in combos::catalog(meta) {
-                let count = book.pairs[&(a, b)];
-                let label = format!("{} + {}", combos::name(meta, a), combos::name(meta, b));
-                if (count > 0 && self.lab.missing) || !norm(&label).contains(&q) {
-                    continue;
-                }
-                if cols[0]
-                    .selectable_label(count > 0, format!("{}   {label}", if count > 0 { "✓" } else { "○" }))
-                    .on_hover_text(format!("{kind} · {count} matches · Open in planner"))
-                    .clicked()
-                {
-                    self.lab.plan = Plan { name: kind.into(), augments: vec![a, b], ..Default::default() };
-                    self.lab.page = 0;
-                }
-            }
-            cols[1].heading("Augment book");
-            for r in &self.aug_rows {
-                let count = book.cards.get(&r.id).copied().unwrap_or(0);
-                if (count > 0 && self.lab.missing) || !r.key.contains(&q) {
-                    continue;
-                }
-                cols[1].horizontal(|ui| {
-                    if ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, vec2(28., 28.))) {
-                        icon(ui, self.images.get(ui.ctx(), &r.icon), 26., 5.);
-                    } else {
-                        ui.allocate_space(vec2(26., 26.));
-                    }
-                    if ui
-                        .selectable_label(count > 0, format!("{}   {}    ·   {count}", if count > 0 { "✓" } else { "○" }, r.name))
-                        .clicked()
-                    {
-                        self.aug_selected = Some(r.id);
-                        self.tab = Tab::Augments;
-                    }
-                });
-            }
-        });
+        if let Some(hit) = go {
+            self.open_hit(hit);
+        }
     }
 }
