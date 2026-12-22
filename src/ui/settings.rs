@@ -141,6 +141,19 @@ impl App {
         changed |= toggle(ui, &panel, "Closes when you respawn, and stays out of the way of augment cards.", &mut c.panel_on_death);
         let kit = "Loads ARAMKit's public page for your champion. Only shown when it's for the same patch.";
         changed |= toggle(ui, "Skill order and win rates from ARAMKit", kit, &mut c.aramkit);
+        section(ui, "Party");
+        let about = "Friends in your League party who turn this on too see each other's champion, offers and picks. They're encrypted on your PC, and no names are sent.";
+        changed |= toggle(ui, "Share augments with my party", about, &mut c.share_with_party);
+        if c.share_with_party {
+            let field = |ui: &mut Ui| {
+                let hint = if crate::squad::RELAY.is_empty() { "wss://..." } else { "Built in" };
+                changed |= ui.add(egui::TextEdit::singleline(&mut c.party_server).hint_text(hint).desired_width(280.)).lost_focus();
+            };
+            row(ui, "Party server", field);
+            if c.party_server.trim().is_empty() && crate::squad::RELAY.is_empty() {
+                hint(ui, "Sharing needs a server address. Everyone in the party has to use the same one.");
+            }
+        }
         section(ui, "Screens");
         row(ui, "This window", |ui| {
             if monitor(ui, "companion-screen", &mut c.companion_monitor, "Where I left it") {

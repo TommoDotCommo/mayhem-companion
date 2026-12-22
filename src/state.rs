@@ -214,6 +214,7 @@ pub struct Shared {
     pub history_status: String,
     pub scan_health: ScanHealth,
     pub cards: Vec<Badge>,
+    pub squad: crate::squad::Squad,
     /// Engine asks the UI to jump to the champ select tab.
     pub show_champ_select: bool,
     pub demo: bool,

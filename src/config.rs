@@ -65,6 +65,10 @@ pub struct Config {
     pub save_diagnostics: bool,
     /// Record each Mayhem match (what the app saw and decided) so it can be replayed.
     pub record_games: bool,
+    /// Swap offers and picks with friends in the same League party (see `squad`).
+    pub share_with_party: bool,
+    /// Empty: the app's own relay.
+    pub party_server: String,
     pub ocr_language: String,
     pub scan_interval_fast_ms: u64,
     pub scan_interval_slow_ms: u64,
@@ -144,6 +148,8 @@ impl Default for Config {
             scan_cards: true,
             save_diagnostics: false,
             record_games: false,
+            share_with_party: false,
+            party_server: String::new(),
             ocr_language: "en-US".into(),
             scan_interval_fast_ms: 300,
             scan_interval_slow_ms: 2500,

@@ -41,6 +41,7 @@ mod updates;
 mod clock;
 mod prior;
 mod fights;
+mod squad;
 mod replay;
 mod tape;
 mod world;

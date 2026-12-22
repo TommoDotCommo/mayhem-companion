@@ -98,6 +98,7 @@ impl App {
                 ui.label(RichText::new(&health.summary).font(reg(12.5)).color(FAINT));
             }
         }
+        self.party(ui, meta);
         ui.add_space(4.);
         let (buy, rest): (Vec<_>, Vec<_>) = g.advice.iter().partition(|(title, _)| title == crate::engine::NEXT_BUY);
         split(ui, 18., &[1., 1.15], |cols| {
@@ -120,7 +121,7 @@ impl App {
                     });
                 });
             }
-            let mut rest = rest.iter().filter(|(title, _)| title != "Picks (inferred)").peekable();
+            let mut rest = rest.iter().filter(|(title, _)| title != "Picks (inferred)" && !title.starts_with(crate::engine::PARTY)).peekable();
             if rest.peek().is_some() {
                 section(ui, "Worth knowing");
                 card(ui, |ui| {
@@ -154,6 +155,49 @@ impl App {
                         }
                     });
                 }
+            });
+        }
+    }
+
+    /// What friends in the party are choosing from, and what they took.
+    fn party(&mut self, ui: &mut Ui, meta: &Meta) {
+        let squad = self.shared.read().unwrap().squad.clone();
+        if !squad.on {
+            return;
+        }
+        section(ui, "Your party");
+        if !squad.online {
+            ui.colored_label(DIM, "Connecting. This keeps trying in the background.");
+        } else if squad.mates.is_empty() {
+            ui.colored_label(DIM, "Friends show up here once they turn on party sharing too.");
+        }
+        for m in &squad.mates {
+            split(ui, 14., &[1., 3.], |cols| {
+                let ui = &mut cols[0];
+                ui.horizontal(|ui| {
+                    let tex = self.tex(ui.ctx(), &meta.champs.get(&m.champ.to_string()).map(|c| c.image.clone()).unwrap_or_default());
+                    icon(ui, tex, 46., 7.);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 1.;
+                        ui.add(egui::Label::new(RichText::new(meta.champ_name(m.champ)).font(semi(14.5))).truncate());
+                        let (word, ink) = if m.offer.is_empty() { (format!("Augment {} is next", m.round), DIM) } else { ("Choosing now".into(), ACCENT) };
+                        ui.label(RichText::new(word).font(reg(12.5)).color(ink));
+                    });
+                });
+                let choosing = !m.offer.is_empty();
+                let place = |c: &(u32, u32, u32)| if c.2 > 0 { format!("{} of {}", ordinal(c.1), c.2) } else { String::new() };
+                let cards: Vec<_> = if choosing { m.offer.iter().map(|c| (c.0, place(c))).collect() } else { m.picked.iter().map(|id| (*id, String::new())).collect() };
+                if cards.is_empty() {
+                    cols[1].label(RichText::new("No picks seen yet").font(reg(13.)).color(FAINT));
+                    return;
+                }
+                split(&mut cols[1], 8., &vec![1.; cards.len().max(3)], |cols| {
+                    for (ui, (id, sub)) in cols.iter_mut().zip(&cards) {
+                        if party_tile(ui, &mut self.images, meta, *id, !choosing, sub) {
+                            self.show_augment(*id);
+                        }
+                    }
+                });
             });
         }
     }
@@ -458,6 +502,14 @@ impl App {
 
 /// A small framed card in a pick history; the taken one is lit in its rarity's colour.
 pub(super) fn pick_tile(ui: &mut Ui, images: &mut Images, meta: Option<&Meta>, id: u32, taken: bool, sub: &str) -> bool {
+    tile(ui, images, meta, id, taken, sub, "You took this one")
+}
+
+fn party_tile(ui: &mut Ui, images: &mut Images, meta: &Meta, id: u32, taken: bool, sub: &str) -> bool {
+    tile(ui, images, Some(meta), id, taken, sub, "They took this one")
+}
+
+fn tile(ui: &mut Ui, images: &mut Images, meta: Option<&Meta>, id: u32, taken: bool, sub: &str, said: &str) -> bool {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 50.), Sense::click());
     let rarity = meta.and_then(|m| m.augs.get(&id.to_string())).and_then(|a| RARITIES.iter().position(|x| x.0 == a.rarity));
     let fill = if taken || resp.hovered() { CARD_HI } else { PANEL };
@@ -473,7 +525,7 @@ pub(super) fn pick_tile(ui: &mut Ui, images: &mut Images, meta: Option<&Meta>, i
     if !sub.is_empty() {
         clipped_text(ui, pos2(x, y + 18.), sub, reg(12.), if taken { DIM } else { FAINT }, w);
     }
-    let tip = [name.as_str(), sub, if taken { "You took this one" } else { "" }];
+    let tip = [name.as_str(), sub, if taken { said } else { "" }];
     let tip = tip.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked()
 }

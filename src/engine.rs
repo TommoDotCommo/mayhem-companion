@@ -49,6 +49,7 @@ pub struct Engine {
     picks_loaded: bool,
     fights: crate::fights::Log,
     fights_file: Option<std::path::PathBuf>,
+    squad: Option<crate::squad::Link>,
     /// Relic timers as last saved to disk (kept across a restart mid-game).
     relics_saved: [f64; 4],
     hide_panel_at: Option<Instant>,
@@ -64,6 +65,8 @@ pub struct Engine {
 
 /// Leads the F8 panel and the Live tab.
 pub const NEXT_BUY: &str = "Next buy";
+/// Starts the title of each friend's line.
+pub const PARTY: &str = "Party · ";
 
 fn u32_of(v: &Value) -> u32 {
     v.as_u64().unwrap_or(0) as u32
@@ -92,6 +95,7 @@ impl Engine {
             picks_loaded: false,
             fights: Default::default(),
             fights_file: None,
+            squad: None,
             relics_saved: [0.0; 4],
             hide_panel_at: None,
             death: (false, false),
@@ -370,6 +374,7 @@ impl Engine {
             }
         }
         if self.mayhem == Some(true) {
+            self.join_squad();
             match p.as_str() {
                 "ChampSelect" => {
                     self.shared.write().unwrap().show_champ_select = true;
@@ -658,6 +663,10 @@ impl Engine {
                 }
                 crate::diagnostics::ENABLED.store(self.cfg.save_diagnostics, Ordering::Relaxed);
                 world::ENABLED.store(self.cfg.record_games, Ordering::Relaxed);
+                if (previous.share_with_party, &previous.party_server) != (self.cfg.share_with_party, &self.cfg.party_server) {
+                    self.leave_squad();
+                    self.join_squad();
+                }
                 if crate::runtime::automatic_updates(&self.cfg) && !was_auto {
                     crate::updates::check_async(self.shared.clone());
                 }
@@ -779,6 +788,7 @@ impl Engine {
         self.save_fights(); // with the final time
         self.fights = Default::default();
         self.fights_file = None;
+        self.leave_squad();
         self.hide_panel_at = None;
         self.death = (false, false);
         self.data.release_game_data();
@@ -824,6 +834,42 @@ impl Engine {
         } else {
             std::thread::spawn(load);
         }
+    }
+
+    fn leave_squad(&mut self) {
+        self.squad = None;
+        self.shared.write().unwrap().squad = Default::default();
+    }
+
+    /// Share with the League party, if that's on and there is one.
+    fn join_squad(&mut self) {
+        let server = if self.cfg.party_server.trim().is_empty() { crate::squad::RELAY } else { &self.cfg.party_server };
+        if !self.cfg.share_with_party || self.squad.is_some() || server.is_empty() || self.mayhem != Some(true) || clock::simulated() {
+            return;
+        }
+        let Some(party) = self.lcu.as_ref().and_then(|l| crate::squad::party(&l.get("/lol-lobby/v2/lobby")?)) else { return };
+        let shared = self.shared.clone();
+        let changed = move |squad| {
+            shared.write().unwrap().squad = squad;
+            repaint();
+        };
+        match crate::squad::Link::start(server, &party, changed) {
+            Ok(link) => {
+                self.squad = Some(link);
+                self.shared.write().unwrap().squad.on = true;
+            }
+            Err(e) => log::warn!("party: {e}"),
+        }
+    }
+
+    /// Tell the party what you have, and list theirs for the panel.
+    fn share_squad(&self, round: u32, picked: Vec<u32>, meta: &Meta) -> Vec<(String, String)> {
+        let Some(link) = &self.squad else { return vec![] };
+        let s = self.shared.read().unwrap();
+        let offer = s.cards.iter().map(|b| (b.aug_id, b.rank.map_or(0, |r| r.0), b.rank.map_or(0, |r| r.1))).collect();
+        link.tell(crate::squad::Mate { champ: self.game_champ.unwrap_or(0), round, offer, picked });
+        let name = |id: u32| meta.augs.get(&id.to_string()).map(|a| a.name_en.clone());
+        s.squad.mates.iter().filter_map(|m| Some((format!("{PARTY}{}", meta.champ_name(m.champ)), m.line(name)?))).collect()
     }
 
     fn save_fights(&self) {
@@ -1071,6 +1117,10 @@ impl Engine {
             let mut s = self.shared.write().unwrap();
             s.scan_health.start = journal.start;
             s.scan_health.offers = journal.offers.clone();
+        }
+        if let Some(m) = &meta {
+            let at = usize::from(advice.first().is_some_and(|a| a.0 == NEXT_BUY));
+            advice.splice(at..at, self.share_squad(round, journal.picked().collect(), m));
         }
         if meta.as_ref().is_some_and(|m| crate::collection::jackpot(m, &journal.picked().collect::<Vec<_>>())) {
             advice.insert(0, ("Jackpot".into(), "Two or more inferred pairs".into()));

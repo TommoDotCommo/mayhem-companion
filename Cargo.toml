@@ -22,6 +22,8 @@ strsim = "0.11"
 base64 = "0.22"
 log = "0.4"
 sha2 = "0.10"
+ring = "0.17"
+webpki-roots = "1"
 semver = "1"
 flate2 = "1"
 

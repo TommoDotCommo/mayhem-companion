@@ -35,6 +35,8 @@ pub struct Snapshot {
     #[serde(default)]
     pub scan_health:crate::state::ScanHealth,
     pub cards: Vec<Badge>,
+    #[serde(default)]
+    pub squad: crate::squad::Squad,
     pub demo: bool,
 }
 
@@ -102,6 +104,7 @@ fn snapshot(shared: &SharedRef) -> Snapshot {
         history_status: s.history_status.clone(),
         scan_health:s.scan_health.clone(),
         cards: s.cards.clone(),
+        squad: s.squad.clone(),
         demo: s.demo,
     }
 }
@@ -232,6 +235,7 @@ pub fn connect(shared: SharedRef, cmds: Receiver<crate::engine::Msg>) {
                             s.history_status = snap.history_status;
                             s.scan_health = snap.scan_health;
                             s.cards = snap.cards;
+                            s.squad = snap.squad;
                             s.demo = snap.demo;
                         }
                         Ok(ToCompanion::ShowChampSelect) => shared.write().unwrap().show_champ_select = true,
