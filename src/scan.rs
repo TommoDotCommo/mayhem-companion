@@ -8,10 +8,12 @@ use crate::advisor::{self, Offer};
 use crate::capture::View;
 use crate::config::{data_dir, Config};
 use crate::draft;
-use crate::model::{augment_fit, norm, Meta};
+use crate::model::{norm, Meta};
 use crate::overlay::{OverlayCmd, OverlayHandle};
 use crate::relics::{self, Ambient, Event, Icon, Look, Tracker};
 use crate::state::{repaint, Badge, RelicRef, ScanMode, ScanRef, SharedRef};
+use crate::tape::Entry;
+use crate::{clock, world};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use windows::core::HSTRING;
@@ -189,6 +191,7 @@ impl Reader {
     fn grab(&mut self, x: i32, y: i32, w: i32, h: i32) -> u64 {
         if self.capture.grab(x, y, w, h) {
             self.last_print = fingerprint(&self.capture.buf);
+            world::picture((x, y, w, h), &self.capture.buf, 1500);
         }
         self.last_print
     }
@@ -216,6 +219,7 @@ impl Reader {
         let side = (sh * 55 / 100).min(sw);
         let x0 = if flipped { 0 } else { sw - side };
         self.capture.grab(x0, sh - side, side, side);
+        world::picture((x0, sh - side, side, side), &self.capture.buf, 25_000);
         let (mx, my, s) = find_minimap(&self.capture.buf, side, sh, flipped)?;
         let x = if flipped { mx } else { (x0 as f32 + mx).round() };
         Some((x, (sh - side) as f32 + my, s))
@@ -246,6 +250,7 @@ impl Reader {
     /// Grab a rectangle and return its BGRA pixels (no OCR).
     pub fn grab_raw(&mut self, x: i32, y: i32, w: i32, h: i32) -> &[u8] {
         self.capture.grab(x, y, w, h);
+        world::picture((x, y, w, h), &self.capture.buf, 180);
         &self.capture.buf
     }
 
@@ -258,7 +263,10 @@ impl Reader {
     }
 
     pub fn read(&mut self, x: i32, y: i32, w: i32, h: i32) -> Result<Vec<Vec<Word>>, String> {
-        self.grab(x, y, w, h);
+        if self.capture.grab(x, y, w, h) {
+            self.last_print = fingerprint(&self.capture.buf);
+        }
+        world::picture((x, y, w, h), &self.capture.buf, if h * 4 > self.screen.1 / 4 { 10_000 } else { 180 });
         self.ocr_last(x, y)
     }
 }
@@ -413,9 +421,23 @@ pub static OWN_WINDOWS: std::sync::Mutex<Vec<(f32, f32, f32, f32)>> = std::sync:
 /// Our windows the OCR must not read: the overlay panel, plus the companion window
 /// when it's in front (it lists augment names too). Behind the game it's invisible anyway.
 fn own_windows(view: View) -> Vec<(f32, f32, f32, f32)> {
+    let recorded = world::own_windows();
+    let simulated = recorded.is_some();
+    let mut out = recorded.unwrap_or_else(|| OWN_WINDOWS.lock().map(|v| v.clone()).unwrap_or_default());
+    if !simulated {
+        add_front_window(&mut out);
+        world::note(Entry::Own(out.iter().map(|r| [r.0, r.1, r.2, r.3]).collect()));
+    }
+    for rect in &mut out {
+        rect.0 -= view.x as f32;
+        rect.1 -= view.y as f32;
+    }
+    out
+}
+
+fn add_front_window(out: &mut Vec<(f32, f32, f32, f32)>) {
     use windows::Win32::Foundation::RECT;
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId};
-    let mut out = OWN_WINDOWS.lock().map(|v| v.clone()).unwrap_or_default();
     unsafe {
         let fg = GetForegroundWindow();
         let mut pid = 0u32;
@@ -430,11 +452,6 @@ fn own_windows(view: View) -> Vec<(f32, f32, f32, f32)> {
             out.push((r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32));
         }
     }
-    for rect in &mut out {
-        rect.0 -= view.x as f32;
-        rect.1 -= view.y as f32;
-    }
-    out
 }
 
 struct Layout {
@@ -507,7 +524,7 @@ impl Scanner {
             relic_spacing,
             relic_mid,
             relic_band_misses: 0,
-            relic_watch_at: Instant::now(),
+            relic_watch_at: clock::now(),
             tracker: Tracker::new(cfg.relic_respawn),
             ambient: Ambient::default(),
             cal: Calibration::load(cfg.relic_beam_delay),
@@ -567,6 +584,9 @@ impl Scanner {
                 }
             };
             let found = self.matcher(meta).find(&lines, &ignore);
+            if !found.is_empty() {
+                world::keep();
+            }
             self.last_found = found.clone();
             self.last_lines = lines;
             self.last_rect = (x0, top, w, bottom - top);
@@ -585,6 +605,7 @@ impl Scanner {
                 log::debug!("sweep y={y}: {} hits, first at ({}, {}), ignoring {:?}", found.len(), found[0].x, found[0].y, ignore);
             }
             if found.len() >= 2 {
+                world::keep();
                 let top = found.iter().map(|f| f.y).fold(f32::MAX, f32::min);
                 let bottom = found.iter().map(|f| f.y + f.h).fold(f32::MIN, f32::max);
                 let pad = (bottom - top) * 1.5 + 10.0;
@@ -704,6 +725,7 @@ impl Scanner {
             let exact = now + secs as f64 + 0.5;
             // how far off the timer was (the minimap watch, a hotkey, or the first spawn)
             let off = c.ready_at[k] - exact;
+            world::did("relic check", &k.to_string(), Some(off));
             if off.abs() > 1.0 {
                 log::info!("relic {k}: scoreboard {secs}s, timer was {off:+.1}s off (expected within {:.1}s)", c.margin[k]);
             }
@@ -727,16 +749,16 @@ impl Scanner {
     /// Watch the relics' "+" icons on the minimap (10x a second, a ~160 px square grab).
     /// `relics::Tracker` decides what the looks mean.
     pub fn watch_relics(&mut self, clock: &RelicRef, cfg: &Config, dead: bool) {
-        if self.relic_watch_at.elapsed() < Duration::from_millis(100) {
+        if clock::since(self.relic_watch_at) < Duration::from_millis(100) {
             return;
         }
-        self.relic_watch_at = Instant::now();
+        self.relic_watch_at = clock::now();
         let (mm, active) = {
             let c = clock.lock().unwrap();
             (cfg.relic_minimap.map(|m| (m[0], m[1], m[2])).or(c.minimap), c.active)
         };
         let Some((mx, my, ms)) = mm else { return };
-        if !active || dead || !league_in_front() {
+        if !active || dead || !world::in_front() {
             return;
         }
         let r = (ms * 0.025).round().max(4.0) as i32;
@@ -789,6 +811,7 @@ impl Scanner {
                     (relic, "up-early")
                 }
             };
+            world::did("relic", &format!("{relic} {what}"), None);
             self.debug_shot(relic, what, &buf, w, h);
         }
     }
@@ -970,7 +993,7 @@ pub fn make_badges(hits: &[Hit], meta: &Meta, ctl: &crate::state::ScanCtl) -> Ve
                     round: None,
                     global: false,
                     rank: Some((place as u32, hits.len() as u32)),
-                    fit: None,
+                    kinds: vec![],
                     note,
                 };
             }
@@ -983,9 +1006,7 @@ pub fn make_badges(hits: &[Hit], meta: &Meta, ctl: &crate::state::ScanCtl) -> Ve
                 }
                 None => (None, None, false),
             };
-            let fit = info
-                .and_then(|a| augment_fit(&a.cats, &ctl.build))
-                .map(|(f, cats)| (f, cats.iter().map(|c| meta.cat_label(c)).collect::<Vec<_>>()));
+            let kinds = info.map(|a| meta.kinds(a)).unwrap_or_default();
             let r = rating.unwrap_or(crate::model::Rating { tier: crate::model::Tier::B, wr: f64::NAN, delta: f64::NAN, games: 0.0 });
             // rank against every augment of the same rarity (one offer = one rarity)
             let rank = if draft::bonus(h.id) { None } else { draft::place(meta, &ctl.ratings, h.id, round) };
@@ -1023,7 +1044,7 @@ pub fn make_badges(hits: &[Hit], meta: &Meta, ctl: &crate::state::ScanCtl) -> Ve
                 round: used_round,
                 global,
                 rank,
-                fit,
+                kinds,
             }
         })
         .collect()
@@ -1139,18 +1160,8 @@ pub fn nearest_icon(buf: &[u8], w: i32, h: i32, cx: f32, cy: f32, search: f32, r
     best
 }
 
-/// The game window is in front (not alt-tabbed, not another app over it).
-fn league_in_front() -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow};
-    unsafe {
-        let mut name = [0u16; 64];
-        let n = GetClassNameW(GetForegroundWindow(), &mut name);
-        String::from_utf16_lossy(&name[..n.max(0) as usize]) == "RiotWindowClass"
-    }
-}
-
 /// League's "Flip minimap" setting puts the minimap bottom-left.
-fn minimap_flipped(league_dir: &str) -> bool {
+pub fn minimap_flipped(league_dir: &str) -> bool {
     std::fs::read_to_string(std::path::Path::new(league_dir).join("Config").join("game.cfg"))
         .map(|t| t.lines().any(|l| l.trim().replace(' ', "").eq_ignore_ascii_case("FlipMiniMap=1")))
         .unwrap_or(false)
@@ -1164,16 +1175,16 @@ fn track_minimap(cfg: &Config, scanner: &mut Scanner, relics: &RelicRef, last: &
     }
     let known = relics.lock().unwrap().minimap;
     let every = if known.is_some() { 30 } else { 3 };
-    if !relics.lock().unwrap().active || last.elapsed() < Duration::from_secs(every) {
+    if !relics.lock().unwrap().active || clock::since(*last) < Duration::from_secs(every) {
         return;
     }
-    *last = Instant::now();
-    let t = Instant::now();
+    *last = clock::now();
+    let t = clock::now();
     let found = scanner.reader().find_minimap(minimap_flipped(&cfg.league_dir));
     if let Some(m) = found {
         let moved = known.map(|k| (k.0 - m.0).abs() > 3.0 || (k.1 - m.1).abs() > 3.0 || (k.2 - m.2).abs() > 3.0);
         if moved.unwrap_or(true) {
-            log::info!("minimap at x={} y={} size={} ({} us)", m.0, m.1, m.2, t.elapsed().as_micros());
+            log::info!("minimap at x={} y={} size={} ({} us)", m.0, m.1, m.2, clock::since(t).as_micros());
             relics.lock().unwrap().minimap = Some(m);
         }
     } else if known.is_none() {
@@ -1181,15 +1192,12 @@ fn track_minimap(cfg: &Config, scanner: &mut Scanner, relics: &RelicRef, last: &
     }
 }
 
-fn key_held(vk: u32) -> bool {
-    unsafe { (windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0 }
-}
-
 pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, clock: RelicRef, overlay: OverlayHandle) {
     let mut scoreboard_vk = crate::overlay::parse_hotkey(&cfg.scoreboard_key).map(|(_, vk)| vk).unwrap_or(0x09);
     std::thread::Builder::new()
         .name("scanner".into())
         .spawn(move || {
+            clock::sit(clock::SCANNER);
             // the OCR engine costs ~15 MB: create it when a game needs it, release it after
             let mut scanner: Option<Scanner> = None;
             let mut cfg = cfg;
@@ -1198,9 +1206,9 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, clock: RelicRef, over
                 c.worker = Some(std::thread::current());
                 c.settings.get_or_insert_with(|| cfg.clone());
             }
-            let mut check_power = Instant::now();
+            let mut check_power = clock::now();
             let mut battery = false;
-            let mut health_at = Instant::now();
+            let mut health_at = clock::now();
             let mut shown: Vec<(u32, i32, i32)> = vec![];
             // the offer that last closed: if it comes straight back, it wasn't a pick
             let mut offer = Offer::default();
@@ -1210,12 +1218,12 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, clock: RelicRef, over
             let mut pressed = false;
             let mut rarity = None;
             let mut last_closed: Vec<u32> = vec![];
-            let mut closed_at = Instant::now();
+            let mut closed_at = clock::now();
             // a scan that sees only some of the shown cards (one title misread this time)
             let mut partial_since: Option<Instant> = None;
             let mut misses = 0u32;
-            let mut last_full = Instant::now() - Duration::from_secs(60);
-            let mut last_minimap = Instant::now() - Duration::from_secs(60);
+            let mut last_full = clock::now() - Duration::from_secs(60);
+            let mut last_minimap = clock::now() - Duration::from_secs(60);
             loop {
                 let (mode, meta, requested) = {
                     let mut c = ctl.lock().unwrap();
@@ -1252,12 +1260,12 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, clock: RelicRef, over
                         repaint();
                     }
                     crate::diagnostics::REQUESTED.store(false, std::sync::atomic::Ordering::Relaxed);
-                    std::thread::park();
+                    clock::park();
                     continue;
                 }
-                if check_power <= Instant::now() {
-                    battery = crate::runtime::battery();
-                    check_power = Instant::now() + Duration::from_secs(30);
+                if check_power <= clock::now() {
+                    battery = !clock::simulated() && crate::runtime::battery();
+                    check_power = clock::now() + Duration::from_secs(30);
                 }
                 let interval = if cfg.performance == "Eco" || (battery && cfg.battery_saver) {
                     interval.saturating_mul(2)
@@ -1267,23 +1275,23 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, clock: RelicRef, over
                     interval
                 };
                 let demo = shared.read().unwrap().demo;
-                let view = if demo { Some(View::primary()) } else { View::game() };
+                let view = if demo { Some(View::primary()) } else { world::view() };
                 if scanner.as_ref().is_some_and(|s| Some(s.reader.view) != view) {
                     scanner = None;
                     shown.clear();
                     overlay.send(OverlayCmd::Badges(vec![]));
                     shared.write().unwrap().cards.clear();
                     clock.lock().unwrap().minimap = None;
-                    last_minimap = Instant::now() - Duration::from_secs(60);
+                    last_minimap = clock::now() - Duration::from_secs(60);
                     repaint();
                 }
                 let Some(view) = view else {
-                    if health_at <= Instant::now() {
+                    if health_at <= clock::now() {
                         shared.write().unwrap().scan_health.summary = "Waiting for the game window".into();
-                        health_at = Instant::now() + Duration::from_secs(2);
+                        health_at = clock::now() + Duration::from_secs(2);
                         repaint();
                     }
-                    std::thread::park_timeout(Duration::from_millis(250));
+                    clock::park_timeout(Duration::from_millis(250));
                     continue;
                 };
                 if interval > 0 && scanner.is_none() && ctl.lock().unwrap().error.is_none() {
@@ -1299,7 +1307,7 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, clock: RelicRef, over
                     if crate::diagnostics::REQUESTED.swap(false, std::sync::atomic::Ordering::Relaxed) {
                         log::info!("diagnostic capture skipped: only available in a game");
                     }
-                    std::thread::sleep(Duration::from_millis(500));
+                    clock::sleep(Duration::from_millis(500));
                     continue;
                 };
                 if crate::diagnostics::REQUESTED.swap(false, std::sync::atomic::Ordering::Relaxed) {
@@ -1320,10 +1328,10 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, clock: RelicRef, over
                         shared.write().unwrap().cards.clear();
                         repaint();
                     }
-                    std::thread::sleep(Duration::from_millis(400));
+                    clock::sleep(Duration::from_millis(400));
                     continue;
                 };
-                if clock.lock().unwrap().active && key_held(scoreboard_vk) {
+                if clock.lock().unwrap().active && world::key(scoreboard_vk) {
                     scanner.relic_sync(&clock);
                 }
                 track_minimap(&cfg, scanner, &clock, &mut last_minimap);
@@ -1331,16 +1339,16 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, clock: RelicRef, over
                 if cfg.relic_timers {
                     scanner.watch_relics(&clock, &cfg, dead());
                 }
-                let t0 = Instant::now();
+                let t0 = clock::now();
                 // a full sweep reads ~13 strips, so only fall back to it now and then
                 let full = requested
-                    || (!scanner.has_band() && last_full.elapsed() > Duration::from_secs(2))
-                    || (misses >= 6 && last_full.elapsed() > Duration::from_secs(3));
+                    || (!scanner.has_band() && clock::since(last_full) > Duration::from_secs(2))
+                    || (misses >= 6 && clock::since(last_full) > Duration::from_secs(3));
                 if full {
-                    last_full = Instant::now();
+                    last_full = clock::now();
                 }
                 let hits = if full || scanner.has_band() { scanner.scan(&meta, full) } else { vec![] };
-                if requested || health_at <= Instant::now() || !hits.is_empty() && shown.is_empty() {
+                if requested || health_at <= clock::now() || !hits.is_empty() && shown.is_empty() {
                     let similarity = hits
                         .iter()
                         .filter_map(|hit| {
@@ -1365,14 +1373,14 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, clock: RelicRef, over
                         view.height,
                         hits.len(),
                         confidence,
-                        t0.elapsed().as_millis()
+                        clock::since(t0).as_millis()
                     );
                     drop(state);
-                    health_at = Instant::now() + Duration::from_secs(2);
+                    health_at = clock::now() + Duration::from_secs(2);
                     repaint();
                 }
                 let partial = !hits.is_empty() && hits.len() < shown.len() && hits.iter().all(|h| shown.iter().any(|s| s.0 == h.id));
-                let hold = partial && partial_since.get_or_insert_with(Instant::now).elapsed() < Duration::from_millis(1500);
+                let hold = partial && clock::since(*partial_since.get_or_insert_with(clock::now)) < Duration::from_millis(1500);
                 if !partial {
                     partial_since = None;
                 }
@@ -1393,7 +1401,7 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, clock: RelicRef, over
                             scanner.reader.read(x, y, w, h).unwrap_or_default()
                         });
                     }
-                    if shown.is_empty() && !last_closed.is_empty() && closed_at.elapsed() < Duration::from_secs(20) {
+                    if shown.is_empty() && !last_closed.is_empty() && clock::since(closed_at) < Duration::from_secs(20) {
                         let same = hits.iter().filter(|h| last_closed.contains(&h.id)).count();
                         if same >= 2.min(last_closed.len()) {
                             let mut c = ctl.lock().unwrap();
@@ -1425,8 +1433,8 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, clock: RelicRef, over
                         let s = shared.read().unwrap();
                         s.cards
                             .iter()
-                            .map(|b| (b.tier, b.round, &b.note, &b.fit, &b.verdict))
-                            .ne(badges.iter().map(|b| (b.tier, b.round, &b.note, &b.fit, &b.verdict)))
+                            .map(|b| (b.tier, b.round, &b.note, &b.kinds, &b.verdict))
+                            .ne(badges.iter().map(|b| (b.tier, b.round, &b.note, &b.kinds, &b.verdict)))
                     };
                     if changed {
                         if key != shown {
@@ -1476,11 +1484,14 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, clock: RelicRef, over
                     misses += 1;
                     if !shown.is_empty() && misses >= 2 {
                         last_closed = shown.iter().map(|k| k.0).filter(|id| advisor::shard(*id).is_none()).collect();
-                        closed_at = Instant::now();
+                        closed_at = clock::now();
                         shown.clear();
+                        let mut picked = String::new();
                         let picks = {
                             let mut c = ctl.lock().unwrap();
-                            offer.picked = click.take().filter(|(_, at)| at.elapsed() < Duration::from_millis(1400)).map(|(id, _)| id);
+                            offer.picked = click.take().filter(|(_, at)| clock::since(*at) < Duration::from_millis(1400)).map(|(id, _)| id);
+                            let name = offer.picked.and_then(|id| meta.augs.get(&id.to_string())).map_or("not seen", |a| a.name_en.as_str());
+                            picked += &format!("round {}: {name}", offer.round);
                             if c.mode != ScanMode::Off && !last_closed.is_empty() {
                                 c.journal.close(std::mem::take(&mut offer));
                                 c.save_picks();
@@ -1489,6 +1500,9 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, clock: RelicRef, over
                             last_rerolls = std::mem::take(&mut rerolls);
                             c.journal.picks
                         };
+                        if !last_closed.is_empty() {
+                            world::did("picked", &picked, None);
+                        }
                         log::info!("cards closed ({picks} augment rounds recorded)");
                         overlay.send(OverlayCmd::Badges(vec![]));
                         shared.write().unwrap().cards.clear();
@@ -1498,41 +1512,40 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, clock: RelicRef, over
                 // sleep until the next scan, but wake early for the scoreboard key
                 let interval = if shown.is_empty() { interval } else { interval.min(220) };
                 let deadline = t0 + Duration::from_millis(interval).max(Duration::from_millis(30));
-                let mut check_view = Instant::now();
-                while Instant::now() < deadline {
+                let mut check_view = clock::now();
+                while clock::now() < deadline {
                     if !shown.is_empty() {
-                        let down = key_held(1);
-                        if down && !pressed && league_in_front() {
-                            let mut pt = windows::Win32::Foundation::POINT::default();
-                            if unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) }.is_ok() {
-                                let (px, py) = view.local(pt.x, pt.y);
+                        let down = world::key(1);
+                        if down && !pressed && world::in_front() {
+                            if let Some((x, y)) = world::cursor() {
+                                let (px, py) = view.local(x, y);
                                 let s = shared.read().unwrap();
                                 click = s
                                     .cards
                                     .iter()
                                     .find(|b| advisor::on_card(px as f32, py as f32, b.x + b.w / 2., b.y, b.h))
-                                    .map(|b| (b.aug_id, Instant::now()));
+                                    .map(|b| (b.aug_id, clock::now()));
                             }
                         }
                         pressed = down;
                     }
-                    std::thread::park_timeout(Duration::from_millis(if shown.is_empty() { 40 } else { 15 }));
-                    if Instant::now() >= check_view {
+                    clock::park_timeout(Duration::from_millis(if shown.is_empty() { 40 } else { 15 }));
+                    if clock::now() >= check_view {
                         let stop = {
                             let c = ctl.lock().unwrap();
                             c.mode == ScanMode::Off || c.rescan
                         };
-                        if stop || (!demo && View::game() != Some(view)) {
+                        if stop || (!demo && world::view() != Some(view)) {
                             break;
                         }
-                        check_view = Instant::now() + Duration::from_millis(160);
+                        check_view = clock::now() + Duration::from_millis(160);
                     }
                     if cfg.relic_timers {
                         scanner.watch_relics(&clock, &cfg, dead());
                     }
-                    if key_held(scoreboard_vk) && clock.lock().unwrap().active {
+                    if world::key(scoreboard_vk) && clock.lock().unwrap().active {
                         scanner.relic_sync(&clock);
-                        std::thread::sleep(Duration::from_millis(210));
+                        clock::sleep(Duration::from_millis(210));
                     }
                 }
             }

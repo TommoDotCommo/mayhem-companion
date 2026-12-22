@@ -1,6 +1,6 @@
 //! State shared between the engine, the card scanner, the overlay and the companion UI.
 
-use crate::model::{AugRating, BuildProfile, Fit, Meta, Tier};
+use crate::model::{AugRating, BuildProfile, Meta, Tier};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -27,7 +27,9 @@ pub struct Badge {
     /// Place among every augment of the same rarity for this champion and round
     /// (1 = highest win rate), and how many there are.
     pub rank: Option<(u32, u32)>,
-    pub fit: Option<(Fit, Vec<String>)>,
+    /// What the augment gives ("AP", "Cooldown"). It says nothing about how good it is.
+    #[serde(default)]
+    pub kinds: Vec<String>,
     #[serde(default)]
     pub verdict: Option<crate::draft::Verdict>,
 }
@@ -75,9 +77,14 @@ impl ScanCtl {
     pub fn set_mode(&mut self, mode: ScanMode) {
         if self.mode != mode {
             self.mode = mode;
-            if let Some(worker) = &self.worker {
-                worker.unpark();
-            }
+            self.wake();
+        }
+    }
+
+    pub fn wake(&self) {
+        if let Some(worker) = &self.worker {
+            worker.unpark();
+            crate::clock::poke(crate::clock::SCANNER);
         }
     }
 
@@ -264,12 +271,27 @@ pub struct RelicClock {
 
 impl RelicClock {
     pub fn now(&self) -> f64 {
-        self.game_time + self.at.map(|a| a.elapsed().as_secs_f64()).unwrap_or(0.0)
+        self.game_time + self.at.map(|a| crate::clock::since(a).as_secs_f64()).unwrap_or(0.0)
     }
 
     pub fn start(&mut self, first_outer: f64, first_inner: f64) {
         *self = RelicClock { active: true, ready_at: [first_inner, first_outer, first_outer, first_inner], margin: [0.0; 4], ..*self };
         self.marked = [None; 4];
+    }
+
+    /// The player says relic `i` was just taken; again within 3 s undoes it.
+    pub fn mark(&mut self, i: usize, delay: f64, respawn: f64) {
+        if self.marked[i].is_some_and(|t| crate::clock::since(t).as_secs_f64() < 3.0) {
+            (self.ready_at[i], self.margin[i]) = self.before_mark[i];
+            self.marked[i] = None;
+            log::info!("relic {i}: mark undone");
+        } else {
+            self.before_mark[i] = (self.ready_at[i], self.margin[i]);
+            self.ready_at[i] = self.now() + delay + respawn;
+            self.margin[i] = 1.0;
+            self.marked[i] = Some(crate::clock::now());
+            log::info!("relic {i}: taken (hotkey)");
+        }
     }
 }
 

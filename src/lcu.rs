@@ -11,7 +11,7 @@ use std::time::Duration;
 use tungstenite::client::IntoClientRequest;
 use tungstenite::{Connector, Message};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Lcu {
     pub port: u16,
     auth: String,
@@ -34,10 +34,25 @@ impl Lcu {
     }
 
     pub fn get(&self, path: &str) -> Option<Value> {
+        if crate::clock::simulated() {
+            return crate::world::replayed_reply(path);
+        }
+        let body = self.request(path);
+        crate::world::got(path, body.as_ref());
+        body
+    }
+
+    fn request(&self, path: &str) -> Option<Value> {
         net::local().get(&self.url(path)).set("Authorization", &self.auth).call().ok()?.into_json().ok()
     }
 
     pub fn send(&self, method: &str, path: &str, body: Option<&Value>) -> bool {
+        // account ids stay out of recordings
+        let shown: Vec<&str> = path.split('/').map(|p| if p.len() > 6 && p.bytes().all(|b| b.is_ascii_digit()) { "1" } else { p }).collect();
+        crate::world::did("client", &format!("{method} {}", shown.join("/")), None);
+        if crate::clock::simulated() {
+            return true;
+        }
         let req = net::local().request(method, &self.url(path)).set("Authorization", &self.auth);
         let res = match body {
             Some(b) => req.send_json(b),
@@ -57,6 +72,7 @@ impl Lcu {
     }
 }
 
+#[derive(Clone)]
 pub enum LcuEvent {
     Connected(Lcu),
     Disconnected,

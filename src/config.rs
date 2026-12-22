@@ -1,8 +1,14 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+/// A replay works in a folder of its own, away from the real settings and history.
+pub static OTHER_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
 /// Where everything we write lives: config, cache, logs, learned card layout.
 pub fn data_dir() -> PathBuf {
+    if let Some(dir) = OTHER_DIR.get() {
+        return dir.clone();
+    }
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     base.join("AramOverlay")
 }
@@ -57,6 +63,8 @@ pub struct Config {
     pub scan_cards: bool,
     /// Keep a screenshot and the scanner's notes each time augment badges appear (see `diagnostics`).
     pub save_diagnostics: bool,
+    /// Record each Mayhem match (what the app saw and decided) so it can be replayed.
+    pub record_games: bool,
     pub ocr_language: String,
     pub scan_interval_fast_ms: u64,
     pub scan_interval_slow_ms: u64,
@@ -135,6 +143,7 @@ impl Default for Config {
             champion_smoothing_games: 2000.0,
             scan_cards: true,
             save_diagnostics: false,
+            record_games: false,
             ocr_language: "en-US".into(),
             scan_interval_fast_ms: 300,
             scan_interval_slow_ms: 2500,

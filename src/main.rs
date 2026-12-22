@@ -38,6 +38,10 @@ mod runtime;
 mod state;
 mod ui;
 mod updates;
+mod clock;
+mod replay;
+mod tape;
+mod world;
 
 use config::Config;
 use state::{ScanCtl, Shared};
@@ -71,9 +75,17 @@ fn main() {
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mode = args.first().map(String::as_str).unwrap_or("");
+    if mode == "--replay" {
+        let path = std::path::PathBuf::from(args.get(1).map(String::as_str).unwrap_or_default());
+        let (report, same) = replay::run(&path).unwrap_or_else(|e| (format!("Couldn't replay: {e}\n"), false));
+        println!("{report}");
+        let _ = std::fs::write(path.with_extension("txt"), &report); // release builds have no console
+        std::process::exit(i32::from(!same));
+    }
     logger::init(if mode == "--companion" { "ui " } else { "svc" });
     let cfg = Config::load();
     diagnostics::ENABLED.store(cfg.save_diagnostics, std::sync::atomic::Ordering::Relaxed);
+    world::ENABLED.store(cfg.record_games, std::sync::atomic::Ordering::Relaxed);
     let data = data::Data::new(&cfg.data_url, cfg.cache_hours);
     match mode {
         "--scan" => scan_once(&cfg, &data, args.get(1).map(String::as_str).unwrap_or("Annie")),
@@ -267,14 +279,14 @@ fn scan_once(cfg: &Config, data: &Arc<data::Data>, champ: &str) {
         };
         for b in scan::make_badges(&hits, &meta, &ctl) {
             log::info!(
-                "MATCH {} {} {:.1}% at ({}, {}) rank={:?} fit={:?}",
+                "MATCH {} {} {:.1}% at ({}, {}) rank={:?} gives={:?}",
                 b.name,
                 b.tier.label(),
                 b.wr * 100.0,
                 b.x,
                 b.y,
                 b.rank,
-                b.fit
+                b.kinds
             );
         }
         log::info!(

@@ -85,6 +85,9 @@ pub fn web() -> &'static ureq::Agent {
 }
 
 pub fn get_bytes(url: &str) -> Result<Vec<u8>, String> {
+    if crate::clock::simulated() {
+        return Err(format!("{url}: not in the recording"));
+    }
     let resp = web().get(url).call().map_err(|e| format!("{url}: {e}"))?;
     let mut out = Vec::with_capacity(256 * 1024);
     std::io::Read::read_to_end(&mut resp.into_reader().take(64 << 20), &mut out).map_err(|e| e.to_string())?;

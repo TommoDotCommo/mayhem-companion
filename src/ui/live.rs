@@ -87,7 +87,7 @@ impl App {
                 }
             });
         } else {
-            let lines = cards.iter().map(|b| b.fit.is_some() as u8 + !b.note.is_empty() as u8).max().unwrap_or(0);
+            let lines = cards.iter().map(|b| !b.kinds.is_empty() as u8 + !b.note.is_empty() as u8).max().unwrap_or(0);
             let height = 156. + 21. * lines as f32 + if lines > 0 { 8. } else { 0. };
             split(ui, 14., &vec![1.; cards.len()], |cols| {
                 for (ui, b) in cols.iter_mut().zip(cards) {
@@ -196,14 +196,8 @@ impl App {
             clipped_text(ui, pos2(wr.right() + 10., y - 9.), &format!("{} of {of}", ordinal(rank)), reg(13.5), ink, right - wr.right() - 10.);
         }
         let mut y = top + 152.;
-        if let Some((fit, cats)) = &b.fit {
-            let (t, c) = match fit {
-                Fit::Fits => ("Fits your build", GOOD),
-                Fit::Off => ("Off build", WARN),
-                Fit::Any => ("Works with any build", DIM),
-            };
-            let t = if cats.is_empty() { t.to_string() } else { format!("{t}: {}", cats.join(", ")) };
-            clipped_text(ui, pos2(l, y), &t, reg(13.), c, right - l);
+        if !b.kinds.is_empty() {
+            clipped_text(ui, pos2(l, y), &b.kinds.join(", "), reg(13.), DIM, right - l);
             y += 21.;
         }
         if !b.note.is_empty() {

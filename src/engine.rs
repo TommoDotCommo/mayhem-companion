@@ -8,6 +8,8 @@ use crate::lcu::{Lcu, LcuEvent};
 use crate::model::*;
 use crate::overlay::{Activity, OverlayCmd, OverlayHandle, PanelCol, PanelContent};
 use crate::state::*;
+use crate::tape::Entry;
+use crate::{clock, world};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -89,8 +91,8 @@ impl Engine {
             relics_saved: [0.0; 4],
             hide_panel_at: None,
             death: (false, false),
-            next_live: Instant::now(),
-            next_history: Instant::now(),
+            next_live: clock::now(),
+            next_history: clock::now(),
             history_busy: Arc::new(AtomicBool::new(false)),
             history_epoch: Arc::new(AtomicU64::new(0)),
             challenges_at: Arc::new(AtomicU64::new(0)),
@@ -100,27 +102,33 @@ impl Engine {
     pub fn run(mut self, rx: Receiver<Msg>) {
         loop {
             let message = if self.in_game() {
-                rx.recv_timeout(Duration::from_millis(250))
+                clock::recv(&rx, Some(Duration::from_millis(250)))
             } else if self.can_sync_history() {
-                rx.recv_timeout(self.next_history.saturating_duration_since(Instant::now()))
+                clock::recv(&rx, Some(self.next_history.saturating_duration_since(clock::now())))
             } else {
-                rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+                clock::recv(&rx, None)
             };
             match message {
                 Ok(Msg::Lcu(e)) => self.on_lcu(e),
-                Ok(Msg::Ui(c)) => self.on_ui(c),
+                Ok(Msg::Ui(c)) => {
+                    if matches!(c, UiCmd::ReloadSettings) {
+                        world::keep_file("config.json");
+                    }
+                    world::note(Entry::Ui(serde_json::to_value(&c).unwrap_or_default()));
+                    self.on_ui(c)
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
-            if self.can_sync_history() && Instant::now() >= self.next_history {
-                self.next_history = Instant::now() + Duration::from_secs(60);
+            if self.can_sync_history() && clock::now() >= self.next_history {
+                self.next_history = clock::now() + Duration::from_secs(60);
                 self.sync_history(false);
             }
-            if self.in_game() && Instant::now() >= self.next_live {
-                self.next_live = Instant::now() + Duration::from_secs(1);
+            if self.in_game() && clock::now() >= self.next_live {
+                self.next_live = clock::now() + Duration::from_secs(1);
                 self.poll_live();
             }
-            if self.hide_panel_at.is_some_and(|t| Instant::now() >= t) {
+            if self.hide_panel_at.is_some_and(|t| clock::now() >= t) {
                 self.hide_panel_at = None;
                 self.overlay.send(OverlayCmd::PanelVisible(Some(false)));
             }
@@ -240,6 +248,7 @@ impl Engine {
 
     fn can_sync_history(&self) -> bool {
         self.paused.is_none()
+            && !clock::simulated()
             && self.lcu.is_some()
             && !matches!(self.phase.as_str(), "ChampSelect" | "GameStart" | "InProgress" | "Reconnect")
     }
@@ -258,10 +267,18 @@ impl Engine {
     // ------------------------------------------------------------------ client events
 
     fn on_lcu(&mut self, e: LcuEvent) {
+        world::note(match &e {
+            LcuEvent::Connected(_) => Entry::Connected,
+            LcuEvent::Disconnected => Entry::Disconnected,
+            LcuEvent::Phase(p) => Entry::Phase(p.clone()),
+            LcuEvent::Session(s) => {
+                Entry::Session(s.as_ref().and_then(|s| Some(crate::tape::reply("/lol-champ-select/v1/session", s)?.1)))
+            }
+        });
         match e {
             LcuEvent::Connected(l) => {
                 self.history_epoch.fetch_add(1, Ordering::SeqCst);
-                self.next_history = Instant::now();
+                self.next_history = clock::now();
                 self.lcu = Some(l);
                 if self.paused.is_none() {
                     self.overlay.send(OverlayCmd::Activity(Activity::Lobby));
@@ -302,6 +319,7 @@ impl Engine {
         log::info!("queue {id} ({mode}) mayhem={is}");
         self.mayhem = Some(is);
         if is {
+            world::begin(crate::scan::minimap_flipped(&self.cfg.league_dir));
             self.overlay.send(OverlayCmd::Activity(Activity::Mayhem));
         }
         self.shared.write().unwrap().mayhem = Some(is);
@@ -329,7 +347,7 @@ impl Engine {
             self.status("Resumed");
         }
         if matches!(p.as_str(), "EndOfGame" | "PreEndOfGame" | "WaitingForStats") {
-            self.next_history = Instant::now();
+            self.next_history = clock::now();
         }
         self.shared.write().unwrap().phase = p.clone();
         match p.as_str() {
@@ -369,7 +387,7 @@ impl Engine {
                     } else if self.cfg.close_companion_in_game {
                         crate::ipc::send(&crate::ipc::ToCompanion::Close); // free its GPU memory
                     }
-                    self.next_live = Instant::now();
+                    self.next_live = clock::now();
                 }
                 _ => {}
             }
@@ -450,6 +468,10 @@ impl Engine {
                 return;
             }
         };
+        let _ = self.data.items();
+        for name in ["tier-list.json".into(), format!("champions_{cid}.json"), format!("ddragon-items-{}.json", meta.ddv)] {
+            world::keep_file(&format!("cache/{name}"));
+        }
         let ratings = Arc::new(champ_ratings(&meta, &detail, cid, &self.cfg));
         self.expected_items = detail.clusters.groups.first().map(|g| g.core.iter().map(|i| i.id).collect()).unwrap_or_default();
         {
@@ -586,9 +608,7 @@ impl Engine {
                     let mut c = self.scan.lock().unwrap();
                     c.rescan = true;
                     c.error = None;
-                    if let Some(w) = &c.worker {
-                        w.unpark();
-                    }
+                    c.wake();
                 } else {
                     self.status("Rescan needs an active Mayhem game and card scanning");
                 }
@@ -601,9 +621,7 @@ impl Engine {
                         o.picked = Some(id);
                         c.save_picks();
                         c.rescan = true;
-                        if let Some(w) = &c.worker {
-                            w.unpark();
-                        }
+                        c.wake();
                     }
                 }
                 return;
@@ -622,9 +640,7 @@ impl Engine {
                     c.settings = Some(self.cfg.clone());
                     if self.in_game() {
                         c.rescan = true;
-                        if let Some(w) = &c.worker {
-                            w.unpark();
-                        }
+                        c.wake();
                     }
                 }
                 self.scan.lock().unwrap().goal = self.cfg.augment_goal.clone();
@@ -637,6 +653,7 @@ impl Engine {
                     }
                 }
                 crate::diagnostics::ENABLED.store(self.cfg.save_diagnostics, Ordering::Relaxed);
+                world::ENABLED.store(self.cfg.record_games, Ordering::Relaxed);
                 if crate::runtime::automatic_updates(&self.cfg) && !was_auto {
                     crate::updates::check_async(self.shared.clone());
                 }
@@ -748,6 +765,7 @@ impl Engine {
             c.max_round = 1;
             c.build = BuildProfile::default();
         }
+        world::finish();
         self.relics.lock().unwrap().active = false;
         self.game_champ = None;
         self.build = None;
@@ -783,25 +801,26 @@ impl Engine {
         let data = self.data.clone();
         let ctl = self.scan.clone();
         let start = ctl.lock().unwrap().journal.start;
-        std::thread::spawn(move || {
+        let load = move || {
             let Some(info) = meta.champs.get(&cid.to_string()) else { return };
-            if let Some(reference) = data.reference(cid, info, &meta.patch_prefix) {
+            let reference = data.reference(cid, info, &meta.patch_prefix);
+            world::keep_file(&format!("cache/aramkit-{cid}.html"));
+            if let Some(reference) = reference {
                 let mut c = ctl.lock().unwrap();
                 if c.journal.start == start && Config::load().aramkit {
                     c.reference = reference;
                 }
             }
-        });
+        };
+        if clock::simulated() {
+            load(); // in step with the replay
+        } else {
+            std::thread::spawn(load);
+        }
     }
 
     fn poll_live(&mut self) {
-        let snapshot = crate::net::local()
-            .get("https://127.0.0.1:2999/liveclientdata/allgamedata")
-            .timeout(Duration::from_millis(900))
-            .call()
-            .ok()
-            .and_then(|r| r.into_json::<Value>().ok());
-        let Some(v) = snapshot else {
+        let Some(v) = world::live() else {
             self.scan.lock().unwrap().set_mode(ScanMode::Off); // loading screen
             return;
         };
@@ -819,8 +838,7 @@ impl Engine {
         let game_time = v["gameData"]["gameTime"].as_f64().unwrap_or(0.0);
         if !self.picks_loaded {
             self.picks_loaded = true;
-            let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
-            let start = unix - game_time;
+            let start = clock::unix() - game_time;
             let review = self.lcu.as_ref().and_then(|l| {
                 let game = l.get("/lol-gameflow/v1/session")?["gameData"]["gameId"].as_u64().filter(|id| *id > 0)?;
                 let summoner = l.get("/lol-summoner/v1/current-summoner")?;
@@ -852,7 +870,7 @@ impl Engine {
                 crate::state::save_relics(self.scan.lock().unwrap().journal.start, r.ready_at, r.margin);
             }
             r.game_time = game_time;
-            r.at = Some(Instant::now());
+            r.at = Some(clock::now());
             r.my_side_blue = me["team"].as_str().map(|t| t == "ORDER");
         }
 
@@ -1051,6 +1069,13 @@ impl Engine {
         };
         {
             let changed = self.shared.read().unwrap().game.as_ref() != Some(&new_state);
+            let next = |g: &GameState| {
+                let line = &g.advice.iter().find(|(title, _)| title == NEXT_BUY)?.1;
+                Some(line.split(" · ").next().unwrap_or_default().to_string())
+            };
+            if let Some(item) = next(&new_state).filter(|n| self.shared.read().unwrap().game.as_ref().and_then(next).as_ref() != Some(n)) {
+                world::did("next buy", &item, None);
+            }
             if changed {
                 if let (Some(m), Some(cid)) = (&meta, self.game_champ) {
                     if let Some(d) = self.data.champ_cached(cid) {
@@ -1106,7 +1131,7 @@ impl Engine {
             let due = !self.game_seen || (level != self.level && self.cfg.augment_levels.contains(&level));
             if due {
                 self.overlay.send(OverlayCmd::PanelVisible(Some(true)));
-                self.hide_panel_at = Some(Instant::now() + Duration::from_secs(25));
+                self.hide_panel_at = Some(clock::now() + Duration::from_secs(25));
             }
         }
         self.game_seen = true;
@@ -1170,7 +1195,7 @@ impl Engine {
             let mut r = self.relics.lock().unwrap();
             r.start(105.0, 150.0);
             r.game_time = 600.0;
-            r.at = Some(Instant::now());
+            r.at = Some(clock::now());
             r.ready_at = [600.0 + 47.0, 590.0, 600.0 + 8.0, 600.0 + 83.0];
             r.my_side_blue = Some(true);
         }

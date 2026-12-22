@@ -74,6 +74,9 @@ pub struct Grabber {
 
 impl Grabber {
     pub fn new(view: View) -> Grabber {
+        if crate::clock::simulated() {
+            return Grabber { view, dxgi: None, gdi: None, buf: Vec::new(), size: (0, 0), last_rect: (0, 0, 0, 0), dxgi_fails: 0 };
+        }
         let dxgi = match Dxgi::new(view) {
             Ok(d) => {
                 log::info!("capture: DXGI desktop duplication");
@@ -98,6 +101,11 @@ impl Grabber {
     /// Fill `buf` with the rectangle's BGRA pixels. Returns false when nothing on screen
     /// changed since the last grab of the same rectangle (`buf` still holds those pixels).
     pub fn grab(&mut self, x: i32, y: i32, w: i32, h: i32) -> bool {
+        if let Some(px) = crate::world::pixels((x, y, w, h)) {
+            self.buf = px;
+            self.size = (w, h);
+            return true;
+        }
         let (x, y) = self.view.desktop(x, y);
         let rect = (x, y, w, h);
         let same_rect = rect == self.last_rect && !self.buf.is_empty();

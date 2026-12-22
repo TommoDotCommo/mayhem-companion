@@ -445,7 +445,7 @@ fn draft_habits(ui: &mut Ui, games: &[MatchRecord], meta: Option<&Meta>) {
             s.behind
         ));
     }
-    ui.colored_label(FAINT, "Win rate isn't everything: a card that fits your build or completes a pair can be worth taking over a higher one.");
+    ui.colored_label(FAINT, "Win rate isn't everything: a card that completes a pair can be worth taking over a higher one.");
 }
 
 /// Every offer of the match: the cards, what was taken and how good that was.

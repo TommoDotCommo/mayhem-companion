@@ -5,7 +5,7 @@
 
 use crate::capture::View;
 use crate::config::Config;
-use crate::model::{Fit, Tier};
+use crate::model::Tier;
 use crate::state::{ordinal, rank_band, Badge, RelicRef};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -89,7 +89,21 @@ pub struct OverlayHandle {
 }
 
 impl OverlayHandle {
+    /// Goes nowhere: replays only look at what would have been shown.
+    pub fn silent() -> Self {
+        OverlayHandle { tx: channel().0, tid: Default::default() }
+    }
+
     pub fn send(&self, cmd: OverlayCmd) {
+        match &cmd {
+            OverlayCmd::Badges(b) => crate::world::did("cards", &describe(b), None),
+            OverlayCmd::PanelVisible(Some(show)) => crate::world::did("panel", if *show { "open" } else { "closed" }, None),
+            OverlayCmd::Death { dead, cards } => {
+                let text = if !dead { "alive" } else if *cards { "dead, cards up" } else { "dead" };
+                crate::world::did("death", text, None);
+            }
+            _ => {}
+        }
         let _ = self.tx.send(cmd);
         let tid = self.tid.load(Ordering::Acquire);
         if tid != 0 {
@@ -98,6 +112,19 @@ impl OverlayHandle {
             }
         }
     }
+}
+
+/// Badges in a line, for the log and for recordings.
+pub fn describe(badges: &[Badge]) -> String {
+    let one = |b: &Badge| {
+        let rank = b.rank.map(|(r, of)| format!(" ({r}/{of})")).unwrap_or_default();
+        let verdict = b.verdict.as_ref().map(|v| format!(" {:?}", v.call)).unwrap_or_default();
+        format!("{} {}{rank}{verdict}", b.name, b.tier.label())
+    };
+    if badges.is_empty() {
+        return "none".into();
+    }
+    badges.iter().map(one).collect::<Vec<_>>().join(", ")
 }
 
 /// Debug (`--render`): keep each drawn layer's pixels here instead of showing windows.
@@ -143,6 +170,9 @@ pub fn toggle_companion() {
 
 /// Bring the companion to the front, starting it if it isn't running.
 pub fn ensure_companion() {
+    if crate::clock::simulated() {
+        return;
+    }
     match companion_hwnd() {
         Some(hwnd) => unsafe { bring_to_front(hwnd) },
         None => crate::spawn_self(&["--companion"]),
@@ -792,14 +822,8 @@ impl Overlay {
             let rank_t = b.rank.filter(|_| lines[0]).map(|(r, of)| {
                 (p.text(&ordinal(r), u * 1.0, DWRITE_FONT_WEIGHT_BOLD), p.text(&format!("of {of}"), u * 0.62, DWRITE_FONT_WEIGHT_SEMI_BOLD))
             });
-            let fit_t = b.fit.as_ref().filter(|_| lines[1] && !compact).map(|(f, cats)| {
-                let head = match f {
-                    Fit::Fits => "✓ FITS BUILD",
-                    Fit::Off => "✗ OFF-BUILD",
-                    Fit::Any => "• ANY BUILD",
-                };
-                (*f, p.text(&format!("{head}  ·  {}", cats.join(" / ")), u * 0.66, DWRITE_FONT_WEIGHT_BOLD))
-            });
+            let kinds_t = (lines[1] && !compact && !b.kinds.is_empty())
+                .then(|| p.text(&b.kinds.join(" / "), u * 0.66, DWRITE_FONT_WEIGHT_SEMI_BOLD));
             // the one thing to read first: what to do with this card
             let verdict = b.verdict.as_ref().filter(|_| self.cfg.badge_verdict).map(|v| {
                 let head = p.text(v.call.label(), u * 0.98, DWRITE_FONT_WEIGHT_BOLD);
@@ -812,12 +836,12 @@ impl Overlay {
                 (head.w + meter_w + pad * 3.).max(why.as_ref().map_or(0., |t| t.w) + pad * 2.) + 6.
             });
             let row1 = u * 2.5;
-            let row2 = fit_t.as_ref().map(|(_, t)| t.h + pad * 0.9).unwrap_or(0.0);
+            let row2 = kinds_t.as_ref().map(|t| t.h + pad * 0.9).unwrap_or(0.0);
             let tier_w = (tier_t.w + 2.0 * pad).max(row1 - 6.0);
             let rank_w = rank_t.as_ref().map(|(a, b)| a.w.max(b.w) + 2.0 * pad).unwrap_or(0.0);
             let content_w = tier_w + pad + wr_t.w.max(sub_t.w) + pad * 2.0 + rank_w;
-            let fit_w = fit_t.as_ref().map(|(_, t)| t.w + 2.0 * pad).unwrap_or(0.0);
-            let w = card_w.max(content_w).max(fit_w).max(strip_w).ceil();
+            let kinds_w = kinds_t.as_ref().map(|t| t.w + 2.0 * pad).unwrap_or(0.0);
+            let w = card_w.max(content_w).max(kinds_w).max(strip_w).ceil();
             let notes: Vec<_> = b
                 .note
                 .split(" · ")
@@ -893,15 +917,10 @@ impl Overlay {
                     p.draw(big, rx + (rank_w - big.w) / 2.0, ry, [0xff, 0xff, 0xff]);
                     p.draw(small, rx + (rank_w - small.w) / 2.0, ry + big.h * 0.92, [0xd8, 0xde, 0xe6]);
                 }
-                if let Some((f, t)) = &fit_t {
+                if let Some(t) = &kinds_t {
                     let fy = top + row1 + 3.0;
                     p.fill(3.0, fy, w - 6.0, row2, 4.0, BG2, 1.0);
-                    let rgb = match f {
-                        Fit::Fits => [0x4a, 0xde, 0x80],
-                        Fit::Off => [0xfb, 0x92, 0x3c],
-                        Fit::Any => DIM,
-                    };
-                    p.draw(t, (w - t.w) / 2.0, fy + (row2 - t.h) / 2.0, rgb);
+                    p.draw(t, (w - t.w) / 2.0, fy + (row2 - t.h) / 2.0, DIM);
                 }
                 for (index, note) in notes.iter().enumerate() {
                     p.draw(note, (w - note.w) / 2., h - note_h - 3. + index as f32 * u * 0.95, FG);
@@ -1144,18 +1163,8 @@ impl Overlay {
         if !c.active {
             return;
         }
-        let now = c.now();
-        if c.marked[i].is_some_and(|t| t.elapsed().as_secs_f64() < 3.0) {
-            (c.ready_at[i], c.margin[i]) = c.before_mark[i];
-            c.marked[i] = None;
-            log::info!("relic {i}: mark undone");
-        } else {
-            c.before_mark[i] = (c.ready_at[i], c.margin[i]);
-            c.ready_at[i] = now + self.cfg.relic_beam_delay + self.cfg.relic_respawn;
-            c.margin[i] = 1.0;
-            c.marked[i] = Some(std::time::Instant::now());
-            log::info!("relic {i}: taken (hotkey)");
-        }
+        crate::world::note(crate::tape::Entry::MarkRelic(i));
+        c.mark(i, self.cfg.relic_beam_delay, self.cfg.relic_respawn);
         drop(c);
         self.relic_key.clear();
         unsafe { self.render_relics() };
@@ -1340,5 +1349,5 @@ mod tests {
 
 #[cfg(test)]
 pub fn test_handle() -> OverlayHandle {
-    OverlayHandle { tx: channel().0, tid: Default::default() }
+    OverlayHandle::silent()
 }

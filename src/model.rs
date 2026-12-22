@@ -174,6 +174,9 @@ pub struct AugInfo {
     pub rarity: String,
     pub desc_en: String,
     pub cats: Vec<String>,
+    /// The game's own card tags. Loosely typed: a change here mustn't cost us the whole list.
+    #[serde(rename = "displayTags")]
+    pub display_tags: serde_json::Value,
     pub wr: f64,
     pub g: f64,
 }
@@ -353,6 +356,14 @@ impl Meta {
 
     pub fn cat_label(&self, cat: &str) -> String {
         self.aug_categories.labels.get(cat).map(|l| l.en.clone()).unwrap_or_else(|| cat.to_string())
+    }
+
+    /// What an augment gives, in words: the first three of its categories. The site tags anything
+    /// that mentions damage as "amp", so that one also needs the game's own Damage tag (1).
+    pub fn kinds(&self, a: &AugInfo) -> Vec<String> {
+        let damage = a.display_tags.as_array().map_or(true, |t| t.is_empty() || t.contains(&1.into()));
+        let shown = |c: &str| c != "new" && (c != "amp" || damage) && a.cats.iter().any(|x| x == c);
+        CAT_ORDER.iter().filter(|c| shown(c)).take(3).map(|c| if *c == "amp" { "Damage".into() } else { self.cat_label(c) }).collect()
     }
 }
 
@@ -592,6 +603,17 @@ mod tests {
         assert_eq!(augment_fit(&s(&["amp"]), &b(&["tank"], 0)).unwrap().0, Fit::Off);
         assert_eq!(augment_fit(&s(&["gold", "new"]), &b(&["ap"], 0)).unwrap(), (Fit::Any, vec!["gold"]));
         assert_eq!(augment_fit(&s(&["tank"]), &b(&[], 0)).unwrap().0, Fit::Any);
+    }
+
+    #[test]
+    fn kinds_describe_an_augment() {
+        let kinds = |cats: &[&str], tags: serde_json::Value| {
+            let cats = cats.iter().map(|c| c.to_string()).collect();
+            Meta::default().kinds(&AugInfo { cats, display_tags: tags, ..Default::default() })
+        };
+        assert_eq!(kinds(&["new", "gold", "cd", "ap", "crit"], serde_json::json!([])).len(), 3);
+        assert_eq!(kinds(&["amp"], serde_json::json!([1])), ["Damage"]);
+        assert!(kinds(&["amp", "new"], serde_json::json!([4])).is_empty()); // Homeguard is speed
     }
 
     #[test]

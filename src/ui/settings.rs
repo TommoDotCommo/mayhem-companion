@@ -166,7 +166,7 @@ impl App {
             changed |= segmented(ui, &mut c.badge_mode, &options);
         });
         changed |= toggle(ui, "Lead with what to do", "Puts take, reroll or skip at the top of each badge.", &mut c.badge_verdict);
-        for (i, label) in ["Rank", "Build fit", "Pair and set", "Stars", "Sample and reference", "Other notes"].iter().enumerate() {
+        for (i, label) in ["Rank", "What it gives", "Pair and set", "Stars", "Sample and reference", "Other notes"].iter().enumerate() {
             ui.add_enabled_ui(i == 0 || c.badge_mode != "Compact", |ui| changed |= toggle(ui, label, "", &mut c.badge_lines[i]));
         }
         if c.badge_mode == "Compact" {
@@ -301,6 +301,29 @@ impl App {
                 self.notify("Deleted the saved screenshots");
             }
         });
+        section(ui, "Match recordings");
+        let about = format!(
+            "Keeps what the app saw and decided in each Mayhem match, so a bug can be replayed exactly. Players are renamed, but pictures of the screen can show names and chat. The newest {} stay on this PC and are never uploaded.",
+            crate::world::MAX_RECORDINGS
+        );
+        let recording = toggle(ui, "Record my matches", &about, &mut self.cfg.record_games);
+        let files = crate::world::recordings();
+        let bytes: u64 = files.iter().filter_map(|p| p.metadata().ok()).map(|m| m.len()).sum();
+        let count = if files.len() == 1 { "1 match".into() } else { format!("{} matches", files.len()) };
+        ui.label(format!("{count} recorded, {:.0} MB. A match can take up to 400 MB.", bytes as f64 / 1e6));
+        ui.horizontal(|ui| {
+            if ui.add_enabled(!files.is_empty(), egui::Button::new("Open the folder")).clicked() {
+                let _ = std::process::Command::new("explorer").arg(crate::world::dir()).spawn();
+            }
+            if ui.add_enabled(!files.is_empty(), egui::Button::new("Delete recordings")).clicked() {
+                for f in &files {
+                    let _ = std::fs::remove_file(f);
+                    let _ = std::fs::remove_file(f.with_extension("txt"));
+                }
+                self.notify("Deleted the recordings");
+            }
+        });
+        let changed = changed || recording;
         changed
     }
 }
@@ -444,7 +467,7 @@ fn sample(ui: &mut Ui, c: &Config) {
     let mut rows = vec![];
     if c.badge_mode != "Compact" {
         if c.badge_lines[1] {
-            rows.push("✓ FITS BUILD · AP");
+            rows.push("AP / Cooldown");
         }
         rows.extend(lines.iter().enumerate().filter(|(i, _)| c.badge_lines[i + 2]).map(|(_, v)| *v).take(if c.badge_mode == "Detailed" {
             4

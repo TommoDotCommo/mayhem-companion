@@ -399,14 +399,7 @@ impl App {
             let Some(a) = meta.augs.get(&id.to_string()) else { continue };
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(&a.name_en).font(semi(14.)));
-                if let Some((f, _)) = profile.as_ref().filter(|_| !p.items.is_empty()).and_then(|b| augment_fit(&a.cats, b)) {
-                    let (text, color) = match f {
-                        Fit::Fits => ("fits these items", GOOD),
-                        Fit::Off => ("doesn't fit these items", WARN),
-                        Fit::Any => ("works with any items", DIM),
-                    };
-                    ui.colored_label(color, text);
-                }
+                ui.colored_label(DIM, meta.kinds(a).join(", "));
                 if let Some(d) = &detail {
                     if let Some(stat) = d.pool.iter().find(|s| s.id == id) {
                         ui.colored_label(DIM, format!("{} in {} games", pct(stat.wr), games(stat.g)));
