@@ -92,6 +92,32 @@ mod tests {
         let close = named(["多重射击", "三重射击", "x", "y"]);
         assert_eq!(close.lookup("四重射击"), None);
         assert_eq!(close.lookup("多重射撃"), Some(1));
+        // read as English: letters it doesn't have become others
+        let tr = named(["Hızlı Adım", "Dehşet", "Çok Kritik", "Yankılı Yetenek"]);
+        assert_eq!(ids(&tr, &[&["Hlzll", "Adlm"], &["Deh9et"], &["Yanklll", "Yetenek"]]), [1, 2, 4]);
+        assert_eq!(tr.lookup("Hazne"), None);
+    }
+
+    #[test]
+    fn titles_on_two_lines() {
+        use super::*;
+        let mut meta = Meta::default();
+        for (id, name) in [(1, "Upgrade Sword of Blossoming Dawn"), (2, "Transmute: Gold"), (3, "Transmute: Prismatic"), (4, "Power")] {
+            meta.augs.entry(id.to_string()).or_default().name_en = name.into();
+        }
+        let m = Matcher::new(&meta, &Names::new());
+        let line = |text: &str, mid: f32, y: f32| {
+            let w = text.len() as f32 * 12.;
+            vec![Word { text: text.into(), x: mid - w / 2., y, w, h: 24. }]
+        };
+        let lines = [
+            line("Upgrade Sword of", 700., 560.), line("Blossoming Dawn", 700., 594.), line("Damage", 700., 640.),
+            line("Transmute:", 1200., 560.), line("Prismatic", 1200., 594.),
+            line("Power", 1700., 577.), line("Damage", 1700., 612.),
+        ];
+        let hits = m.find(&lines, &[]);
+        assert_eq!(hits.iter().map(|h| h.id).collect::<Vec<_>>(), [1, 3, 4]);
+        assert!(hits.iter().all(|h| h.h == 24.) && hits[0].w == 192.);
     }
 
     #[test]
@@ -196,7 +222,10 @@ fn recognizer(tags: &[&str]) -> Option<OcrEngine> {
 
 /// What has to be added to Windows before it can read these cards; `None` = nothing.
 fn missing(lang: Option<&Lang>) -> Option<String> {
-    let l = lang.filter(|l| !l.ocr.is_empty() && recognizer(l.ocr).is_none())?;
+    let l = lang.filter(|l| recognizer(l.ocr).is_none())?;
+    if l.ocr.is_empty() {
+        return Some(format!("Windows has no text recognition for {}. English is used instead, which misses about half of the cards.", l.name));
+    }
     let how = "In Windows, open Settings, Time and language, Language and region, and add";
     Some(if l.latin {
         format!("Cards are read with English text recognition, which misses some titles. {how} {} for better results.", l.name)
@@ -356,8 +385,50 @@ pub struct Matcher {
     /// Cards that share a translated name with another one, and every card's rarity to tell them apart.
     twins: HashMap<u32, u32>,
     rarity: HashMap<u32, String>,
+    /// Translated names as text recognition for another language may see them; `None` = more than one.
+    blurred: HashMap<String, Option<u32>>,
     /// Chinese and Japanese titles come back as one word per character.
     longest: usize,
+}
+
+/// Letters English text recognition mixes up when it meets a "ş", "ı" or "ç".
+fn blur(key: &str) -> String {
+    let same = |c| match c {
+        'l' | '1' | 'j' => 'i',
+        '9' | '5' => 's',
+        '0' => 'o',
+        'g' | 'q' => 'c',
+        c => c,
+    };
+    key.chars().map(same).collect()
+}
+
+/// Of the names close enough to be this one misread, the closest, and how close.
+fn nearest<'a>(keys: impl Iterator<Item = &'a String>, key: &str) -> Option<(&'a String, f64)> {
+    let least = slack(key)?; // short names ("POWER", "BEES!!!") must match exactly
+    let length = key.chars().count();
+    let mut close: Vec<_> = keys
+        .filter(|k| k.chars().count().abs_diff(length) <= 3)
+        .map(|k| (k, strsim::normalized_levenshtein(k, key)))
+        .filter(|(_, s)| *s >= least)
+        .collect();
+    close.sort_by(|a, b| b.1.total_cmp(&a.1));
+    // one character off two short names says nothing about which it is
+    if close.len() > 1 && close[0].1 == close[1].1 && crate::lang::dense(key) {
+        return None;
+    }
+    close.first().copied()
+}
+
+/// A long title takes two lines, the second centred under the first.
+fn stacked(a: &[Word], b: &[Word]) -> bool {
+    let mid = |l: &[Word]| (l[0].x + l[l.len() - 1].x + l[l.len() - 1].w) / 2.;
+    let h = a[0].h.max(b[0].h);
+    (h * 0.7..h * 2.2).contains(&(b[0].y - a[0].y)) && (mid(a) - mid(b)).abs() < h
+}
+
+fn plain(words: &[Word]) -> String {
+    words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")
 }
 
 impl Matcher {
@@ -383,6 +454,11 @@ impl Matcher {
         for (i, (name, _)) in advisor::SHARDS.iter().enumerate() {
             m.names.insert(fold(&format!("{name} Shard")), advisor::SHARD_BASE + i as u32);
         }
+        for (id, _) in &augs {
+            let Some(name) = translated.get(id).map(|n| fold(n)) else { continue };
+            let id = m.names[&name]; // a twin counts as the same card
+            m.blurred.entry(blur(&name)).and_modify(|o| *o = o.filter(|o| *o == id)).or_insert(Some(id));
+        }
         m.keys = m.names.keys().cloned().collect();
         m.longest = if translated.values().any(|n| crate::lang::dense(n)) { 14 } else { 4 };
         m
@@ -400,26 +476,26 @@ impl Matcher {
     }
 
     /// Exact match, or a close one for longer names (OCR misreads a letter or two).
+    #[cfg(test)]
     pub fn lookup(&self, text: &str) -> Option<u32> {
+        self.rate(text).map(|r| r.0)
+    }
+
+    /// The card, and how well the text fits its name (1 = exactly).
+    fn rate(&self, text: &str) -> Option<(u32, f64)> {
         let key = fold(text);
         if let Some(id) = self.names.get(&key) {
-            return Some(*id);
+            return Some((*id, 1.));
         }
-        let least = slack(&key)?; // short names ("POWER", "BEES!!!") must match exactly
-        let length = key.chars().count();
-        let mut close: Vec<_> = self
-            .keys
-            .iter()
-            .filter(|k| k.chars().count().abs_diff(length) <= 3)
-            .map(|k| (k, strsim::normalized_levenshtein(k, &key)))
-            .filter(|(_, s)| *s >= least)
-            .collect();
-        close.sort_by(|a, b| b.1.total_cmp(&a.1));
-        // one character off two short names says nothing about which it is
-        if close.len() > 1 && close[0].1 == close[1].1 && crate::lang::dense(&key) {
-            return None;
+        if let Some((name, fit)) = nearest(self.keys.iter(), &key) {
+            return Some((self.names[name], fit));
         }
-        close.first().map(|(k, _)| self.names[*k])
+        let key = blur(&key);
+        if let Some(id) = self.blurred.get(&key) {
+            return id.map(|id| (id, 0.9));
+        }
+        let (name, fit) = nearest(self.blurred.keys(), &key)?;
+        self.blurred[name].map(|id| (id, fit * 0.9))
     }
 
     /// The folded name a hit was matched on.
@@ -431,11 +507,20 @@ impl Matcher {
     pub fn find(&self, lines: &[Vec<Word>], ignore: &[(f32, f32, f32, f32)]) -> Vec<Hit> {
         let lines = join_split_lines(lines);
         let mut hits: HashMap<u32, Hit> = HashMap::new();
-        for words in &lines {
-            let (cx, cy) = (words[0].x, words[0].y);
-            if ignore.iter().any(|(x, y, w, h)| cx >= *x && cx <= x + w && cy >= *y && cy <= y + h) {
-                continue;
+        let ours = |l: &[Word]| ignore.iter().any(|(x, y, w, h)| (*x..=x + w).contains(&l[0].x) && (*y..=y + h).contains(&l[0].y));
+        let mut done = vec![false; lines.len()];
+        for (i, a) in lines.iter().enumerate().filter(|(_, l)| !ours(l)) {
+            for (j, b) in lines.iter().enumerate().filter(|(_, b)| stacked(a, b)) {
+                let Some((id, fit)) = self.rate(&format!("{} {}", plain(a), plain(b))) else { continue };
+                if self.rate(&plain(a)).is_some_and(|alone| alone.1 > fit) {
+                    continue; // a whole title, with the card's kind under it
+                }
+                (done[i], done[j]) = (true, true);
+                let (x0, x1) = (a[0].x.min(b[0].x), [a, b].map(|l| l[l.len() - 1].x + l[l.len() - 1].w));
+                hits.insert(id, Hit { id, x: x0, y: a[0].y, w: x1[0].max(x1[1]) - x0, h: a[0].h });
             }
+        }
+        for (_, words) in lines.iter().enumerate().filter(|(i, l)| !done[*i] && !ours(l)) {
             let n = words.len();
             // whole line first (fuzzy), then exact sub-spans: OCR can merge neighbouring titles
             let mut spans = vec![(0, n)];
@@ -451,9 +536,8 @@ impl Matcher {
                 if used[i..j].iter().any(|u| *u) {
                     continue;
                 }
-                let text: Vec<&str> = words[i..j].iter().map(|w| w.text.as_str()).collect();
-                let text = text.join(" ");
-                let id = if (i, j) == (0, n) { self.lookup(&text) } else { self.names.get(&fold(&text)).copied() };
+                let text = plain(&words[i..j]);
+                let id = if (i, j) == (0, n) { self.rate(&text).map(|r| r.0) } else { self.names.get(&fold(&text)).copied() };
                 let Some(id) = id else { continue };
                 // A title stands alone. A name found inside a longer phrase ("Ability Power" in an
                 // item tooltip holds POWER) is ordinary text, not a card.

@@ -31,6 +31,7 @@ impl Voice {
             let _ = voice.SetVolume(volume.min(100) as u16);
             let _ = voice.SetRate(speed.clamp(-10, 10));
             let mut queue: VecDeque<(String, Instant)> = VecDeque::new();
+            let mut said = false;
             loop {
                 let next = if queue.is_empty() { rx.recv().map_err(|_| RecvTimeoutError::Disconnected) } else { rx.recv_timeout(Duration::from_millis(80)) };
                 let flags = match next {
@@ -47,11 +48,13 @@ impl Voice {
                 };
                 queue.retain(|(_, at)| at.elapsed() < STALE);
                 let mut state = SPVOICESTATUS::default();
-                let busy = voice.GetStatus(&mut state, &mut PWSTR::null()).is_ok() && state.dwRunningState & SPRS_IS_SPEAKING.0 as u32 != 0;
+                // "not done" and not "speaking": it takes a moment to start
+                let busy = said && voice.GetStatus(&mut state, &mut PWSTR::null()).is_ok() && state.dwRunningState & SPRS_DONE.0 as u32 == 0;
                 if busy && flags == 0 {
                     continue;
                 }
                 let Some((text, _)) = queue.pop_front() else { continue };
+                said = true;
                 if let Err(e) = voice.Speak(&HSTRING::from(text), (SPF_ASYNC.0 | SPF_IS_NOT_XML.0 | flags) as u32, None) {
                     log::warn!("voice callouts: {e}");
                 }

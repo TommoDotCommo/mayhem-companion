@@ -1461,6 +1461,22 @@ impl Engine {
             ..Default::default()
         });
         self.overlay.send(OverlayCmd::PanelVisible(Some(true)));
+        let theirs = [5, 30, 60, 90, 130].map(pick);
+        self.set_matchup(&[cid, pick(10), pick(70), pick(100), pick(150)], &theirs, Some(true), false);
+        let row = |(i, champ): (usize, u32)| crate::board::Row {
+            champ,
+            me: champ == cid,
+            level: 11 - i as u32 / 2,
+            gold: 9200 - 1100 * i as u32,
+            dead: (theirs.contains(&champ) && i > 2).then_some(14 + 6 * i as u32),
+            score: [9 - i as u32, 3 + i as u32, 6 + 2 * i as u32],
+        };
+        let ours = self.matchup.as_ref().map(|m| m.ours.clone()).unwrap_or_default();
+        self.shared.write().unwrap().board = Some(crate::board::Board {
+            rows: [ours.into_iter().enumerate().map(row).collect(), theirs.into_iter().enumerate().map(row).collect()],
+            inhibitors: vec![(false, 131)],
+            call: Some(crate::board::Call { push: true, down: 2, back: 32, target: Some("inhibitor turret".into()) }),
+        });
         {
             // demo relics: one up, one about to spawn, two counting down
             let mut r = self.relics.lock().unwrap();
