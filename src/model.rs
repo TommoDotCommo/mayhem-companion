@@ -1,6 +1,7 @@
 //! arammeta.com data models, tier maths, build detection and augment fit.
 
 use crate::config::{Config, Cutoffs};
+use crate::prior::{Own, OWN_GAMES, ROUND_GAMES};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -215,6 +216,9 @@ pub struct ChampDetail {
     pub spells: Combos,
     #[serde(rename = "itemClusters")]
     pub clusters: Clusters,
+    /// What to expect of each augment before counting this champion's own games (see `prior`).
+    #[serde(skip)]
+    pub prior: HashMap<u32, (f64, [f64; 4])>,
 }
 
 #[derive(Debug, Default, Deserialize, Clone)]
@@ -233,6 +237,8 @@ pub struct Slot {
     pub g: f64,
     pub wr: f64,
     pub lift: f64,
+    #[serde(rename = "rawWr")]
+    pub raw_wr: Option<f64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -399,6 +405,8 @@ pub struct AugRating {
     pub rounds: Vec<Rating>,
     /// No data for this champion: rated from all-champion stats.
     pub global: bool,
+    /// Rated with help from the other champions (see `prior`).
+    pub informed: bool,
 }
 
 impl AugRating {
@@ -409,34 +417,55 @@ impl AugRating {
             _ => (self.overall, None),
         }
     }
+
+    /// Standard error of that rating; `smoothing` = games it was pulled toward the average with.
+    pub fn error(&self, round: Option<u32>, smoothing: f64) -> f64 {
+        let (r, at) = self.at_round(round);
+        if !self.informed {
+            return crate::draft::error(r.games, smoothing);
+        }
+        let overall = crate::draft::error(self.overall.games, OWN_GAMES);
+        match at {
+            Some(_) => crate::draft::error(r.games, ROUND_GAMES).hypot(overall * ROUND_GAMES / (r.games + ROUND_GAMES)),
+            None => overall,
+        }
+    }
 }
 
-/// Rate every augment for a champion: win rate vs the champion's average, with small
-/// samples pulled toward the average (and each pick round toward the overall result).
-pub fn champ_ratings(meta: &Meta, detail: &ChampDetail, cid: u32, cfg: &Config) -> HashMap<u32, AugRating> {
-    let k = cfg.smoothing_games;
+/// Rate one augment on a champion that wins `base` of its games. With a `prior` (what the augment
+/// does elsewhere) small samples start from that, without one from the champion's average.
+pub fn rate(a: &AugStat, base: f64, prior: Option<&(f64, [f64; 4])>, cfg: &Config) -> AugRating {
     let cut = &cfg.tier_cutoffs;
+    let rating = |base: f64, delta: f64, games: f64| Rating { tier: Tier::from_delta(delta, cut), wr: base + delta, delta, games };
+    let Some((expected, effect)) = prior else {
+        let k = cfg.smoothing_games;
+        let delta = (a.wr - base) * a.g / (a.g + k);
+        let overall = rating(base, delta, a.g);
+        // each round has ~1/4 of the games: pull it toward the overall result
+        let round = |s: &Option<Slot>| match s {
+            Some(s) => rating(s.wr - s.lift, (s.lift * s.g + delta * k) / (s.g + k), s.g),
+            None => Rating { games: 0.0, ..overall },
+        };
+        return AugRating { overall, rounds: a.slots.iter().map(round).collect(), global: false, informed: false };
+    };
+    let own = Own::of(a);
+    let delta = (own.lift * own.games + expected * OWN_GAMES) / (own.games + OWN_GAMES);
+    let overall = rating(base, delta, own.games);
+    let rounds = own.rounds.iter().zip(&a.slots).enumerate().map(|(i, (r, slot))| {
+        let toward = delta + effect.get(i).copied().unwrap_or_default();
+        match (r, slot) {
+            (Some((g, lift)), Some(s)) => rating(s.wr - s.lift, (lift * g + toward * ROUND_GAMES) / (g + ROUND_GAMES), *g),
+            _ => rating(base, toward, 0.),
+        }
+    });
+    AugRating { overall, rounds: rounds.collect(), global: false, informed: true }
+}
+
+/// Rate every augment for a champion.
+pub fn champ_ratings(meta: &Meta, detail: &ChampDetail, cid: u32, cfg: &Config) -> HashMap<u32, AugRating> {
     let base = meta.champs.get(&cid.to_string()).map(|c| c.wr).filter(|w| *w > 0.0).unwrap_or(0.5);
     let mut out = HashMap::new();
-
-    let rate = |a: &AugStat| {
-        let delta = (a.wr - base) * a.g / (a.g + k);
-        let overall = Rating { tier: Tier::from_delta(delta, cut), wr: base + delta, delta, games: a.g };
-        let rounds = a
-            .slots
-            .iter()
-            .map(|slot| match slot {
-                Some(s) => {
-                    // each round has ~1/4 of the games: pull it toward the overall result
-                    let rd = (s.lift * s.g + delta * k) / (s.g + k);
-                    let round_base = s.wr - s.lift;
-                    Rating { tier: Tier::from_delta(rd, cut), wr: round_base + rd, delta: rd, games: s.g }
-                }
-                None => Rating { games: 0.0, ..overall },
-            })
-            .collect();
-        AugRating { overall, rounds, global: false }
-    };
+    let rate = |a: &AugStat| rate(a, base, detail.prior.get(&a.id), cfg);
     for a in detail.top.values().flatten().chain(detail.pool.iter()) {
         out.entry(a.id).or_insert_with(|| rate(a));
     }
@@ -446,7 +475,7 @@ pub fn champ_ratings(meta: &Meta, detail: &ChampDetail, cid: u32, cfg: &Config) 
             continue;
         }
         let r = global_aug_rating(a, cfg);
-        out.insert(id, AugRating { overall: r, rounds: vec![], global: true });
+        out.insert(id, AugRating { overall: r, rounds: vec![], global: true, informed: false });
     }
     out
 }
@@ -473,7 +502,6 @@ pub const CAT_ORDER: [&str; 11] =
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BuildProfile {
     pub cats: HashSet<&'static str>,
-    pub haste_items: u32,
 }
 
 impl BuildProfile {
@@ -485,7 +513,6 @@ impl BuildProfile {
 /// Score items by their stat amounts (not tags: Statikk Shiv is tagged SpellDamage).
 pub fn build_profile(items: &HashMap<String, DdItem>, ids: &[u32]) -> BuildProfile {
     let mut score: HashMap<&'static str, f64> = BUILD_CATS.iter().map(|c| (*c, 0.0)).collect();
-    let mut haste = 0;
     for id in ids {
         let Some(it) = items.get(&id.to_string()) else { continue };
         let has = |t: &str| it.tags.iter().any(|x| x == t);
@@ -503,54 +530,17 @@ pub fn build_profile(items: &HashMap<String, DdItem>, ids: &[u32]) -> BuildProfi
         if has("GoldPer") || has("Aura") || (has("ManaRegen") && ap <= 60.0) {
             *score.get_mut("support").unwrap() += w;
         }
-        if has("AbilityHaste") || has("CooldownReduction") {
-            haste += 1;
-        }
     }
     let top = score.values().cloned().fold(0.0, f64::max);
     if top < 0.5 {
-        return BuildProfile { cats: HashSet::new(), haste_items: haste };
+        return BuildProfile::default();
     }
     let mut cats: HashSet<&'static str> = score.iter().filter(|(_, v)| **v >= top * 0.5).map(|(c, _)| *c).collect();
     if score["crit"] >= 0.75 {
         cats.insert("crit");
         cats.insert("ad");
     }
-    BuildProfile { cats, haste_items: haste }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Fit {
-    Fits,
-    Off,
-    Any,
-}
-
-/// Does an augment suit the build? Returns the verdict and the categories it's about.
-pub fn augment_fit(cats: &[String], build: &BuildProfile) -> Option<(Fit, Vec<&'static str>)> {
-    let cats: Vec<&'static str> = CAT_ORDER.iter().copied().filter(|c| cats.iter().any(|x| x == c)).collect();
-    if cats.is_empty() {
-        return None;
-    }
-    let b = &build.cats;
-    let primary: Vec<&'static str> = cats.iter().copied().filter(|c| BUILD_CATS.contains(c)).collect();
-    if !primary.is_empty() {
-        if b.is_empty() {
-            return Some((Fit::Any, primary));
-        }
-        let hit: Vec<_> =
-            primary.iter().copied().filter(|c| b.contains(c) || (*c == "ad" && b.contains("crit"))).collect();
-        return Some(if hit.is_empty() { (Fit::Off, primary) } else { (Fit::Fits, hit) });
-    }
-    if cats.contains(&"cd") && (build.haste_items >= 2 || b.contains("ap")) {
-        return Some((Fit::Fits, vec!["cd"]));
-    }
-    if cats.contains(&"amp") && !b.is_empty() {
-        let damage = b.contains("ad") || b.contains("ap") || b.contains("crit");
-        return Some((if damage { Fit::Fits } else { Fit::Off }, vec!["amp"]));
-    }
-    let rest: Vec<_> = cats.iter().copied().filter(|c| *c != "new").collect();
-    Some((Fit::Any, vec![*rest.first().unwrap_or(&cats[0])]))
+    BuildProfile { cats }
 }
 
 /// Keep Flash (or whatever) on the key it's already on. None = already set.
@@ -591,18 +581,6 @@ mod tests {
         assert_eq!(Tier::from_delta(0.04, &c), Tier::SPlus);
         assert_eq!(Tier::from_delta(0.0, &c), Tier::B);
         assert_eq!(Tier::from_delta(-0.05, &c), Tier::F);
-    }
-
-    #[test]
-    fn fit() {
-        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        let b = |v: &[&'static str], h| BuildProfile { cats: v.iter().copied().collect(), haste_items: h };
-        assert_eq!(augment_fit(&s(&["ap", "cd"]), &b(&["ad", "crit"], 0)).unwrap().0, Fit::Off);
-        assert_eq!(augment_fit(&s(&["ad"]), &b(&["crit", "ad"], 0)).unwrap(), (Fit::Fits, vec!["ad"]));
-        assert_eq!(augment_fit(&s(&["crit"]), &b(&["ad"], 0)).unwrap().0, Fit::Off);
-        assert_eq!(augment_fit(&s(&["amp"]), &b(&["tank"], 0)).unwrap().0, Fit::Off);
-        assert_eq!(augment_fit(&s(&["gold", "new"]), &b(&["ap"], 0)).unwrap(), (Fit::Any, vec!["gold"]));
-        assert_eq!(augment_fit(&s(&["tank"]), &b(&[], 0)).unwrap().0, Fit::Any);
     }
 
     #[test]

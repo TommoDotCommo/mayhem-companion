@@ -469,7 +469,7 @@ impl Engine {
             }
         };
         let _ = self.data.items();
-        for name in ["tier-list.json".into(), format!("champions_{cid}.json"), format!("ddragon-items-{}.json", meta.ddv)] {
+        for name in ["tier-list.json".into(), crate::data::PRIORS.into(), format!("champions_{cid}.json"), format!("ddragon-items-{}.json", meta.ddv)] {
             world::keep_file(&format!("cache/{name}"));
         }
         let ratings = Arc::new(champ_ratings(&meta, &detail, cid, &self.cfg));

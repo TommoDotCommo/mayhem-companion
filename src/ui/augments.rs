@@ -273,15 +273,14 @@ impl App {
             self.data.load_async("aug_stats".into(), |d| d.aug_stats().map(|_| ()), repaint);
             return None;
         };
-        let k = self.cfg.smoothing_games;
+        let priors = self.data.priors();
         let list = self.best_for_aug.entry(id).or_insert_with(|| {
             let mut out = vec![];
             for (cid, rarities) in stats.iter() {
                 let Ok(cid) = cid.parse::<u32>() else { continue };
                 let base = meta.champs.get(&cid.to_string()).map(|c| c.wr).unwrap_or(0.5);
                 for a in rarities.values().flatten().filter(|a| a.id == id) {
-                    let delta = (a.wr - base) * a.g / (a.g + k);
-                    out.push((cid, Rating { tier: Tier::from_delta(delta, &self.cfg.tier_cutoffs), wr: base + delta, delta, games: a.g }));
+                    out.push((cid, rate(a, base, priors.of(cid).get(&id), &self.cfg).overall));
                 }
             }
             out.sort_by(|a, b| b.1.delta.total_cmp(&a.1.delta));

@@ -3,10 +3,14 @@
 use crate::config::data_dir;
 use crate::model::{AugStatsFile, ChampDetail, DdItem, DdItemFile, Meta};
 use crate::net;
+use crate::prior::Priors;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
+
+/// The summary behind `priors`.
+pub const PRIORS: &str = "augment-priors.json";
 
 pub struct Data {
     base: String,
@@ -16,6 +20,7 @@ pub struct Data {
     champs: RwLock<HashMap<u32, Arc<ChampDetail>>>,
     items: RwLock<Option<Arc<HashMap<String, DdItem>>>>,
     aug_stats: RwLock<Option<Arc<AugStatsFile>>>,
+    priors: RwLock<Option<Arc<Priors>>>,
     balance: RwLock<Option<Arc<crate::balance::Balance>>>,
     rarity: RwLock<Option<Arc<crate::odds::Published>>>,
     in_flight: Mutex<HashSet<String>>,
@@ -35,6 +40,7 @@ impl Data {
         self.champs.write().unwrap().clear();
         self.items.write().unwrap().take();
         self.aug_stats.write().unwrap().take();
+        self.priors.write().unwrap().take();
         self.balance.write().unwrap().take();
     }
 
@@ -49,6 +55,7 @@ impl Data {
             champs: RwLock::new(HashMap::new()),
             items: RwLock::new(None),
             aug_stats: RwLock::new(None),
+            priors: RwLock::new(None),
             balance: RwLock::new(None),
             rarity: RwLock::new(None),
             in_flight: Mutex::new(HashSet::new()),
@@ -104,6 +111,7 @@ impl Data {
         self.champs.write().unwrap().clear();
         *self.items.write().unwrap() = None;
         *self.aug_stats.write().unwrap() = None;
+        *self.priors.write().unwrap() = None;
         *self.balance.write().unwrap() = None;
         *self.meta.write().unwrap() = Some((meta.clone(), Instant::now()));
         log::info!(
@@ -123,9 +131,11 @@ impl Data {
         let tmp = self.dir.join(format!("tier-list-{}.tmp", std::process::id()));
         std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
         std::fs::rename(tmp, self.dir.join("tier-list.json")).map_err(|e| e.to_string())?;
+        let _ = std::fs::remove_file(self.dir.join(PRIORS)); // rebuilt when next needed
         self.champs.write().unwrap().clear();
         *self.items.write().unwrap() = None;
         *self.aug_stats.write().unwrap() = None;
+        *self.priors.write().unwrap() = None;
         *self.balance.write().unwrap() = None;
         *self.meta.write().unwrap() = Some((Arc::new(meta), Instant::now()));
         Ok(())
@@ -158,7 +168,8 @@ impl Data {
         let tier_age = age(&self.dir.join("tier-list.json")).unwrap_or(self.max_age);
         let max_age = tier_age.min(self.max_age);
         let bytes = self.fetch(&file, &format!("{}/champions/{cid}.json", self.base), Some(max_age))?;
-        let detail: ChampDetail = serde_json::from_slice(&bytes).map_err(|e| format!("{file}: {e}"))?;
+        let mut detail: ChampDetail = serde_json::from_slice(&bytes).map_err(|e| format!("{file}: {e}"))?;
+        detail.prior = self.priors().of(cid);
         let detail = Arc::new(detail);
         self.champs.write().unwrap().insert(cid, detail.clone());
         Ok(detail)
@@ -227,6 +238,39 @@ impl Data {
         let stats = Arc::new(stats);
         *self.aug_stats.write().unwrap() = Some(stats.clone());
         Ok(stats)
+    }
+
+    /// What each augment does on the other champions. It moves slowly, so a three-day-old summary
+    /// will do; an empty one (offline, never downloaded) only makes small samples less certain.
+    pub fn priors(&self) -> Arc<Priors> {
+        if let Some(p) = self.priors.read().unwrap().as_ref() {
+            return p.clone();
+        }
+        let path = self.dir.join(PRIORS);
+        let saved = || serde_json::from_slice::<Priors>(&std::fs::read(&path).ok()?).ok().filter(|p| !p.is_empty());
+        let fresh = age(&path).is_some_and(|a| a < Duration::from_secs(3 * 24 * 3600));
+        let priors = fresh.then(saved).flatten().or_else(|| {
+            let keep = self.aug_stats_cached().is_some(); // else it's only needed for this
+            let built = self.aug_stats().map(|s| Priors::build(&s));
+            if !keep {
+                self.aug_stats.write().unwrap().take();
+            }
+            match built {
+                Ok(p) if !p.is_empty() => {
+                    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+                    if serde_json::to_vec(&p).is_ok_and(|bytes| std::fs::write(&tmp, bytes).is_ok()) {
+                        let _ = std::fs::rename(&tmp, &path);
+                    }
+                    Some(p)
+                }
+                _ => saved(),
+            }
+        });
+        let priors = Arc::new(priors.unwrap_or_default());
+        if !priors.is_empty() {
+            *self.priors.write().unwrap() = Some(priors.clone());
+        }
+        priors
     }
 
     pub fn aug_stats_cached(&self) -> Option<Arc<AugStatsFile>> {

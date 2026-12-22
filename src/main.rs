@@ -39,6 +39,7 @@ mod state;
 mod ui;
 mod updates;
 mod clock;
+mod prior;
 mod replay;
 mod tape;
 mod world;

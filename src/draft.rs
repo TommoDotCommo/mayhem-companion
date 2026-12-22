@@ -501,7 +501,7 @@ mod tests {
         for id in 1..=30 {
             meta.augs.entry(id.to_string()).or_default().rarity = RARITIES[id as usize % 3].0.into();
             let overall = Rating { tier: Tier::B, wr: 0.5, delta: id as f64 / 1000., games: 500. };
-            ratings.insert(id, AugRating { overall, rounds: vec![], global: id > 27 });
+            ratings.insert(id, AugRating { overall, rounds: vec![], global: id > 27, informed: false });
         }
         let mut dice = Dice(7);
         for _ in 0..200 {

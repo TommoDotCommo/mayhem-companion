@@ -263,7 +263,7 @@ pub struct PathFit<'a> {
 impl PathFit<'_> {
     pub fn summary(&self) -> String {
         let cost = self.cost.map(|n| format!("~{n}g left")).unwrap_or_else(|| "price unknown".into());
-        format!("{}/{} core owned · {} augments · {cost}", self.matches, self.core.len(), self.links.len())
+        format!("{}/{} core owned · {cost}", self.matches, self.core.len())
     }
 }
 
@@ -281,16 +281,14 @@ pub fn paths<'a>(
         if core.is_empty() {
             continue;
         }
-        let profile = build_profile(dd, &core);
         let matches = core.iter().filter(|id| items.contains(id)).count();
         let mut score = 12 * matches;
         score += 2 * items.iter().filter(|id| !core.contains(id) && g.options.iter().any(|i| i.id == **id)).count();
         let mut links = vec![];
         for aug in picks.iter().filter_map(|id| meta.augs.get(&id.to_string())) {
-            let fits = matches!(augment_fit(&aug.cats, &profile), Some((Fit::Fits, _)));
             let linked = requirements(&aug.name_en).iter().any(|n| core.iter().any(|id| norm(&meta.item_name(*id)) == norm(n)));
-            score += usize::from(fits) + 3 * usize::from(linked);
-            if fits || linked {
+            if linked {
+                score += 3;
                 links.push(aug.name_en.clone());
             }
         }
@@ -545,7 +543,7 @@ mod tests {
     }
     #[test]
     fn route_accounts_for_picks_but_respects_existing_core() {
-        let meta: Meta = serde_json::from_value(json!({"augs":{"1":{"cats":["ap"]}}})).unwrap();
+        let meta: Meta = serde_json::from_value(json!({"augs":{"1":{"cats":["ap"]},"2":{"name_en":"Upgrade Luden"}},"itemLut":{"2":{"e":"Luden"}}})).unwrap();
         let detail: ChampDetail = serde_json::from_value(
             json!({"itemClusters":{"groups":[{"name_en":"AD","core":[{"id":1}]},{"name_en":"AP","core":[{"id":2}]}]}}),
         )
@@ -557,7 +555,9 @@ mod tests {
         };
         assert_eq!(selected(&[], &j), "AD");
         j.close(Offer { choices: vec![(1, "A".into())], picked: Some(1), ..Default::default() });
-        assert_eq!(selected(&[], &j), "AP");
+        assert_eq!(selected(&[], &j), "AD"); // sharing a category proves nothing
+        j.close(Offer { choices: vec![(2, "B".into())], picked: Some(2), ..Default::default() });
+        assert_eq!(selected(&[], &j), "AP"); // needing one of its items does
         assert_eq!(selected(&[1], &j), "AD");
         assert_eq!(requirements("Urf's Champion").len(), 0);
         assert_eq!(requirements("Wooglet's Witchcap").len(), 2);

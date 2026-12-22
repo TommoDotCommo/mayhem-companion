@@ -1069,7 +1069,7 @@ pub fn judge_badges(badges: &mut [Badge], meta: &Meta, ctl: &crate::state::ScanC
         .enumerate()
         .map(|(i, b)| draft::Card {
             delta: b.delta,
-            error: draft::error(ctl.ratings.get(&b.aug_id).map_or(0., |r| r.at_round(b.round).0.games), prior),
+            error: ctl.ratings.get(&b.aug_id).map_or(draft::error(0., prior), |r| r.error(b.round, prior)),
             rerolled: used.get(i).copied().unwrap_or(false),
             wanted: ctl.goal.contains(&b.aug_id) && !taken.contains(&b.aug_id),
         })
@@ -1580,7 +1580,7 @@ fn verdicts_skip_seen_cards_shards_and_bonus_screens() {
     for (id, delta) in [(1, 0.01), (2, -0.01), (3, -0.02), (4, 0.05), (5, -0.04), (3170, 0.03), (3171, 0.0)] {
         let a = meta.augs.entry(id.to_string()).or_default();
         (a.name_en, a.rarity) = (format!("Card {id}"), "kGold".into());
-        ratings.insert(id, AugRating { overall: Rating { tier: Tier::B, wr: 0.5, delta, games: 1e6 }, rounds: vec![], global: false });
+        ratings.insert(id, AugRating { overall: Rating { tier: Tier::B, wr: 0.5, delta, games: 1e6 }, rounds: vec![], global: false, informed: false });
     }
     ctl.ratings = std::sync::Arc::new(ratings);
     let run = |ctl: &crate::state::ScanCtl, ids: &[u32], used: &[bool]| {
