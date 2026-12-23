@@ -179,7 +179,6 @@ impl App {
             self.essentials(ui, meta, &detail, base, true);
         }
         self.augments(ui, meta, &detail, &ratings);
-        self.pair_ideas(ui, meta, &detail, cid, &info);
         ui.add_space(14.);
         ui.horizontal_wrapped(|ui| {
             let slug = norm(&info.alias);
@@ -207,9 +206,7 @@ impl App {
                     tier_pill(ui, rating.tier, 16.);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.button("Plan a build").on_hover_text("Open this champion in the build planner").clicked() {
-                            self.lab.plan = crate::config::Plan { champion: cid, ..Default::default() };
-                            self.lab.page = 0;
-                            self.tab = Tab::Lab;
+                            self.open_plan(meta, crate::config::Plan { champion: cid, ..Default::default() });
                         }
                         let fav = self.cfg.favorites.contains(&cid);
                         let star = RichText::new(if fav { "★" } else { "☆" }).font(semi(16.)).color(if fav { ACCENT } else { DIM });
@@ -403,21 +400,16 @@ impl App {
                 });
             }
         });
-        let saved: Vec<_> = self.cfg.saved_builds.iter().enumerate().filter(|(_, b)| b.0 == cid).map(|(i, b)| (i, b.1.clone())).collect();
-        for (index, ids) in saved {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Saved").font(semi(13.)).color(DIM));
-                ui.spacing_mut().item_spacing.x = 4.;
-                for id in ids {
-                    let tex = self.tex(ui.ctx(), &meta.item_icon(id));
-                    icon(ui, tex, 28., 5.).on_hover_text(meta.item_name(id));
-                }
-                ui.add_space(6.);
-                if link(ui, "Remove").clicked() {
-                    self.cfg.saved_builds.remove(index);
-                    self.save_preferences();
-                }
-            });
+        let tags = meta.champs.get(&cid.to_string()).map(|c| c.tags.as_slice()).unwrap_or_default();
+        let fits = |p: &&crate::config::Plan| p.champion == cid || p.champion == 0 && (p.role.is_empty() || tags.contains(&p.role));
+        let plans: Vec<_> = self.cfg.plans.iter().filter(fits).cloned().collect();
+        if !plans.is_empty() {
+            section(ui, "Your presets");
+        }
+        for (i, plan) in plans.into_iter().enumerate() {
+            if ui.push_id(i, |ui| lab::preset_row(ui, &mut self.images, meta, &plan, false, false).0).inner {
+                self.open_plan(meta, plan);
+            }
         }
     }
 
@@ -560,44 +552,6 @@ impl App {
             })
             .clicked()
     }
-
-    fn pair_ideas(&mut self, ui: &mut Ui, meta: &Meta, detail: &ChampDetail, cid: u32, info: &ChampInfo) {
-        let enough = |id: &u32| detail.pool.iter().any(|v| v.id == *id && v.g >= self.cfg.min_sample as f64);
-        let pairs: Vec<_> = crate::combos::catalog(meta).into_iter().filter(|(a, b, _)| enough(a) && enough(b)).collect();
-        let plans: Vec<_> = self
-            .cfg
-            .plans
-            .iter()
-            .filter(|p| p.champion == cid || p.champion == 0 && (p.role.is_empty() || info.tags.contains(&p.role)))
-            .cloned()
-            .collect();
-        if pairs.is_empty() && plans.is_empty() {
-            return;
-        }
-        let mut open = None;
-        section(ui, "Augment pairs");
-        ui.colored_label(DIM, "Completing two pairs in one match counts as a jackpot. Pick one to plan around it.");
-        ui.horizontal_wrapped(|ui| {
-            for plan in plans {
-                if ui.button(&plan.name).on_hover_text("One of your presets").clicked() {
-                    open = Some(plan);
-                }
-            }
-            for (a, b, kind) in pairs {
-                let label = format!("{} + {}", crate::combos::name(meta, a), crate::combos::name(meta, b));
-                if ui.button(label).on_hover_text(kind).clicked() {
-                    let name = format!("{} {kind}", info.name_en);
-                    open = Some(crate::config::Plan { name, champion: cid, augments: vec![a, b], ..Default::default() });
-                }
-            }
-        });
-        if let Some(plan) = open {
-            self.lab.plan = plan;
-            self.lab.page = 0;
-            self.tab = Tab::Lab;
-        }
-    }
-
     pub(super) fn item_icon(&mut self, ui: &mut Ui, meta: &Meta, id: u32, size: f32, stats: Option<(f64, f64)>, base: f64) {
         let tex = self.tex(ui.ctx(), &meta.item_icon(id));
         // one block, so wrapped rows know its size

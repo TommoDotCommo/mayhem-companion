@@ -39,25 +39,18 @@ pub fn record(games: &[MatchRecord]) -> String {
     format!("{} won, {} lost ({:.0}%){row}", s.wins, s.games - s.wins, s.win_rate() * 100.)
 }
 
-pub fn jackpot(meta: &Meta, picks: &[u32]) -> bool {
-    combos::pairs(meta, picks).iter().filter(|p| p.complete).count() >= 2
-}
-
 #[derive(Default)]
 pub struct Book {
     pub cards: HashMap<u32, usize>,
     pub pairs: BTreeMap<(u32, u32), usize>,
     pub champions: HashMap<u32, (u64, u64, u64)>,
-    pub jackpots: usize,
     pub sets: usize,
-    pub rare: Vec<(Vec<u32>, usize)>,
 }
+
 pub fn book(meta: &Meta, games: &[MatchRecord]) -> Book {
     let mut b = Book::default();
-    let mut combos = BTreeMap::new();
-    let catalog = crate::combos::catalog(meta);
-    for (a, c, _) in &catalog {
-        b.pairs.insert((*a, *c), 0);
+    for (a, c, _) in combos::catalog(meta) {
+        b.pairs.insert((a, c), 0);
     }
     for game in games {
         let entry = b.champions.entry(game.champion).or_default();
@@ -70,24 +63,13 @@ pub fn book(meta: &Meta, games: &[MatchRecord]) -> Book {
         for id in &ids {
             *b.cards.entry(*id).or_default() += 1;
         }
-        let mut complete = 0;
         for ((a, c), count) in b.pairs.iter_mut() {
-            if ids.contains(a) && ids.contains(c) {
-                *count += 1;
-                complete += 1;
-            }
-        }
-        if complete >= 2 {
-            b.jackpots += 1;
+            *count += usize::from(ids.contains(a) && ids.contains(c));
         }
         if game.goal.len() >= 2 && game.goal.iter().all(|id| ids.contains(id)) {
             b.sets += 1;
         }
-        if ids.len() >= 3 {
-            *combos.entry(ids).or_insert(0) += 1;
-        }
     }
-    b.rare = combos.into_iter().filter(|(_, n)| *n == 1).collect();
     b
 }
 
@@ -139,10 +121,9 @@ mod tests {
         old.created_ms = 1;
         let games = [g, old];
         let b = book(&m, &games);
-        assert_eq!((b.cards[&2], b.jackpots, b.sets), (2, 2, 2));
+        assert_eq!((b.cards[&2], b.pairs[&(1, 2)], b.sets), (2, 2, 2));
         assert_eq!(session(&games, 10000000).len(), 1);
         assert!(session(&games, 19000000).is_empty());
-        assert!(!jackpot(&m, &[1, 1, 2]));
         let p = crate::config::Plan { name: "Build".into(), augments: vec![1, 2], ..Default::default() };
         assert_eq!(crate::config::Plan::decode(&p.code(), &m).unwrap(), p);
         assert!(crate::config::Plan::decode(&crate::config::Plan { augments: vec![1, 1], ..p }.code(), &m).is_err());

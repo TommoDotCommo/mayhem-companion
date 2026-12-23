@@ -30,7 +30,7 @@ Press **Ctrl+K** or **/** to find a champion, augment or page. **Alt+Left** or t
 The window opens with your pick, the bench and your team, each with a tier and win rate.
 
 - **The bench is ranked for you.** The number beside each champion is how much better or worse a fit it is than your pick. It weighs champion strength, how well it goes with your team's champions, and your own results and mastery. Hover a champion to see why. The points are in champion win-rate terms. They aren't your chance of winning.
-- **Choose what counts.** Balanced lets you weigh the three yourself. Meta, Team and Personal look at one each. Challenges puts champions with open goals first, and Fun the ones you've starred or saved a preset for.
+- **Choose what counts.** Balanced uses all three, and **Adjust the balance** lets you weigh them yourself. Challenges puts champions with open goals first, and Fun the ones you've starred or saved a preset for.
 - **Swap with one click,** or reroll from there. When a teammate offers a swap, both champions are compared on your own record, with **Accept** and **Decline**. You can also ask for one.
 - **Your builds go into the in-game shop** as `[Mayhem]` pages, placed first. Each starts with what your starting gold buys, then walks through the build item by item, components first. Pick one page per build or all on one page in **Settings**. Pages other tools made for the same champion (Blitz, Porofessor, Mobalytics, U.GG, OP.GG and others) can be replaced, including the loose files some leave in the game's `Config` folder. Your own pages are kept.
 - **Your summoner spells are set,** with Flash on the key you already use.
@@ -45,7 +45,7 @@ Each card gets a badge just above it.
 - **Tier and win rate** are for your champion, in the round you're on. Tiers run S+, S, A, B, C, D, F.
 - **Rank** is among every augment of that rarity, for your champion and round. The top 10% are green and the bottom 10% red.
 - **What it gives,** such as AP or cooldown. This only describes the card. Matching your items doesn't predict winning, so the badge doesn't judge it.
-- **Notes** point out items a card needs, possible pairs with cards you have, and champions with under 100 games behind them.
+- **Notes** point out items a card needs, possible pairs with cards you have, and cards with under 100 games behind them. **Settings → Card badges** has a short, a standard and a detailed badge.
 
 The bonus offer after a pentakill is recognised and doesn't use up a round. There are no win rates for it, so it gets no verdict.
 
@@ -73,7 +73,7 @@ The bonus offer after a pentakill is recognised and doesn't use up a round. Ther
 
 **Both teams.** While a match loads you see your chance to win going by the ten champions, each team's kind of damage and what to look out for. The chance comes from ARAMMeta's model. On matches it hadn't seen, its percentages were right to within half a point on average, but it only names the winner 58% of the time and knows nothing about the players. During play, Live compares everyone's items in gold, with levels, scores and respawn times.
 
-**Save someone's build** in Live keeps a copy of a champion's items. You'll find it on that champion's page.
+**Save someone's build** in Live keeps a champion's items as a preset. You'll find it on that champion's page and in the planner.
 
 ## After the match
 
@@ -94,7 +94,7 @@ Fights, offers and the item timeline need the app to be running during the match
 
 ## Champions, augments and patches
 
-**Champion pages** have the balance changes for ARAM and Mayhem, builds with their win rates against the champion's average, the strongest items, and the best and worst augments of each rarity for any round.
+**Champion pages** have the balance changes for ARAM and Mayhem, builds with their win rates against the champion's average, the strongest items, and the best and worst augments of each rarity for any round. Your presets for the champion are there too.
 
 **Augments** is a tier list from S+ to F. Select a card to see which champions it's best and worst on, and what it might pair with. Pairs come from card descriptions and shared mechanics. They don't change win rates and don't promise the two work together.
 
@@ -106,13 +106,15 @@ Fights, offers and the item timeline need the app to be running during the match
 
 ## Lab
 
-- **Planner:** put together a champion or role, up to six items and four augments. See the cost, the listed stats, each augment's own win rate and possible pairs, and compare with proven builds. Passives and ability scaling aren't counted, and separate win rates can't tell you how a combination does.
-- **Presets:** builds you've saved. **Copy code** gives you a `MAY1-` code to send to a friend, and **Open code** opens one.
-- **Odds:** your chance of being offered the augments in your plan. It follows the game's rules: three cards of one rarity a round, one reroll for each card, no card twice. Rarity odds come from ARAMKit and depend on the round before. Every card of a rarity is assumed equally likely.
-- **Collection:** which augments and pairs you've had. Two pairs in one match counts as a jackpot, which is only for fun.
-- **Records:** your best match on each champion, for all matches, 7 or 30 days, or one session. A break of more than 90 minutes ends a session.
+**Planner.** Put together a champion or role, up to six items and four augments. You see the cost, the listed stats, each augment's own win rate and possible pairs, with proven builds to compare. Passives and ability scaling aren't counted, and separate win rates can't tell you how a combination does.
 
-**Save image** in Collection, Records or a report writes an SVG to `%LOCALAPPDATA%\AramOverlay\cards`.
+- **Presets** are the builds you've saved, in the list on the left. Click one to open it. **Copy code** gives you a `MAY1-` code to send to a friend, and pasting one above the list opens it.
+- **Track augments** makes the plan's cards your set, so badges, Live and the F8 panel follow them.
+- **Chance of being offered** follows the game's rules: three cards of one rarity a round, one reroll for each card, no card twice. Under **Rounds and rerolls**, set what you've already had. Rarity odds come from ARAMKit and depend on the round before. Every card of a rarity is assumed equally likely.
+
+**Collection.** Which augments and pairs you've had, and your best damage, kills and assists on each champion. Choose all matches, 7 or 30 days, or this session. A break of more than 90 minutes ends a session.
+
+**Save image** in Collection or a report writes an SVG to `%LOCALAPPDATA%\AramOverlay\cards`.
 
 ## Voice and streaming
 

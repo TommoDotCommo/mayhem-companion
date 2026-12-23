@@ -401,7 +401,6 @@ fn save_card(game: &MatchRecord, meta: Option<&Meta>) -> String {
         format!("{} / {} / {}, {} damage", game.kills, game.deaths, game.assists, game.damage),
         format!("{}:{:02}, patch {}", game.duration_secs / 60, game.duration_secs % 60, game.patch),
         game.augments.iter().map(|id| augment_name(meta, *id)).collect::<Vec<_>>().join(" + "),
-        if meta.is_some_and(|m| crate::collection::jackpot(m, &game.augments)) { "Jackpot".into() } else { String::new() },
     ];
     let title = format!("{}  /  {}", champion_name(meta, game.champion), if game.win { "Victory" } else { "Defeat" });
 
@@ -634,9 +633,6 @@ fn report(
         if let Some(m) = meta {
             for pair in crate::combos::pairs(m, &game.augments).into_iter().filter(|p| p.complete) {
                 ui.label(format!("Completed pair: {} + {} ({})", augment_name(meta, pair.have), augment_name(meta, pair.partner), pair.kind));
-            }
-            if crate::collection::jackpot(m, &game.augments) {
-                ui.colored_label(GOOD, "Jackpot: two or more completed pairs");
             }
         }
         if !game.goal.is_empty() {

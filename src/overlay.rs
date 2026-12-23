@@ -871,12 +871,11 @@ impl Overlay {
             };
             let sub = if shard { "estimate".into() } else { sub };
             let sub_t = p.text(&sub, u * 0.62, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-            let lines = self.cfg.badge_lines;
             let compact = self.cfg.badge_mode == "Compact";
-            let rank_t = b.rank.filter(|_| lines[0]).map(|(r, of)| {
+            let rank_t = b.rank.map(|(r, of)| {
                 (p.text(&ordinal(r), u * 1.0, DWRITE_FONT_WEIGHT_BOLD), p.text(&format!("of {of}"), u * 0.62, DWRITE_FONT_WEIGHT_SEMI_BOLD))
             });
-            let kinds_t = (lines[1] && !compact && !b.kinds.is_empty())
+            let kinds_t = (!compact && !b.kinds.is_empty())
                 .then(|| p.text(&b.kinds.join(" / "), u * 0.66, DWRITE_FONT_WEIGHT_SEMI_BOLD));
             // the one thing to read first: what to do with this card
             let verdict = b.verdict.as_ref().filter(|_| self.cfg.badge_verdict).map(|v| {
@@ -899,19 +898,7 @@ impl Overlay {
             let notes: Vec<_> = b
                 .note
                 .split(" · ")
-                .filter(|s| {
-                    !s.is_empty()
-                        && !compact
-                        && if s.starts_with("Pair") || s.starts_with("Chain") || s.starts_with("My set") {
-                            lines[2]
-                        } else if s.starts_with("★") {
-                            lines[3]
-                        } else if s.starts_with("ARAMKit") || s.starts_with("Low sample") || s.ends_with(" games") {
-                            lines[4]
-                        } else {
-                            lines[5]
-                        }
-                })
+                .filter(|s| !s.is_empty() && !compact)
                 .take(if self.cfg.badge_mode == "Detailed" { 6 } else { 3 })
                 .map(|s| p.text(s, u * 0.67, DWRITE_FONT_WEIGHT_SEMI_BOLD))
                 .collect();

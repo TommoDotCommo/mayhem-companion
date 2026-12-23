@@ -254,8 +254,9 @@ fn loading_screen(app: &mut App) {
 fn settings(app: &mut App, page: usize) {
     (app.tab, app.settings_page) = (Tab::Settings, page);
 }
-fn lab(app: &mut App, page: usize) {
-    (app.tab, app.lab.page) = (Tab::Lab, page);
+fn lab(app: &mut App, place: usize) {
+    app.tab = Tab::Lab;
+    app.lab.show(place);
 }
 fn planned(app: &mut App) {
     app.lab.plan = crate::config::Plan {
@@ -358,24 +359,38 @@ fn scenes() -> Vec<Scene> {
         s("patch", USUAL, |a| a.tab = Tab::Changes),
         s("patch, augments", USUAL, |a| (a.tab, a.change_group) = (Tab::Changes, 1)),
         s("patch, items", USUAL, |a| (a.tab, a.change_group) = (Tab::Changes, 2)),
-        s("planner, empty", USUAL, |a| lab(a, 0)),
+        s("planner, empty", USUAL, |a| lab(a, lab::PLANNER)),
         s("planner", USUAL, |a| {
             planned(a);
-            lab(a, 0);
+            lab(a, lab::PLANNER);
         }),
-        s("presets, none", USUAL, |a| lab(a, 1)),
+        s("planner, one augment", USUAL, |a| {
+            planned(a);
+            a.lab.plan.augments.truncate(1);
+            lab(a, lab::ODDS);
+        }),
+        s("presets, none", USUAL, |a| lab(a, lab::PRESETS)),
         s("presets", USUAL, |a| {
             planned(a);
-            a.cfg.plans = vec![a.lab.plan.clone(); 3];
-            lab(a, 1);
+            let anyone = crate::config::Plan { champion: 0, role: "Mage".into(), ..a.lab.plan.clone() };
+            a.cfg.plans = vec![a.lab.plan.clone(), anyone, crate::config::Plan { name: "Items".into(), augments: vec![], ..a.lab.plan.clone() }];
+            lab(a, lab::PRESETS);
         }),
-        s("collection", USUAL, |a| lab(a, 2)),
-        s("records", USUAL, |a| lab(a, 3)),
-        s("records, odd", ODD, |a| lab(a, 3)),
-        s("odds, no goal", USUAL, |a| lab(a, 4)),
+        s("champion page, presets", USUAL, |a| {
+            planned(a);
+            a.cfg.plans = vec![a.lab.plan.clone(); 2];
+            a.show_champion(ANNIE);
+        }),
         s("odds", USUAL, |a| {
             planned(a);
-            lab(a, 4);
+            lab(a, lab::ODDS);
+        }),
+        s("collection", USUAL, |a| lab(a, lab::COLLECTION)),
+        s("collection, odd", ODD, |a| lab(a, lab::COLLECTION)),
+        s("collection, none", 'e', |a| lab(a, lab::COLLECTION)),
+        s("collection, this session", USUAL, |a| {
+            a.lab.period = 1;
+            lab(a, lab::COLLECTION);
         }),
         s("settings 0", USUAL, |a| settings(a, 0)),
         s("settings 1", USUAL, |a| settings(a, 1)),
@@ -465,7 +480,7 @@ fn wander(name: &str, seed: u64, steps: usize) -> Vec<String> {
                 format!("scroll {by:.0}")
             }
             85..=89 => {
-                let text = ["a", "an", "zz", "\u{e9}", "MAY1-abc", " "][dice.below(6)];
+                let text = ["a", "an", "zz", "\u{e9}", "MAY1-abc", "a b"][dice.below(6)];
                 w.events.push(egui::Event::Text(text.into()));
                 format!("type {text:?}")
             }
@@ -499,7 +514,7 @@ fn wander(name: &str, seed: u64, steps: usize) -> Vec<String> {
 #[test]
 fn nothing_breaks_when_everything_is_pressed() {
     home();
-    let from = ["home", "champion select", "in game", "champion page", "augments", "matches", "matches, unknown champion", "insights", "goals", "goals, all done", "planner", "odds", "settings 0", "settings 8", "no statistics"];
+    let from = ["home", "champion select", "in game", "champion page", "augments", "matches", "matches, unknown champion", "insights", "goals", "goals, all done", "planner", "odds", "settings 0", "settings 8", "no statistics", "presets", "collection"];
     let steps = std::env::var("MAYHEM_STEPS").ok().and_then(|n| n.parse().ok()).unwrap_or(150);
     let runs: Vec<_> = from.into_iter().enumerate().filter(|(_, name)| wanted(name)).map(|(i, name)| std::thread::spawn(move || wander(name, i as u64, steps))).collect();
     let wrong: Vec<_> = runs.into_iter().flat_map(|r| r.join().expect("the window broke")).collect();

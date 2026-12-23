@@ -81,16 +81,21 @@ pub struct Config {
     /// Negative x = distance from the right edge of the game window.
     pub panel_x: i32,
     pub panel_y: i32,
+    /// Before 0.15: builds saved from matches, now kept with the presets.
+    #[serde(skip_serializing)]
     pub saved_builds: Vec<(u32, Vec<u32>)>,
     pub augment_goal: Vec<u32>,
+    /// Before 0.9: whether your own record counted towards the bench.
+    #[serde(skip_serializing)]
     pub personal_bench: bool,
+    /// Balanced, Challenges or Fun.
     pub bench_mode: String,
+    /// Champion strength, team fit, your own record.
     pub bench_weights: [f64; 3],
     pub favorites: Vec<u32>,
     pub plans: Vec<Plan>,
     pub min_sample: u32,
     pub badge_mode: String,
-    pub badge_lines: [bool; 6],
     /// Lead each badge with what to do: take, reroll, close call or skip.
     pub badge_verdict: bool,
     /// Open the F8 panel on death and close it on respawn.
@@ -184,13 +189,12 @@ impl Default for Config {
             saved_builds: vec![],
             augment_goal: vec![],
             personal_bench: true,
-            bench_mode: String::new(),
+            bench_mode: "Balanced".into(),
             bench_weights: [1.; 3],
             favorites: vec![],
             plans: vec![],
             min_sample: 0,
             badge_mode: "Standard".into(),
-            badge_lines: [true; 6],
             badge_verdict: true,
             panel_on_death: true,
             rescan_hotkey: "F10".into(),
@@ -238,12 +242,43 @@ impl Config {
         std::fs::rename(tmp, data_dir().join("config.json")).map_err(|e| e.to_string())
     }
 
+    /// Keep a build under a name that isn't taken yet, and return the name.
+    pub fn keep(&mut self, mut plan: Plan) -> String {
+        let base: String = plan.name.chars().take(44).collect();
+        plan.name = (1..).map(|n| if n == 1 { base.clone() } else { format!("{base} {n}") }).find(|n| self.plans.iter().all(|p| p.name != *n)).unwrap();
+        self.plans.push(plan);
+        self.plans.last().unwrap().name.clone()
+    }
+
+    /// Carry over what older versions kept in another shape.
+    fn upgraded(mut self) -> Config {
+        for (champion, mut items) in std::mem::take(&mut self.saved_builds) {
+            items.truncate(6);
+            if !self.plans.iter().any(|p| p.champion == champion && p.items == items) {
+                self.keep(Plan { name: "Saved build".into(), champion, items, ..Default::default() });
+            }
+        }
+        // these three were Balanced with some of the sliders at zero
+        let weights = match self.bench_mode.as_str() {
+            "Meta" => Some([1., 0., 0.]),
+            "Personal" => Some([0., 0., 1.]),
+            "Team" => Some([1., 1., 0.]),
+            _ if !self.personal_bench => Some([1., 1., 0.]),
+            _ => None,
+        };
+        self.bench_weights = weights.unwrap_or(self.bench_weights);
+        if !["Challenges", "Fun"].contains(&self.bench_mode.as_str()) {
+            self.bench_mode = "Balanced".into();
+        }
+        self
+    }
+
     /// Load `config.json` from the data dir, creating it with defaults on first run.
     pub fn load() -> Config {
         let path = data_dir().join("config.json");
         match std::fs::read_to_string(&path) {
-            Ok(text) => match serde_json::from_str(&text) {
-                Ok(cfg) => cfg,
+            Ok(text) => match serde_json::from_str::<Config>(&text) {
+                Ok(cfg) => cfg.upgraded(),
                 Err(e) => {
                     log::error!("config.json is invalid ({e}); using defaults");
                     Config::default()
@@ -293,4 +328,20 @@ impl Plan {
         }
         Ok(plan)
     }
+}
+
+#[test]
+fn settings_from_older_versions_carry_over() {
+    let old = r#"{"saved_builds": [[1, [10, 11]], [1, [10, 11]], [2, [1, 2, 3, 4, 5, 6, 7]]], "bench_mode": "Team", "bench_weights": [2, 2, 2], "badge_lines": [true, false, true, true, true, true],
+        "plans": [{"name": "Saved build", "champion": 3, "items": [], "augments": [9]}]}"#;
+    let new = serde_json::from_str::<Config>(old).unwrap().upgraded();
+    let plans: Vec<_> = new.plans.iter().map(|p| (p.name.as_str(), p.champion, p.items.len())).collect();
+    assert_eq!(plans, [("Saved build", 3, 0), ("Saved build 2", 1, 2), ("Saved build 3", 2, 6)]);
+    assert_eq!((new.bench_mode.as_str(), new.bench_weights), ("Balanced", [1., 1., 0.]));
+    // saving and loading again changes nothing more
+    let text = serde_json::to_string(&new).unwrap();
+    let again = serde_json::from_str::<Config>(&text).unwrap().upgraded();
+    assert_eq!(serde_json::to_string(&again).unwrap(), text);
+    let before = serde_json::from_str::<Config>(r#"{"personal_bench": false, "bench_mode": "Fun"}"#).unwrap().upgraded();
+    assert_eq!(before.bench_mode, "Fun");
 }

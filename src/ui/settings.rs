@@ -191,14 +191,8 @@ impl App {
             let options = ["Compact", "Standard", "Detailed"].map(|s| (s.to_string(), s));
             changed |= segmented(ui, &mut c.badge_mode, &options);
         });
+        hint(ui, "Compact shows the tier, win rate and rank. Standard adds what the card gives and up to three notes, Detailed up to six.");
         changed |= toggle(ui, "Lead with what to do", "Puts take, reroll or skip at the top of each badge.", &mut c.badge_verdict);
-        for (i, label) in ["Rank", "What it gives", "Pair and set", "Stars", "Sample and reference", "Other notes"].iter().enumerate() {
-            ui.add_enabled_ui(i == 0 || c.badge_mode != "Compact", |ui| changed |= toggle(ui, label, "", &mut c.badge_lines[i]));
-        }
-        if c.badge_mode == "Compact" {
-            hint(ui, "Compact badges only show the rank. Choose Standard or Detailed for the rest.");
-        }
-        ui.add_space(4.);
         row(ui, "Size", |ui| changed |= ui.add(size_slider(&mut c.badge_scale, 0.65..=1.25)).changed());
         section(ui, "Card language");
         row(ui, "Language of the cards in League", |ui| {
@@ -641,18 +635,12 @@ fn sample(ui: &mut Ui, c: &Config) {
     let x = rect.center().x;
     let y = rect.top();
     let width = (154. * c.badge_scale).min(rect.width() - 12.);
-    let lines = ["My set → 2/3", "★ 5/5", "1,240 games", "Needs Infinity Edge"];
-    let mut rows = vec![];
-    if c.badge_mode != "Compact" {
-        if c.badge_lines[1] {
-            rows.push("AP / Cooldown");
-        }
-        rows.extend(lines.iter().enumerate().filter(|(i, _)| c.badge_lines[i + 2]).map(|(_, v)| *v).take(if c.badge_mode == "Detailed" {
-            4
-        } else {
-            3
-        }));
-    }
+    let lines = ["AP / Cooldown", "My set → 2/3", "Needs Infinity Edge", "★ 5/5", "1,240 games"];
+    let rows = match c.badge_mode.as_str() {
+        "Compact" => &lines[..0],
+        "Detailed" => &lines,
+        _ => &lines[..4],
+    };
     let strip = if c.badge_verdict { 20. } else { 0. };
     let h = 32. + strip + rows.len() as f32 * 14.;
     let r = Rect::from_center_size(pos2(x, y + 126. - h / 2.), vec2(width, h));
@@ -663,8 +651,7 @@ fn sample(ui: &mut Ui, c: &Config) {
         ui.painter().rect_filled(Rect::from_min_size(r.min + vec2(3., 3.), vec2(width - 6., 18.)), 4., rgb(call.rgb()));
         text_at(ui, pos2(x, r.top() + 12.), Align2::CENTER_CENTER, call.label(), bold(12.), BG);
     }
-    let line: &[_] = if c.badge_lines[0] { &[(-49., "S+"), (-4., "58.4%"), (46., "2/47")] } else { &[(-24., "S+"), (17., "58.4%")] };
-    for (dx, text) in line {
+    for (dx, text) in [(-49., "S+"), (-4., "58.4%"), (46., "2/47")] {
         text_at(ui, pos2(x + dx, r.top() + strip + 15.), Align2::CENTER_CENTER, text, bold(13.), TEXT);
     }
     for (i, line) in rows.iter().enumerate() {

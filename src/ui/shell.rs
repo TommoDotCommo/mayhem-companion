@@ -27,7 +27,7 @@ pub(super) enum Hit {
 }
 
 /// Every page, with the words people might look for it by. The number is the sub-page.
-const PAGES: [(&str, &str, Tab, usize); 14] = [
+const PAGES: [(&str, &str, Tab, usize); 13] = [
     ("Home", "live champion select in game", Tab::ChampSelect, 0),
     ("Champions", "tier list", Tab::Champions, 0),
     ("Augments", "tier list cards", Tab::Augments, 0),
@@ -36,11 +36,10 @@ const PAGES: [(&str, &str, Tab, usize); 14] = [
     ("Practice", "quiz trainer", Tab::History, 2),
     ("Challenges", "titles aram god goals", Tab::Challenges, 0),
     ("Patch changes", "rising falling", Tab::Changes, 0),
-    ("Build planner", "lab items", Tab::Lab, 0),
-    ("Presets", "lab saved builds share code", Tab::Lab, 1),
-    ("Collection", "lab pairs augment book", Tab::Lab, 2),
-    ("Records", "lab most damage kills", Tab::Lab, 3),
-    ("Augment odds", "lab chance rerolls", Tab::Lab, 4),
+    ("Build planner", "lab items", Tab::Lab, lab::PLANNER),
+    ("Presets", "lab saved builds share code", Tab::Lab, lab::PRESETS),
+    ("Augment odds", "lab chance rerolls", Tab::Lab, lab::ODDS),
+    ("Collection", "lab records best pairs augment book", Tab::Lab, lab::COLLECTION),
     ("Settings", "shortcuts hotkeys updates overlay badges", Tab::Settings, 0),
 ];
 
@@ -294,7 +293,7 @@ impl App {
                 self.tab = tab;
                 match tab {
                     Tab::Champions => self.selected = None,
-                    Tab::Lab => self.lab.page = sub,
+                    Tab::Lab => self.lab.show(sub),
                     Tab::History => self.results.show(sub),
                     _ => {}
                 }
@@ -436,6 +435,6 @@ mod tests {
         assert!(app.place() == (Tab::ChampSelect, None));
         settle(&mut app);
         assert!(app.shell.back.is_empty());
-        assert_eq!(app.search_for("odds"), vec![Hit::Page(Tab::Lab, 4)]);
+        assert_eq!(app.search_for("odds"), vec![Hit::Page(Tab::Lab, lab::ODDS)]);
     }
 }

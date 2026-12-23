@@ -1,22 +1,47 @@
 use super::*;
 use crate::{collection, combos, config::Plan};
 
+/// Where a search result leads.
+pub(super) const PLANNER: usize = 0;
+pub(super) const PRESETS: usize = 1;
+pub(super) const ODDS: usize = 2;
+pub(super) const COLLECTION: usize = 3;
+
 #[derive(Default)]
 pub(super) struct Lab {
     pub plan: Plan,
     odds: crate::odds::Scenario,
+    /// Unfold the rounds under the odds, once.
+    unfold: bool,
     pub query: String,
+    /// The planner's list: champions, items, augments or presets.
     pub category: usize,
     code: String,
     pub notice: String,
-    pub page: usize,
+    collection: bool,
     book_filter: String,
     missing: bool,
-    period: usize,
+    pub period: usize,
+    all_bests: bool,
     pub correction: String,
     pub keys: Option<Vec<String>>,
     pub wizard: usize,
     pub preview: Option<egui::TextureHandle>,
+}
+
+impl Lab {
+    pub fn show(&mut self, place: usize) {
+        self.collection = place == COLLECTION;
+        self.unfold = place == ODDS;
+        let list = match place {
+            PLANNER => 0,
+            PRESETS => 3,
+            ODDS => 2,
+            _ => return,
+        };
+        self.category = list;
+        self.query.clear();
+    }
 }
 
 fn rarity_of(meta: &Meta, id: u32) -> Option<usize> {
@@ -50,64 +75,51 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Lab").font(heavy(26.)));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let pages = [(0, "Planner"), (1, "Presets"), (2, "Collection"), (3, "Records"), (4, "Odds")];
-                    segmented(ui, &mut self.lab.page, &pages);
+                    segmented(ui, &mut self.lab.collection, &[(false, "Planner"), (true, "Collection")]);
                 });
             });
             ui.add_space(8.);
-            if self.lab.page == 0 {
+            if self.lab.collection {
+                page_scroll(ui, "collection", |ui| self.collection(ui, meta));
+            } else {
                 self.planner(ui, meta);
-                return;
             }
-            page_scroll(ui, &format!("lab-{}", self.lab.page), |ui| {
-                match self.lab.page {
-                    1 => self.presets(ui, meta),
-                    4 => self.odds(ui, meta),
-                    _ => self.collection(ui, meta),
-                }
-                ui.add_space(16.);
-            })
         });
         if before.0 != self.cfg.plans || before.1 != self.cfg.augment_goal {
             self.save_preferences();
         }
     }
 
+    /// Open a build in the planner, without what this patch doesn't have.
+    pub(super) fn open_plan(&mut self, meta: &Meta, mut plan: Plan) {
+        let all = plan.items.len() + plan.augments.len();
+        plan.items.retain(|id| meta.item_lut.contains_key(&id.to_string()));
+        plan.augments.retain(|id| meta.augs.contains_key(&id.to_string()));
+        let left = plan.items.len() + plan.augments.len();
+        if left < all {
+            self.lab.notice = format!("{left} of {all} items and augments are in this patch");
+        }
+        self.lab.plan = plan;
+        self.lab.collection = false;
+        self.tab = Tab::Lab;
+    }
+
+    /// How likely a match is to offer the plan's augments.
     fn odds(&mut self, ui: &mut Ui, meta: &Meta) {
+        if self.lab.unfold {
+            ui.scroll_to_cursor(Some(Align::Min));
+        }
+        section(ui, "Chance of being offered");
         let p = &self.lab.plan;
         let detail = self.data.champ_cached(p.champion);
         let targets = p.augments.clone();
         if targets.is_empty() {
-            empty_state(ui, "\u{e8b1}", "Which augments do you want?", "Pick up to four in the planner to see how likely a match is to offer them.");
-            ui.vertical_centered(|ui| {
-                ui.add_space(6.);
-                if primary(ui, "Choose augments").clicked() {
-                    self.lab.category = 2;
-                    self.lab.query.clear();
-                    self.lab.page = 0;
-                }
-            });
+            self.lab.unfold = false;
+            ui.colored_label(DIM, "Add augments to see how likely a match is to offer them.");
             return;
         }
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Chance of being offered").font(semi(15.)));
-            for id in &targets {
-                let (r, _) = ui.allocate_exact_size(vec2(30., 30.), Sense::hover());
-                let tex = self.images.get(ui.ctx(), &meta.aug_icon(*id).unwrap_or_default());
-                aug_token(ui, r, tex, rarity_of(meta, *id));
-                ui.label(combos::name(meta, *id));
-                ui.add_space(6.);
-            }
-            let scope = if p.champion == 0 { "on any champion".into() } else { format!("on {}", meta.champ_name(p.champion)) };
-            ui.colored_label(DIM, scope);
-            if link(ui, "Change").clicked() {
-                self.lab.page = 0;
-            }
-        });
         if p.champion != 0 && detail.is_none() {
-            let id = p.champion;
-            self.data.load_async(format!("champ{id}"), move |d| d.champ(id).map(|_| ()), repaint);
-            ui.spinner();
+            ui.spinner(); // the plan above loads it
             return;
         }
         let Some(odds) = self.data.rarity_cached() else {
@@ -134,37 +146,44 @@ impl App {
         let missing = goals.iter().sum::<usize>() != targets.len();
         let rows = if missing { None } else { s.project(&odds, pool, goals, true) };
         let base = if missing { None } else { s.project(&odds, pool, goals, false) };
-        ui.add_space(6.);
-        match rows.as_ref().zip(base) {
-            Some((rows, base)) => {
-                split(ui, 10., &vec![1.; rows.len()], |cols| {
-                    for (r, (ui, (row, base))) in cols.iter_mut().zip(rows.iter().zip(base)).enumerate() {
-                        card(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.spacing_mut().item_spacing.y = 2.;
-                            ui.colored_label(DIM, if r == 0 { "In round 1".into() } else { format!("By round {}", r + 1) });
-                            ui.label(RichText::new(pct(row.any)).font(heavy(28.)));
-                            ui.label(if targets.len() == 1 { "to see it" } else { "to see any of them" });
-                            ui.add_space(6.);
-                            if targets.len() > 1 {
-                                ui.label(RichText::new(format!("{} for all {}", chance(row.all), targets.len())).font(semi(14.)));
-                            }
-                            ui.colored_label(DIM, format!("{} without rerolls", chance(base.all)));
-                            ui.add_space(6.);
-                            let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 7.), Sense::hover());
-                            let mut x = bar.left();
-                            for (i, v) in row.rarity.iter().enumerate() {
-                                let w = bar.width() * *v as f32;
-                                ui.painter().rect_filled(Rect::from_min_size(pos2(x, bar.top()), vec2((w - 1.).max(0.), 7.)), 2., rgb(RARITIES[i].2));
-                                x += w;
-                            }
-                            let tip = RARITIES.iter().zip(row.rarity).map(|(r, v)| format!("{} {}", r.1, pct(v))).collect::<Vec<_>>();
-                            ui.interact(bar.expand(4.), ui.id().with("rarity-bar"), Sense::hover()).on_hover_text(tip.join("\n"));
-                        });
+        match rows.zip(base) {
+            Some((rows, base)) => card(ui, |ui| {
+                let w = ui.available_width();
+                ui.set_width(w);
+                let n = targets.len();
+                let mut lines: Vec<(String, Vec<String>)> = vec![];
+                if n > 1 {
+                    lines.push(("Any of them".into(), rows.iter().map(|r| chance(r.any)).collect()));
+                }
+                lines.push((if n > 1 { format!("All {n}") } else { "To see it".into() }, rows.iter().map(|r| chance(r.all)).collect()));
+                lines.push((if n > 1 { format!("All {n}, no rerolls") } else { "Without rerolls".into() }, base.iter().map(|r| chance(r.all)).collect()));
+                let first = (w * 0.27).min(150.);
+                let col = (w - first) / rows.len() as f32;
+                let (r, _) = ui.allocate_exact_size(vec2(w, 30. + 28. * lines.len() as f32 + 14.), Sense::hover());
+                let x = |c: usize| r.left() + first + col * c as f32;
+                for (c, row) in rows.iter().enumerate() {
+                    let head = if c == 0 { "Round 1".into() } else { format!("By round {}", c + 1) };
+                    clipped_text(ui, pos2(x(c), r.top()), &head, reg(13.), DIM, col - 6.);
+                    let bar = Rect::from_min_size(pos2(x(c), r.bottom() - 7.), vec2(col - 14., 7.));
+                    let mut left = bar.left();
+                    for (i, v) in row.rarity.iter().enumerate() {
+                        let w = bar.width() * *v as f32;
+                        ui.painter().rect_filled(Rect::from_min_size(pos2(left, bar.top()), vec2((w - 1.).max(0.), 7.)), 2., rgb(RARITIES[i].2));
+                        left += w;
                     }
-                });
-                ui.colored_label(FAINT, "The bar shows how likely each rarity is in that round: prismatic, gold, silver.");
-            }
+                    let tip = RARITIES.iter().zip(row.rarity).map(|(r, v)| format!("{} {}", r.1, pct(v))).collect::<Vec<_>>();
+                    ui.interact(bar.expand(4.), ui.id().with(("rarity-bar", c)), Sense::hover()).on_hover_text(tip.join("\n"));
+                }
+                for (i, (label, values)) in lines.iter().enumerate() {
+                    let y = r.top() + 24. + 28. * i as f32;
+                    clipped_text(ui, pos2(r.left(), y + 2.), label, reg(13.5), DIM, first - 8.);
+                    for (c, v) in values.iter().enumerate() {
+                        let (font, ink) = if i == 0 { (heavy(18.), TEXT) } else { (semi(14.), DIM) };
+                        clipped_text(ui, pos2(x(c), y + if i == 0 { 0. } else { 2. }), v, font, ink, col - 6.);
+                    }
+                }
+                clipped_text(ui, pos2(r.left(), r.bottom() - 13.), "Rarity", reg(13.5), DIM, first - 8.);
+            }),
             None if missing => {
                 ui.colored_label(WARN, "One of these augments is left out below, or has no games on this champion. Put it back or change champion.");
             }
@@ -173,42 +192,32 @@ impl App {
             }
         }
 
-        section_with(ui, "Your match", |ui| {
-            if ui.button("Reset").clicked() {
-                *s = Default::default();
-            }
-        });
-        ui.colored_label(DIM, "Mid-game, set the rarities you've already had: each round's odds depend on the one before.");
-        split(ui, 10., &[1.; 4], |cols| {
-            for (r, ui) in cols.iter_mut().enumerate() {
-                card(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    let mut played = r < s.rounds;
-                    if ui.add_enabled(r > 0, egui::Checkbox::new(&mut played, format!("Round {}", r + 1))).changed() {
-                        s.rounds = if played { r + 1 } else { r };
-                    }
-                    ui.add_enabled_ui(r < s.rounds, |ui| {
-                        let name = |k: Option<usize>| k.map_or("Rarity unknown", |i| RARITIES[i].1);
-                        let w = ui.available_width();
-                        dropdown(ui, "rarity", name(s.known[r]), w, |ui| {
-                            for k in [None, Some(0), Some(1), Some(2)] {
-                                ui.selectable_value(&mut s.known[r], k, name(k));
-                            }
-                        });
-                        ui.horizontal(|ui| {
+        egui::CollapsingHeader::new("Rounds and rerolls").open(std::mem::take(&mut self.lab.unfold).then_some(true)).show(ui, |ui| {
+            ui.colored_label(DIM, "In a match, set the rarities you've already had. Each round's odds depend on the one before.");
+            for r in 0..4 {
+                ui.push_id(r, |ui| {
+                    ui.horizontal(|ui| {
+                        let mut played = r < s.rounds;
+                        if ui.add_enabled(r > 0, egui::Checkbox::new(&mut played, format!("Round {}", r + 1))).changed() {
+                            s.rounds = if played { r + 1 } else { r };
+                        }
+                        ui.add_enabled_ui(r < s.rounds, |ui| {
+                            let name = |k: Option<usize>| k.map_or("Rarity unknown", |i| RARITIES[i].1);
+                            dropdown(ui, "rarity", name(s.known[r]), 142., |ui| {
+                                for k in [None, Some(0), Some(1), Some(2)] {
+                                    ui.selectable_value(&mut s.known[r], k, name(k));
+                                }
+                            });
                             ui.colored_label(DIM, "Rerolls");
-                            let options = [(0, "0"), (1, "1"), (2, "2"), (3, "3")];
-                            if w > 190. {
-                                segmented(ui, &mut s.rolls[r], &options);
-                            } else {
-                                ui.add(egui::DragValue::new(&mut s.rolls[r]).range(0..=3));
-                            }
+                            ui.add(egui::DragValue::new(&mut s.rolls[r]).range(0..=3)).on_hover_text("Drag, or click to type");
                         });
                     });
                 });
             }
+            if ui.button("Reset").clicked() {
+                *s = Default::default();
+            }
         });
-        ui.add_space(8.);
         ui.collapsing(format!("Cards in the pool: {} prismatic, {} gold, {} silver", pool[0], pool[1], pool[2]), |ui| {
             ui.colored_label(DIM, "Untick augments you've already been shown.");
             search_box(ui, &mut s.query, "Find an augment", 260.);
@@ -246,16 +255,24 @@ impl App {
             cols[0].set_height(h);
             self.catalogue(&mut cols[0], meta);
             let ui = &mut cols[1];
-            page_scroll(ui, "plan", |ui| self.plan(ui, meta));
+            page_scroll(ui, "plan", |ui| {
+                self.plan(ui, meta);
+                self.odds(ui, meta);
+                self.proven(ui, meta);
+                ui.add_space(16.);
+            });
         });
     }
 
     fn catalogue(&mut self, ui: &mut Ui, meta: &Meta) {
+        if segmented(ui, &mut self.lab.category, &[(0, "Champion"), (1, "Items"), (2, "Augments"), (3, "Presets")]) {
+            self.lab.query.clear();
+        }
+        if self.lab.category == 3 {
+            return self.presets(ui, meta);
+        }
         let lab = &mut self.lab;
         let p = &mut lab.plan;
-        if segmented(ui, &mut lab.category, &[(0, "Champion"), (1, "Items"), (2, "Augments")]) {
-            lab.query.clear();
-        }
         let w = ui.available_width();
         search_box(ui, &mut lab.query, "Search this patch", w);
         let q = norm(&lab.query);
@@ -408,10 +425,9 @@ impl App {
                     }
                 }
             });
-            let mut notes = crate::advisor::interactions(meta, p.champion, &p.augments, id, &p.items);
-            notes.retain(|n| !n.starts_with("Shared tags"));
+            let notes = in_words(&crate::advisor::interactions(meta, p.champion, &p.augments, id, &p.items));
             if !notes.is_empty() {
-                ui.label(RichText::new(in_words(&notes)).font(reg(13.)).color(DIM)).on_hover_text("Possible links. Check the exact trigger in game.");
+                ui.label(RichText::new(notes).font(reg(13.)).color(DIM)).on_hover_text("Possible links. Check the exact trigger in game.");
             }
         }
         for (k, v) in combos::tracker(meta, &p.augments, &[], detail.as_ref().map(|d| d.pool.as_slice()).unwrap_or_default()) {
@@ -419,12 +435,9 @@ impl App {
             let state = if state == "Possible" { "Possible pair" } else { "Completed pair" };
             ui.colored_label(DIM, format!("{state}: {v} ({})", kind.to_lowercase()));
         }
-        if collection::jackpot(meta, &p.augments) {
-            ui.colored_label(GOOD, "Jackpot: two or more completed pairs");
-        }
         if empty {
             ui.add_space(6.);
-            ui.colored_label(DIM, "Pick a champion, up to six items and up to four augments from the list. Click a slot to empty it.");
+            ui.colored_label(DIM, "Pick a champion, up to six items and up to four augments from the list, or open a preset. Click a slot to empty it.");
         }
         ui.add_space(12.);
         ui.horizontal_wrapped(|ui| {
@@ -445,9 +458,6 @@ impl App {
                 self.cfg.augment_goal = p.augments.clone();
                 lab.notice = "Now tracking these augments in game".into();
             }
-            if ui.add_enabled(!p.augments.is_empty(), egui::Button::new("Odds")).on_hover_text("How likely a match is to offer these").clicked() {
-                lab.page = 4;
-            }
             if ui.add_enabled(!empty, egui::Button::new("Copy code")).clicked() {
                 ui.ctx().copy_text(p.code());
                 lab.notice = "Copied the build code".into();
@@ -456,8 +466,12 @@ impl App {
                 *p = Plan::default();
             }
         });
-        if let (Some(detail), Some(dd)) = (&detail, dd.as_ref()) {
-            let paths = crate::advisor::paths(detail, meta, dd, &p.items, &p.augments);
+    }
+
+    fn proven(&mut self, ui: &mut Ui, meta: &Meta) {
+        let p = &mut self.lab.plan;
+        if let (Some(detail), Some(dd)) = (self.data.champ_cached(p.champion), self.data.items_cached()) {
+            let paths = crate::advisor::paths(&detail, meta, &dd, &p.items, &p.augments);
             if !paths.is_empty() {
                 section(ui, "Proven builds to compare");
             }
@@ -490,126 +504,58 @@ impl App {
                 });
             }
         }
-        ui.add_space(16.);
     }
 
     fn presets(&mut self, ui: &mut Ui, meta: &Meta) {
         ui.horizontal(|ui| {
-            field(ui, "code", &mut self.lab.code, "Paste a build code from a friend", 360., usize::MAX);
-            if ui.add_enabled(!self.lab.code.trim().is_empty(), egui::Button::new("Open code")).clicked() {
+            let w = ui.available_width() - 68.;
+            field(ui, "code", &mut self.lab.code, "Paste a build code from a friend", w, usize::MAX);
+            if ui.add_enabled(!self.lab.code.trim().is_empty(), egui::Button::new("Open")).clicked() {
                 match Plan::decode(&self.lab.code, meta) {
                     Ok(plan) => {
                         self.lab.plan = plan;
-                        self.lab.page = 0;
-                        self.lab.notice = "Opened in the planner. Save it to keep it.".into();
+                        self.lab.code.clear();
+                        self.lab.notice = "Opened the build. Save it to keep it.".into();
                     }
                     Err(e) => self.lab.notice = e,
                 }
             }
         });
-        if self.cfg.plans.is_empty() && self.cfg.saved_builds.is_empty() {
-            empty_state(ui, "\u{e74e}", "No presets yet", "Plan a build and give it a name to keep it here.");
-            ui.vertical_centered(|ui| {
-                ui.add_space(6.);
-                if primary(ui, "Open the planner").clicked() {
-                    self.lab.page = 0;
-                }
-            });
+        ui.add_space(4.);
+        if self.cfg.plans.is_empty() {
+            ui.colored_label(DIM, "No presets yet. Plan a build, give it a name and save it to keep it here. Builds you save from a match come here too.");
             return;
         }
-        ui.add_space(8.);
-        for (idx, p) in self.cfg.plans.clone().into_iter().enumerate() {
-            ui.push_id(idx, |ui| {
-                card(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        if let Some(c) = meta.champs.get(&p.champion.to_string()) {
-                            icon(ui, self.images.get(ui.ctx(), &c.image), 44., 7.);
-                        }
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 1.;
-                            ui.label(RichText::new(&p.name).font(heavy(18.)));
-                            let who = if p.champion == 0 { "Any champion" } else { meta.champ_name(p.champion) };
-                            ui.colored_label(DIM, if p.role.is_empty() { who.to_string() } else { format!("{who}, {}", p.role.to_lowercase()) });
-                        });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.button("Delete").clicked() {
-                                self.cfg.plans.remove(idx);
-                                self.lab.notice = format!("Deleted {}", p.name);
-                            }
-                            if ui.button("Copy code").clicked() {
-                                ui.ctx().copy_text(p.code());
-                                self.lab.notice = "Copied the build code".into();
-                            }
-                            if ui.add_enabled(!p.augments.is_empty(), egui::Button::new("Track")).on_hover_text("Follow these augments in game").clicked() {
-                                self.cfg.augment_goal = p.augments.clone();
-                                self.lab.notice = format!("Now tracking {}", p.name);
-                            }
-                            if ui.button("Edit").clicked() {
-                                self.lab.plan = p.clone();
-                                self.lab.page = 0;
-                            }
-                        });
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        for id in &p.augments {
-                            let (r, resp) = ui.allocate_exact_size(vec2(38., 38.), Sense::hover());
-                            aug_token(ui, r, self.images.get(ui.ctx(), &meta.aug_icon(*id).unwrap_or_default()), rarity_of(meta, *id));
-                            resp.on_hover_text(combos::name(meta, *id));
-                        }
-                        if !p.augments.is_empty() && !p.items.is_empty() {
-                            ui.add_space(8.);
-                        }
-                        for id in &p.items {
-                            icon(ui, self.images.get(ui.ctx(), &meta.item_icon(*id)), 36., 6.).on_hover_text(meta.item_name(*id));
-                        }
-                    });
-                })
-            });
-        }
-        if !self.cfg.saved_builds.is_empty() {
-            section(ui, "Saved from matches");
-            for (index, (champion, items)) in self.cfg.saved_builds.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    let name = meta.champ_name(*champion);
-                    ui.add_sized([130., CONTROL], egui::Label::new(RichText::new(name).font(semi(14.))).truncate());
-                    for id in items {
-                        icon(ui, self.images.get(ui.ctx(), &meta.item_icon(*id)), 32., 5.).on_hover_text(meta.item_name(*id));
-                    }
-                    if ui.button("Edit").clicked() {
-                        let known: Vec<_> =
-                            items.iter().copied().filter(|id| meta.item_lut.contains_key(&id.to_string())).take(6).collect();
-                        if known.len() < items.len() {
-                            self.lab.notice = format!("{} of {} items are in this patch's data", known.len(), items.len());
-                        }
-                        self.lab.plan =
-                            Plan { name: format!("{name} #{}", index + 1), champion: *champion, items: known, ..Default::default() };
-                        self.lab.page = 0;
-                    }
-                });
+        let (mut open, mut gone) = (None, None);
+        ScrollArea::vertical().id_salt("presets").auto_shrink([false, false]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.;
+            for (i, plan) in self.cfg.plans.iter().enumerate() {
+                let on = plan.name == self.lab.plan.name;
+                let (clicked, delete) = ui.push_id(i, |ui| preset_row(ui, &mut self.images, meta, plan, on, true)).inner;
+                open = clicked.then(|| plan.clone()).or(open.take());
+                gone = delete.then_some(i).or(gone);
             }
+        });
+        if let Some(plan) = open {
+            self.open_plan(meta, plan);
+        }
+        if let Some(i) = gone {
+            self.lab.notice = format!("Deleted {}", self.cfg.plans.remove(i).name);
         }
     }
 
     fn collection(&mut self, ui: &mut Ui, meta: &Meta) {
-        let records = self.lab.page == 3;
         let all = &self.history_records;
         let now = collection::now_ms();
         let periods = [(0, "All matches"), (1, "This session"), (2, "7 days"), (3, "30 days")];
         let mut save = false;
         ui.horizontal(|ui| {
-            if records {
-                segmented(ui, &mut self.lab.period, &periods);
-            } else {
-                search_box(ui, &mut self.lab.book_filter, "Find an augment", 240.);
-                segmented(ui, &mut self.lab.missing, &[(false, "All"), (true, "Missing")]);
-            }
+            segmented(ui, &mut self.lab.period, &periods);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 save = ui.add_enabled(!all.is_empty(), egui::Button::new("Save image")).on_hover_text("A card of these totals to share").clicked();
             });
         });
         let games = match self.lab.period {
-            _ if !records => all.as_slice(),
             1 => collection::session(all, now),
             n @ (2 | 3) => {
                 let age = if n == 2 { 7 } else { 30 };
@@ -623,11 +569,10 @@ impl App {
         let metrics = [
             ("Augments played", format!("{found} of {}", meta.augs.len()), Some(found as f64 / meta.augs.len().max(1) as f64), ""),
             ("Pairs completed", format!("{complete} of {}", book.pairs.len()), Some(complete as f64 / book.pairs.len().max(1) as f64), ""),
-            ("Jackpots", book.jackpots.to_string(), None, "Matches with two or more completed pairs"),
             ("Sets completed", book.sets.to_string(), None, "Matches where you picked everything in your tracked set of two or more"),
         ];
         ui.add_space(6.);
-        split(ui, 10., &[1.; 4], |cols| {
+        split(ui, 10., &[1.; 3], |cols| {
             for (ui, (label, value, frac, hint)) in cols.iter_mut().zip(&metrics) {
                 let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 80.), Sense::hover());
                 ui.painter().rect_filled(r, 10., PANEL);
@@ -644,110 +589,148 @@ impl App {
         if save {
             let mut lines = vec![collection::record(games)];
             lines.extend(metrics.iter().map(|(k, v, ..)| format!("{k}    {v}")));
-            let title = if records { periods[self.lab.period].1 } else { "My collection" };
+            let title = if self.lab.period > 0 { periods[self.lab.period].1 } else { "My collection" };
             self.lab.notice = collection::share(title, &lines).map(|p| format!("Saved {}", p.display())).unwrap_or_else(|e| e);
         }
         let mut go = None;
-        if records {
-            if games.is_empty() {
-                empty_state(ui, "\u{e735}", "No matches in this period", "Pick a longer period, or play one.");
-                return;
-            }
-            section_with(ui, "Best game on each champion", |ui| {
+        section_with(ui, "Your best on each champion", |ui| {
+            if !games.is_empty() {
                 ui.colored_label(DIM, collection::record(games));
-            });
-            let mut rows: Vec<_> = book.champions.iter().collect();
-            rows.sort_by_key(|(_, r)| std::cmp::Reverse(r.0));
-            ui.spacing_mut().item_spacing.y = 3.;
-            for (id, (damage, kills, assists)) in rows {
-                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 42.), Sense::click());
-                ui.painter().rect_filled(r, 8., if resp.hovered() { CARD_HI } else { PANEL });
-                let y = r.center().y;
-                let tex = self.images.get(ui.ctx(), &meta.champs.get(&id.to_string()).map(|c| c.image.clone()).unwrap_or_default());
-                paint_icon(ui, Rect::from_center_size(pos2(r.left() + 24., y), vec2(30., 30.)), tex, 6.);
-                clipped_text(ui, pos2(r.left() + 50., y - 10.), meta.champ_name(*id), semi(14.5), TEXT, r.width() * 0.4 - 60.);
-                for (at, value) in [
-                    (0.4, format!("{} damage", crate::facts::thousands(*damage))),
-                    (0.63, count(*kills, "kill")),
-                    (0.8, count(*assists, "assist")),
-                ] {
-                    text_at(ui, pos2(r.left() + r.width() * at, y), Align2::LEFT_CENTER, &value, reg(14.), TEXT);
-                }
-                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                    go = Some(shell::Hit::Champion(*id));
-                }
             }
-            if !book.rare.is_empty() {
-                section(ui, "Seen together only once");
-                ui.colored_label(DIM, "Groups of three or more augments you've had in just one match.");
-                for (ids, _) in &book.rare {
-                    ui.horizontal(|ui| {
-                        for id in ids {
-                            let (r, resp) = ui.allocate_exact_size(vec2(34., 34.), Sense::hover());
-                            aug_token(ui, r, self.images.get(ui.ctx(), &meta.aug_icon(*id).unwrap_or_default()), rarity_of(meta, *id));
-                            resp.on_hover_text(combos::name(meta, *id));
-                        }
-                        ui.add(egui::Label::new(ids.iter().map(|id| combos::name(meta, *id)).collect::<Vec<_>>().join(", ")).truncate());
-                    });
-                }
+        });
+        if games.is_empty() {
+            ui.colored_label(DIM, if self.lab.period > 0 { "No matches in this period." } else { "Your best damage, kills and assists appear here." });
+        }
+        let mut rows: Vec<_> = book.champions.iter().collect();
+        rows.sort_by_key(|(_, r)| std::cmp::Reverse(r.0));
+        ui.spacing_mut().item_spacing.y = 3.;
+        const FEW: usize = 5;
+        let many = rows.len();
+        if !self.lab.all_bests {
+            rows.truncate(FEW);
+        }
+        for (id, (damage, kills, assists)) in rows {
+            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 42.), Sense::click());
+            ui.painter().rect_filled(r, 8., if resp.hovered() { CARD_HI } else { PANEL });
+            let y = r.center().y;
+            let tex = self.images.get(ui.ctx(), &meta.champs.get(&id.to_string()).map(|c| c.image.clone()).unwrap_or_default());
+            paint_icon(ui, Rect::from_center_size(pos2(r.left() + 24., y), vec2(30., 30.)), tex, 6.);
+            clipped_text(ui, pos2(r.left() + 50., y - 10.), meta.champ_name(*id), semi(14.5), TEXT, r.width() * 0.4 - 60.);
+            for (at, value) in [
+                (0.4, format!("{} damage", crate::facts::thousands(*damage))),
+                (0.63, count(*kills, "kill")),
+                (0.8, count(*assists, "assist")),
+            ] {
+                text_at(ui, pos2(r.left() + r.width() * at, y), Align2::LEFT_CENTER, &value, reg(14.), TEXT);
             }
-        } else {
-            let q = norm(&self.lab.book_filter);
-            let show = |count: usize, name: &str| (count == 0 || !self.lab.missing) && norm(name).contains(&q);
-            let mut plan = None;
-            section(ui, "Pairs");
-            let pairs: Vec<_> = combos::catalog(meta)
-                .into_iter()
-                .map(|(a, b, kind)| (a, b, kind, book.pairs[&(a, b)], format!("{} + {}", combos::name(meta, a), combos::name(meta, b))))
-                .filter(|(.., count, label)| show(*count, label))
-                .collect();
-            champions::tiles(ui, &pairs, 300., 46., 6., |ui, r, (a, b, kind, done, label)| {
-                let resp = ui.interact(r, ui.id().with(("pair", a, b)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                ui.painter().rect_filled(r, 8., if resp.hovered() { CARD_HI } else { PANEL });
-                for (i, id) in [a, b].into_iter().enumerate() {
-                    let at = pos2(r.left() + 24. + 34. * i as f32, r.center().y);
-                    let tex = self.images.get(ui.ctx(), &meta.aug_icon(*id).unwrap_or_default());
-                    aug_token(ui, Rect::from_center_size(at, vec2(30., 30.)), tex, rarity_of(meta, *id).filter(|_| *done > 0));
-                }
-                let n = if *done > 0 { done.to_string() } else { String::new() };
-                let n = text_at(ui, pos2(r.right() - 14., r.center().y), Align2::RIGHT_CENTER, &n, semi(14.), GOOD);
-                let ink = if *done > 0 { TEXT } else { DIM };
-                clipped_text(ui, pos2(r.left() + 82., r.center().y - 9.), label, semi(13.), ink, n.left() - r.left() - 90.);
-                if resp.on_hover_text(format!("{label}\n{kind}\nCompleted in {}. Click to plan it.", count(*done as u64, "match"))).clicked() {
-                    plan = Some(Plan { name: kind.to_string(), augments: vec![*a, *b], ..Default::default() });
-                }
-            });
-            section(ui, "Augments");
-            let cards: Vec<_> = self
-                .aug_rows
-                .iter()
-                .map(|r| (r, book.cards.get(&r.id).copied().unwrap_or(0)))
-                .filter(|(r, n)| show(*n, &r.name))
-                .collect();
-            champions::tiles(ui, &cards, 190., 46., 6., |ui, r, (row, count)| {
-                let resp = ui.interact(r, ui.id().with(("book", row.id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                ui.painter().rect_filled(r, 8., if resp.hovered() { CARD_HI } else { PANEL });
-                let y = r.center().y;
-                let tex = self.images.get(ui.ctx(), &row.icon);
-                aug_token(ui, Rect::from_center_size(pos2(r.left() + 25., y), vec2(32., 32.)), tex, Some(row.rarity).filter(|_| *count > 0));
-                let n = if *count > 0 { count.to_string() } else { String::new() };
-                let n = text_at(ui, pos2(r.right() - 12., y), Align2::RIGHT_CENTER, &n, semi(14.), GOOD);
-                let ink = if *count > 0 { TEXT } else { DIM };
-                clipped_text(ui, pos2(r.left() + 50., y - 9.), &row.name, semi(13.), ink, n.left() - r.left() - 58.);
-                if resp.clicked() {
-                    go = Some(shell::Hit::Augment(row.id));
-                }
-            });
-            ui.colored_label(FAINT, "Numbers are how many of your matches each one was in.");
-            if let Some(plan) = plan {
-                self.lab.plan = plan;
-                self.lab.page = 0;
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                go = Some(shell::Hit::Champion(*id));
             }
         }
+        if many > FEW {
+            let label = if self.lab.all_bests { "Show fewer".into() } else { format!("Show all {many} champions") };
+            if link(ui, &label).clicked() {
+                self.lab.all_bests = !self.lab.all_bests;
+            }
+        }
+        let mut plan = None;
+        section_with(ui, "Pairs", |ui| {
+            segmented(ui, &mut self.lab.missing, &[(false, "All"), (true, "Missing")]);
+            search_box(ui, &mut self.lab.book_filter, "Find an augment", 220.);
+        });
+        let (q, missing) = (norm(&self.lab.book_filter), self.lab.missing);
+        let show = |count: usize, name: &str| (count == 0 || !missing) && norm(name).contains(&q);
+        let pairs: Vec<_> = combos::catalog(meta)
+            .into_iter()
+            .map(|(a, b, kind)| (a, b, kind, book.pairs[&(a, b)], format!("{} + {}", combos::name(meta, a), combos::name(meta, b))))
+            .filter(|(.., count, label)| show(*count, label))
+            .collect();
+        champions::tiles(ui, &pairs, 300., 46., 6., |ui, r, (a, b, kind, done, label)| {
+            let resp = ui.interact(r, ui.id().with(("pair", a, b)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            ui.painter().rect_filled(r, 8., if resp.hovered() { CARD_HI } else { PANEL });
+            for (i, id) in [a, b].into_iter().enumerate() {
+                let at = pos2(r.left() + 24. + 34. * i as f32, r.center().y);
+                let tex = self.images.get(ui.ctx(), &meta.aug_icon(*id).unwrap_or_default());
+                aug_token(ui, Rect::from_center_size(at, vec2(30., 30.)), tex, rarity_of(meta, *id).filter(|_| *done > 0));
+            }
+            let n = if *done > 0 { done.to_string() } else { String::new() };
+            let n = text_at(ui, pos2(r.right() - 14., r.center().y), Align2::RIGHT_CENTER, &n, semi(14.), GOOD);
+            let ink = if *done > 0 { TEXT } else { DIM };
+            clipped_text(ui, pos2(r.left() + 82., r.center().y - 9.), label, semi(13.), ink, n.left() - r.left() - 90.);
+            if resp.on_hover_text(format!("{label}\n{kind}\nCompleted in {}. Click to plan it.", count(*done as u64, "match"))).clicked() {
+                plan = Some(Plan { name: kind.to_string(), augments: vec![*a, *b], ..Default::default() });
+            }
+        });
+        section(ui, "Augments");
+        let cards: Vec<_> = self
+            .aug_rows
+            .iter()
+            .map(|r| (r, book.cards.get(&r.id).copied().unwrap_or(0)))
+            .filter(|(r, n)| show(*n, &r.name))
+            .collect();
+        champions::tiles(ui, &cards, 190., 46., 6., |ui, r, (row, count)| {
+            let resp = ui.interact(r, ui.id().with(("book", row.id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            ui.painter().rect_filled(r, 8., if resp.hovered() { CARD_HI } else { PANEL });
+            let y = r.center().y;
+            let tex = self.images.get(ui.ctx(), &row.icon);
+            aug_token(ui, Rect::from_center_size(pos2(r.left() + 25., y), vec2(32., 32.)), tex, Some(row.rarity).filter(|_| *count > 0));
+            let n = if *count > 0 { count.to_string() } else { String::new() };
+            let n = text_at(ui, pos2(r.right() - 12., y), Align2::RIGHT_CENTER, &n, semi(14.), GOOD);
+            let ink = if *count > 0 { TEXT } else { DIM };
+            clipped_text(ui, pos2(r.left() + 50., y - 9.), &row.name, semi(13.), ink, n.left() - r.left() - 58.);
+            if resp.clicked() {
+                go = Some(shell::Hit::Augment(row.id));
+            }
+        });
+        ui.colored_label(FAINT, "Numbers are how many of your matches each one was in.");
+        if let Some(plan) = plan {
+            self.open_plan(meta, plan);
+        }
+        ui.add_space(16.);
         if let Some(hit) = go {
             self.open_hit(hit);
         }
     }
+}
+
+/// A saved build: who it's for, its cards and its items. Returns whether it was clicked, and whether to delete it.
+pub(super) fn preset_row(ui: &mut Ui, images: &mut Images, meta: &Meta, p: &Plan, on: bool, delete: bool) -> (bool, bool) {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 6., 62.), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, &p.name));
+    ui.painter().rect_filled(r, 9., if on || resp.hovered() || resp.has_focus() { CARD_HI } else { PANEL });
+    let mut left = r.left() + 14.;
+    if let Some(c) = meta.champs.get(&p.champion.to_string()) {
+        paint_icon(ui, Rect::from_min_size(pos2(r.left() + 10., r.top() + 9.), vec2(44., 44.)), images.get(ui.ctx(), &c.image), 7.);
+        left += 50.;
+    }
+    let mut right = r.right() - 12.;
+    let mut gone = false;
+    if delete {
+        let at = Rect::from_center_size(pos2(r.right() - 20., r.center().y), vec2(28., 28.));
+        let bin = ui.interact(at, ui.id().with("delete"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        text_at(ui, at.center(), Align2::CENTER_CENTER, "\u{e74d}", symbol(14.), if bin.hovered() { BAD } else { FAINT });
+        gone = bin.on_hover_text("Delete this preset").clicked();
+        right = at.left() - 6.;
+    }
+    clipped_text(ui, pos2(left, r.top() + 8.), &p.name, semi(14.5), TEXT, right - left);
+    let mut x = left;
+    let y = r.top() + 43.;
+    for id in &p.augments {
+        let tex = images.get(ui.ctx(), &meta.aug_icon(*id).unwrap_or_default());
+        aug_token(ui, Rect::from_center_size(pos2(x + 11., y), vec2(22., 22.)), tex, rarity_of(meta, *id));
+        x += 25.;
+    }
+    x += if p.augments.is_empty() { 0. } else { 6. };
+    for id in &p.items {
+        paint_icon(ui, Rect::from_center_size(pos2(x + 11., y), vec2(22., 22.)), images.get(ui.ctx(), &meta.item_icon(*id)), 4.);
+        x += 25.;
+    }
+    let who = if p.champion == 0 { "Any champion" } else { meta.champ_name(p.champion) };
+    let who = if p.role.is_empty() { who.to_string() } else { format!("{who}, {}", p.role.to_lowercase()) };
+    let cards = p.augments.iter().map(|id| combos::name(meta, *id));
+    let all: Vec<_> = std::iter::once(who).chain(cards).chain(p.items.iter().map(|id| meta.item_name(*id))).collect();
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(all.join("\n"));
+    (resp.clicked() && !gone, gone)
 }
 
 /// Small chances aren't none.
@@ -755,22 +738,31 @@ fn chance(v: f64) -> String {
     if v > 0. && v < 0.001 { "Under 0.1%".into() } else { pct(v) }
 }
 
-/// How a card goes with the others, from the short notes that fit on a badge.
+/// What a card needs and may go with, from the short notes that fit on a badge. Known pairs are listed apart.
 fn in_words(notes: &[String]) -> String {
     let mut out: Vec<String> = vec![];
+    let mut known = false;
     for n in notes {
-        if let (Some(kind), Some(last)) = (n.strip_prefix("Pair / "), out.last_mut()) {
-            *last += &format!(" ({})", kind.to_lowercase());
-        } else if let Some(cards) = n.strip_prefix("Chain of ") {
-            out.push(format!("Links {cards}"));
-        } else {
-            out.push(match (n.strip_prefix("Pair? "), n.strip_prefix("Trigger? ")) {
-                (Some(card), _) => format!("May go with {card}"),
-                (_, Some(what)) if what.starts_with("Needs") => what.into(),
-                (_, Some(what)) => format!("Set off by: {what}"),
-                _ => n.replace("Pair with", "Goes with"),
-            });
+        if let Some(kind) = n.strip_prefix("Pair / ") {
+            if let Some(last) = out.last_mut().filter(|_| !known) {
+                *last += &format!(" ({})", kind.to_lowercase());
+            }
+            continue;
+        }
+        known = n.starts_with("Pair with ");
+        match (n.strip_prefix("Pair? "), n.strip_prefix("Trigger? ")) {
+            _ if known => {}
+            (Some(card), _) => out.push(format!("May go with {card}")),
+            (_, Some(what)) if what.starts_with("Needs") => out.push(what.into()),
+            (_, Some(what)) => out.push(format!("Set off by: {what}")),
+            _ => out.push(n.clone()),
         }
     }
     out.join(". ")
+}
+
+#[test]
+fn notes_read_as_a_sentence_and_leave_known_pairs_out() {
+    let notes = ["Needs Heartsteel", "Pair with Firebrand", "Pair / On-hit", "Pair? Tap Dancer", "Pair / Crit"].map(String::from);
+    assert_eq!(in_words(&notes), "Needs Heartsteel. May go with Tap Dancer (crit)");
 }

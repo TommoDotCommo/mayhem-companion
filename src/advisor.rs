@@ -198,8 +198,7 @@ fn supplies(source: &AugInfo, target: &AugInfo) -> Option<&'static str> {
     }
 }
 
-/// Describe the connected component containing the candidate, including indirect links.
-/// Only the explicit catalogue contributes to collection milestones.
+/// What a card needs, and which of your picks it may go with.
 pub fn interactions(meta: &Meta, champion: u32, picks: &[u32], candidate: u32, owned: &[u32]) -> Vec<String> {
     let Some(a) = meta.augs.get(&candidate.to_string()) else { return vec![] };
     let mut notes = vec![];
@@ -222,41 +221,15 @@ pub fn interactions(meta: &Meta, champion: u32, picks: &[u32], candidate: u32, o
         notes.push(format!("Trigger? {trigger}"));
     }
     let catalog = crate::combos::catalog(meta);
-    let mut linked = vec![candidate];
-    let mut shared = 0;
-    let mut i = 0;
-    while i < linked.len() {
-        let from = linked[i];
-        let source = &meta.augs[&from.to_string()];
-        for &id in picks {
-            if linked.contains(&id) {
-                continue;
-            }
-            let Some(other) = meta.augs.get(&id.to_string()) else { continue };
-            let known = catalog.iter().find(|&&(x, y, _)| (x, y) == (from, id) || (x, y) == (id, from));
-            let kind = known.map(|t| t.2).or_else(|| supplies(source, other)).or_else(|| supplies(other, source));
-            if let Some(kind) = kind {
-                linked.push(id);
-                if i == 0 {
-                    let label = if known.is_some() { "Pair with" } else { "Pair?" };
-                    notes.push(format!("{label} {}", other.name_en));
-                    notes.push(format!("Pair / {kind}"));
-                }
-            } else if i == 0
-                && a.cats
-                    .iter()
-                    .any(|c| matches!(c.as_str(), "ap" | "ad" | "crit" | "support" | "tank" | "cd") && other.cats.contains(c))
-            {
-                shared += 1;
-            }
+    let mut seen = vec![candidate];
+    for &id in picks {
+        let Some(other) = meta.augs.get(&id.to_string()).filter(|_| !seen.contains(&id)) else { continue };
+        seen.push(id);
+        let known = catalog.iter().find(|&&(x, y, _)| (x, y) == (candidate, id) || (x, y) == (id, candidate));
+        if let Some(kind) = known.map(|t| t.2).or_else(|| supplies(a, other)).or_else(|| supplies(other, a)) {
+            notes.push(format!("{} {}", if known.is_some() { "Pair with" } else { "Pair?" }, other.name_en));
+            notes.push(format!("Pair / {kind}"));
         }
-        i += 1;
-    }
-    if linked.len() > 2 {
-        notes.insert(0, format!("Chain of {} cards", linked.len()));
-    }
-    if linked.len() == 1 && shared > 0 {
-        notes.push(format!("Shared tags ×{shared}"));
     }
     notes
 }
@@ -574,13 +547,14 @@ mod tests {
         assert_eq!(requirements("Wooglet's Witchcap").len(), 2);
     }
     #[test]
-    fn chains_connect_indirect_cards_and_ignore_duplicates() {
+    fn notes_name_each_pair_once() {
         let mut m = Meta::default();
         for (id, name) in [(1, "Recursion"), (2, "With Haste"), (3, "Eureka"), (4, "Infinite Recursion"), (5, "Cruelty")] {
             m.augs.entry(id.to_string()).or_default().name_en = name.into();
         }
         m.champs.entry("22".into()).or_default().name_en = "Ashe".into();
-        assert_eq!(interactions(&m, 22, &[2, 3, 4, 4], 1, &[])[0], "Chain of 4 cards");
+        assert_eq!(interactions(&m, 22, &[2, 3, 4, 2], 1, &[])[0], "Pair with With Haste");
+        assert_eq!(interactions(&m, 22, &[2, 3, 4, 2], 1, &[]).len(), 2);
         assert!(interactions(&m, 22, &[3, 4], 1, &[]).is_empty());
         assert!(interactions(&m, 22, &[], 5, &[])[0].contains("R stun"));
     }

@@ -156,12 +156,14 @@ impl App {
             ui.collapsing("Save someone's build", |ui| {
                 for entry in &g.builds {
                     let (cid, ids) = entry;
-                    let saved = self.cfg.saved_builds.contains(entry);
+                    let items: Vec<_> = ids.iter().copied().filter(|id| meta.item_lut.contains_key(&id.to_string())).take(6).collect();
+                    let saved = self.cfg.plans.iter().any(|p| p.champion == *cid && p.items == items);
                     ui.horizontal(|ui| {
-                        if ui.add_enabled(!saved, egui::Button::new(if saved { "Saved" } else { "Save" })).clicked() {
-                            self.cfg.saved_builds.push(entry.clone());
+                        if ui.add_enabled(!saved && !items.is_empty(), egui::Button::new(if saved { "Saved" } else { "Save" })).clicked() {
+                            let name = format!("{} build", meta.champ_name(*cid));
+                            let name = self.cfg.keep(crate::config::Plan { name, champion: *cid, items, ..Default::default() });
                             self.save_preferences();
-                            self.notify(format!("Saved this {} build", meta.champ_name(*cid)));
+                            self.notify(format!("Saved to your presets as {name}"));
                         }
                         ui.label(RichText::new(meta.champ_name(*cid)).font(semi(14.)));
                         ui.spacing_mut().item_spacing.x = 4.;
@@ -330,9 +332,6 @@ impl App {
         let challenges = self.challenges.clone();
         let tracked = self.tracked_challenge.filter(|_| self.cfg.show_champion_challenges);
         let levels = self.shared.read().unwrap().mastery.clone();
-        if self.cfg.bench_mode.is_empty() {
-            self.cfg.bench_mode = if self.cfg.personal_bench { "Balanced" } else { "Team" }.into();
-        }
         // A swap keeps the same five champions, so only your own record and mastery change.
         let comfort = |cid: u32| {
             let mut p = Recommendation::default();
@@ -352,9 +351,6 @@ impl App {
             let role = |p: &&crate::config::Plan| p.champion == 0 && meta.champs.get(&cid.to_string()).is_some_and(|c| c.tags.contains(&p.role));
             let presets = cfg.plans.iter().filter(|p| p.champion == cid || role(p)).count();
             r.score = match cfg.bench_mode.as_str() {
-                "Meta" => r.base,
-                "Team" => r.score,
-                "Personal" => personal.score,
                 "Challenges" => missing as f64,
                 "Fun" => (if fav { 5. } else { 0. }) + presets.min(4) as f64,
                 _ => cfg.bench_weights[0] * r.base + cfg.bench_weights[1] * (r.synergy + r.composition) + cfg.bench_weights[2] * personal.score,
@@ -426,10 +422,7 @@ impl App {
                     ui.add_space(8.);
                     dropdown(ui, "bench-mode", &format!("Rank: {}", before.0.to_lowercase()), 172., |ui| {
                         for (mode, hint) in [
-                            ("Balanced", "Team fit plus your results and mastery"),
-                            ("Meta", "Champion strength this patch"),
-                            ("Team", "Strength, pairings and roles with your team"),
-                            ("Personal", "Your own results and mastery"),
+                            ("Balanced", "Champion strength, team fit, and your own results and mastery"),
                             ("Challenges", "Unfinished champion goals"),
                             ("Fun", "Favourites and champions you have presets for"),
                         ] {
@@ -461,7 +454,7 @@ impl App {
             ui.label(RichText::new("Green is a better fit than your pick. Click a champion to swap.").font(reg(12.5)).color(FAINT));
             if self.cfg.bench_mode == "Balanced" {
                 ui.collapsing("Adjust the balance", |ui| {
-                    for (i, k) in ["Meta", "Team", "Personal"].iter().enumerate() {
+                    for (i, k) in ["Strength", "Team fit", "Your record"].iter().enumerate() {
                         ui.add(egui::Slider::new(&mut self.cfg.bench_weights[i], 0.0..=2.0).text(*k).suffix("×"));
                     }
                     if ui.button("Reset").clicked() {

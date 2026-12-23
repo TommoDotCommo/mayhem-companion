@@ -1271,9 +1271,6 @@ impl Engine {
             let at = usize::from(advice.first().is_some_and(|a| a.0 == NEXT_BUY));
             advice.splice(at..at, self.share_squad(round, journal.picked().collect(), m));
         }
-        if meta.as_ref().is_some_and(|m| crate::collection::jackpot(m, &journal.picked().collect::<Vec<_>>())) {
-            advice.insert(0, ("Jackpot".into(), "Two or more inferred pairs".into()));
-        }
         let new_state = GameState {
             advice,
             builds,
