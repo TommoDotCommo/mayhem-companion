@@ -34,6 +34,13 @@ pub struct Word {
     pub h: f32,
 }
 
+/// Whether four timers on the scoreboard are the usual ones: evenly spaced, and just right of the middle.
+fn usual_four(x: [f32; 4], cx: f32) -> bool {
+    let gap = (x[3] - x[0]) / 3.0;
+    let even = x.windows(2).all(|p| (p[1] - p[0] - gap).abs() < gap * 0.2);
+    even && ((x[0] + x[3]) / 2.0 - cx - 0.3 * gap).abs() < gap * 0.5
+}
+
 /// "1:33" / "1.33" / "0:07" -> seconds.
 pub fn parse_clock(text: &str) -> Option<u32> {
     let t = text.trim().trim_end_matches(|c: char| !c.is_ascii_digit());
@@ -48,6 +55,17 @@ pub fn parse_clock(text: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::parse_clock;
+    #[test]
+    fn only_the_usual_four_relics_set_the_layout() {
+        use super::usual_four;
+        // slots 63 apart around a point 20 right of the middle, as measured
+        let six = |i: i32| 1280. + 20. + 63. * (i as f32 - 2.5);
+        assert!(usual_four([1, 2, 3, 4].map(six), 1280.));
+        for others in [[0, 1, 2, 3], [2, 3, 4, 5], [0, 1, 4, 5], [0, 2, 3, 4], [1, 2, 3, 5]] {
+            assert!(!usual_four(others.map(six), 1280.), "{others:?}");
+        }
+    }
+
     #[test]
     fn shard_offer_uses_only_matching_values() {
         use super::*;
@@ -861,7 +879,8 @@ impl Scanner {
         }
         let th = row.iter().map(|t| t.2).fold(0.0, f32::max);
         let key = Layout::key(self.reader.screen);
-        if row.len() == 4 {
+        // Café Cuties adds a relic in each base: four of six timers aren't where the usual four are
+        if row.len() == 4 && usual_four([0, 1, 2, 3].map(|i| row[i].0), cx) {
             let gap = (row[3].0 - row[0].0) / 3.0;
             if self.relic_spacing.map(|s| (s - gap).abs() > 2.0).unwrap_or(true) {
                 self.relic_spacing = Some(gap);
