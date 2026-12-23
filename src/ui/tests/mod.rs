@@ -28,8 +28,15 @@ const SIZES: [(f32, f32, f32); 7] =
 fn home() -> &'static PathBuf {
     static HOME: OnceLock<PathBuf> = OnceLock::new();
     HOME.get_or_init(|| {
-        let dir = std::env::temp_dir().join(format!("mayhem-window-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        const NAME: &str = "mayhem-window-test-";
+        let dir = std::env::temp_dir().join(format!("{NAME}{}", std::process::id()));
+        // nothing runs after the last test, so each run clears up after the ones before it
+        for old in std::fs::read_dir(std::env::temp_dir()).unwrap().flatten() {
+            let done = old.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|t| t.as_secs() > 3_600));
+            if old.path() == dir || done && old.file_name().to_string_lossy().starts_with(NAME) {
+                let _ = std::fs::remove_dir_all(old.path());
+            }
+        }
         made_up::write(&dir);
         OTHER_DIR.set(dir.clone()).expect("nothing else moves the data folder");
         dir
