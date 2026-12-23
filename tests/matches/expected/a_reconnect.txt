@@ -1,0 +1,22 @@
+  0:00  client: PUT /lol-item-sets/v1/item-sets/1/sets
+  0:00  client: PATCH /lol-champ-select/v1/session/my-selection
+  0:04  matchup: 50.5%
+  0:06  panel: closed
+  0:20  next buy: Luden's Echo
+  1:55  voice: Both outer relics in ten seconds.
+  2:40  voice: Two relics in ten seconds.
+  2:50  next buy: Sorcerer's Shoes
+  5:01  relic: 1 taken
+  5:20  next buy: Shadowflame
+  5:21  cards: Goliath B (7/12) Reroll, Omni Soul B (10/12) Reroll, Tap Dancer A (6/12) Keep
+  5:22  call: Push: 2 enemies down, first back in 22 s
+  5:22  voice: Keep Tap Dancer, on the right. Reroll the others.
+  5:26  cards: none
+  5:26  voice: Push. Three enemies down. The outer turret is next.
+  5:28  call: over
+  5:30  panel: closed
+  5:55  panel: closed
+  6:00  call: Push: 2 enemies down, first back in 23 s
+  6:00  voice: Push. Two enemies down. The outer turret is next.
+  6:18  call: over
+  6:20  voice: Your outer relic in ten seconds.

@@ -1,0 +1,28 @@
+  0:00  client: PUT /lol-item-sets/v1/item-sets/1/sets
+  0:00  client: PATCH /lol-champ-select/v1/session/my-selection
+  0:04  matchup: 50.5%
+  0:06  panel: closed
+  0:20  next buy: Luden's Echo
+  0:28  cards: Erosion D (11/12) Reroll, Typhoon S (2/12) Keep, Homeguard D (9/12) Reroll
+  0:29  voice: Keep Typhoon, in the middle. Reroll the others.
+  0:35  picked: round 1: Typhoon
+  0:35  cards: none
+  1:55  voice: Both outer relics in ten seconds.
+  2:40  voice: Two relics in ten seconds.
+  2:50  next buy: Sorcerer's Shoes
+  2:51  relic: 1 taken
+  3:42  call: Push: 2 enemies down, first back in 28 s
+  3:42  voice: Push. Two enemies down. The outer turret is next.
+  4:30  panel: closed
+  4:30  matchup: 50.5%
+  4:30  next buy: Sorcerer's Shoes
+  5:11  relic: 2 taken
+  5:20  next buy: Shadowflame
+  5:21  call: Push: 2 enemies down, first back in 24 s
+  5:21  voice: Push. Two enemies down. The outer turret is next.
+  5:30  cards: Goliath B (7/12) Reroll, Omni Soul B (10/12) Reroll, Tap Dancer A (6/12) Keep
+  5:31  voice: Keep Tap Dancer, on the right. Reroll the others.
+  5:40  call: over
+  5:42  picked: round 2: Goliath
+  5:42  cards: none
+  6:21  cards: none

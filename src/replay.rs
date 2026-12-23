@@ -35,6 +35,13 @@ fn stamp(ms: u32) -> String {
 /// Returns the report and whether every decision matched.
 pub fn run(path: &Path) -> Result<(String, bool), String> {
     let real = std::time::Instant::now();
+    // the clock waits for every thread, so one that's gone would leave the rest waiting forever
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |why| {
+        log::error!("{why}");
+        usual(why);
+        std::process::exit(2);
+    }));
     // first pass: files, replies and decisions
     let mut reader = Reader::open(path)?;
     reader.skip_pictures = true;

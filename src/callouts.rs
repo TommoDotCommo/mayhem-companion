@@ -165,7 +165,7 @@ fn card_line(cards: &[(u32, &str, Option<&Verdict>)]) -> Option<String> {
 fn call_line(c: &Call) -> String {
     let n = ["", "One", "Two", "Three", "Four", "Five"][c.down.min(5) as usize];
     match (&c.target, c.push) {
-        (Some(target), _) => format!("Push. {n} enemies down. The {target} is next."),
+        (Some(target), _) => format!("Push. {n} enemies down. The {target} {} next.", if target.ends_with('s') { "are" } else { "is" }),
         (None, true) => format!("Push. {n} enemies down."),
         (None, false) if c.down == 4 => "Back off. You're the last one alive.".into(),
         (None, false) => format!("Back off. {n} of your team are down."),
@@ -242,6 +242,8 @@ mod tests {
         let mut c = Caller::default();
         let m = Moment { call: Some(&push), ..Default::default() };
         assert_eq!(heard(&mut c, 0., &m), ["Push. Three enemies down. The inhibitor turret is next."]);
+        let ending = Call { target: Some("Nexus turrets".into()), ..push.clone() };
+        assert_eq!(call_line(&ending), "Push. Three enemies down. The Nexus turrets are next.");
         assert!(heard(&mut c, 1., &Moment::default()).is_empty());
         assert!(heard(&mut c, 3., &m).is_empty());
         assert_eq!(heard(&mut c, 4., &Moment { call: Some(&back), ..Default::default() }), ["Back off. You're the last one alive."]);

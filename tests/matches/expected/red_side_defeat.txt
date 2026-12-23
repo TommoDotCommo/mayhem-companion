@@ -1,0 +1,27 @@
+  0:00  client: PUT /lol-item-sets/v1/item-sets/1/sets
+  0:00  client: PATCH /lol-champ-select/v1/session/my-selection
+  0:04  matchup: 48.0%
+  0:06  panel: closed
+  0:20  next buy: Luden's Echo
+  0:28  cards: Eureka S+ (2/12) Keep, Mad Scientist A (5/12) Reroll, Symphony of War B (8/12) Reroll
+  0:29  voice: Keep Eureka, on the left. Reroll the others.
+  0:40  picked: round 1: Mad Scientist
+  0:40  cards: none
+  1:55  voice: Both outer relics in ten seconds.
+  2:31  relic: 2 taken
+  2:40  voice: Two relics in ten seconds.
+  2:50  next buy: Sorcerer's Shoes
+  3:31  relic: 3 taken
+  3:40  death: dead
+  3:40  voice: You can buy Sorcerer's Shoes.
+  3:51  voice: Your outer relic in ten seconds.
+  3:55  death: alive
+  4:30  cards: Shrink Ray C (9/12) Skip, Terror D (10/12) Skip, Soul Siphon S+ (1/12) Take
+  4:31  voice: Take Soul Siphon, on the right.
+  4:42  picked: round 2: Soul Siphon
+  4:42  cards: none
+  4:50  voice: Your inner relic in ten seconds.
+  5:20  next buy: Shadowflame
+  6:41  death: dead
+  6:41  voice: You can buy Shadowflame.
+  7:06  death: alive

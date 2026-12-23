@@ -30,6 +30,9 @@ flate2 = "1"
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["ico"] }
 
+[target.'cfg(windows)'.dev-dependencies]
+ab_glyph = "0.2"
+
 [build-dependencies]
 embed-resource = "2.5"
 

@@ -881,14 +881,21 @@ impl Scanner {
             log::info!("relic timers found at y={y}");
         }
         // which slot is each token in? slots sit at centre ± 0.5 and ± 1.5 spacings
+        // until all four have been seen at once, go by where they were in measured matches
         let s = self.relic_spacing.unwrap_or(th * 4.6);
-        let mid = self.relic_mid.unwrap_or(cx);
+        let mid = self.relic_mid.unwrap_or(cx + 0.3 * s);
         let slots = [mid - 1.5 * s, mid - 0.5 * s, mid + 0.5 * s, mid + 1.5 * s];
         let mut seen = [None; 4];
+        // a countdown that lost its colon or fits no slot: then an empty slot may only look empty
+        let garbled = |w: &&Word| parse_clock(&w.text).is_none() && w.text.contains(|c: char| c.is_ascii_digit());
+        let beside = |w: &&Word| (w.y - y).abs() < th && (w.x + w.w / 2.0 - mid).abs() < 2.0 * s;
+        let mut unplaced = lines.iter().flatten().filter(|w| !own(w)).any(|w| garbled(&w) && beside(&w));
         for t in &row {
             let (k, d) = slots.iter().enumerate().map(|(k, sx)| (k, (t.0 - sx).abs())).min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
             if d < s * 0.45 {
                 seen[k] = Some(t.3);
+            } else {
+                unplaced = true;
             }
         }
         let mut guard = relics.lock().unwrap();
@@ -900,7 +907,9 @@ impl Scanner {
         let mut learned = false;
         for k in 0..4 {
             let Some(secs) = seen[k] else {
-                self.tracker.board_blank(k, now, &mut c.ready_at, &mut c.margin);
+                if !unplaced {
+                    self.tracker.board_blank(k, now, &mut c.ready_at, &mut c.margin);
+                }
                 continue;
             };
             let exact = now + secs as f64 + 0.5;
