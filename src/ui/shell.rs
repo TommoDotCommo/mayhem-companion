@@ -9,13 +9,13 @@ pub(super) type Place = (Tab, Option<u32>);
 pub(super) struct Shell {
     back: Vec<Place>,
     here: Option<Place>,
-    finder: Option<Finder>,
+    pub(super) finder: Option<Finder>,
     toast: Option<(String, Instant)>,
 }
 
 #[derive(Default)]
-struct Finder {
-    query: String,
+pub(super) struct Finder {
+    pub(super) query: String,
     at: usize,
 }
 

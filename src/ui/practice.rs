@@ -5,15 +5,15 @@ use crate::history::{self, Group};
 
 #[derive(Default)]
 pub(super) struct Practice {
-    question: Option<Question>,
-    answer: Option<u32>,
+    pub(super) question: Option<Question>,
+    pub(super) answer: Option<u32>,
     /// How many saved offers have been asked; made-up ones follow.
     asked: usize,
     /// Champion for the next made-up offer, while its data loads.
     next_champion: Option<u32>,
     right: usize,
     total: usize,
-    dice: Option<Dice>,
+    pub(super) dice: Option<Dice>,
 }
 
 impl App {
@@ -118,7 +118,8 @@ impl App {
                     y + h
                 };
                 let y = center(ui, art.bottom() + 10., info.name_en.clone(), heavy(20.), ink, 2);
-                center(ui, y + 6., clean_desc(&info.desc_en), reg(13.), DIM, 5);
+                let rows = ((r.bottom() - 46. - y - 6.) / 17.).max(1.) as usize; // the answer goes underneath
+                center(ui, y + 6., clean_desc(&info.desc_en), reg(13.), DIM, rows);
                 if answer.is_some() {
                     let color = if right { GOOD } else if wrong { BAD } else { DIM };
                     let took = if q.took == Some(*id) { ", you took it" } else { "" };
@@ -145,7 +146,7 @@ impl App {
                     ("Right, that's the strongest of the three.".to_string(), GOOD)
                 } else {
                     let behind = place(a).saturating_sub(place(best));
-                    (format!("{} is stronger here, by {behind} places.", crate::combos::name(meta, best)), WARN)
+                    (format!("{} is stronger here, by {}.", crate::combos::name(meta, best), count(behind as u64, "place")), WARN)
                 };
                 ui.label(RichText::new(text).font(semi(15.)).color(color));
             });

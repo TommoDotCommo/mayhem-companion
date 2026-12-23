@@ -383,7 +383,14 @@ pub fn clean_desc(desc: &str) -> String {
         match ch {
             '<' => in_tag = true,
             '>' if in_tag => in_tag = false,
-            _ if !in_tag => out.push(ch),
+            _ if !in_tag => {
+                // line breaks go with the tags: "5 seconds.Next line"
+                let mut back = out.chars().rev();
+                if ch.is_uppercase() && back.next() == Some('.') && back.next().is_some_and(|c| c.is_lowercase() || c == ')') {
+                    out.push(' ');
+                }
+                out.push(ch);
+            }
             _ => {}
         }
     }
@@ -599,5 +606,6 @@ mod tests {
     #[test]
     fn desc() {
         assert_eq!(clean_desc("Gain [數值] <b>bonus</b> damage"), "Gain X bonus damage");
+        assert_eq!(clean_desc("Heal every 5 seconds.<br>Undaunted: 1.5 s, U.S."), "Heal every 5 seconds. Undaunted: 1.5 s, U.S.");
     }
 }

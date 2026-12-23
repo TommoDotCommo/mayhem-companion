@@ -5,7 +5,7 @@
   0:52  relic: 1 taken
   1:01  cards: Goliath B (7/12) Reroll, Omni Soul B (10/12) Reroll, Tap Dancer A (6/12) Keep
   1:02  voice: Keep Tap Dancer, on the right. Reroll the others.
-  1:09  picked: round 1: Tap Dancer
+  1:09  picked: round 3: Tap Dancer
   1:09  cards: none
   1:21  death: dead
   1:41  death: alive

@@ -1051,7 +1051,7 @@ impl Engine {
             let saved = self.fights_file.as_deref().and_then(crate::fights::Log::load);
             self.fights = saved.filter(|l| (l.start - start).abs() < 30.).unwrap_or_else(|| crate::fights::Log::new(start));
             let mut c = self.scan.lock().unwrap();
-            c.journal = crate::state::load_picks(start).unwrap_or_else(|| advisor::Journal { start, ..Default::default() });
+            c.journal = crate::state::load_picks(start).unwrap_or_else(|| advisor::Journal { start, late: game_time > 30., ..Default::default() });
             c.review_path = review;
         }
         if self.fights.observe(&v) {
@@ -1102,7 +1102,7 @@ impl Engine {
                 (p, false)
             }
         });
-        let (round, scan_error) = {
+        let (round, next_up, scan_error) = {
             let mut c = self.scan.lock().unwrap();
             if let Some(chance) = self.matchup.as_ref().and_then(|m| m.chance).filter(|_| c.journal.chance.is_none()) {
                 c.journal.chance = Some(chance);
@@ -1118,7 +1118,7 @@ impl Engine {
             if let Some((p, _)) = &profile {
                 c.build = p.clone();
             }
-            (c.round(), c.error.clone())
+            (c.round(), c.next_up(&self.cfg.augment_levels), c.error.clone())
         };
         if let Some((p, expected)) = &profile {
             if self.build.as_ref() != Some(p) {
@@ -1280,6 +1280,7 @@ impl Engine {
             champ: self.game_champ,
             level,
             round,
+            next_up,
             dead,
             build: match (&profile, &meta) {
                 (Some((p, _)), Some(m)) => p.labels(m),
@@ -1502,6 +1503,7 @@ impl Engine {
             champ: Some(cid),
             level: 11,
             round,
+            next_up: format!("Augment {round} is next"),
             dead: true,
             build: build.labels(&meta),
             build_expected: true,

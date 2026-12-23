@@ -25,6 +25,11 @@ pub(super) fn games(n: f64) -> String {
     }
 }
 
+/// "1 game", "28.1k games".
+pub(super) fn in_games(n: f64) -> String {
+    if n.round() == 1. { "1 game".into() } else { format!("{} games", games(n)) }
+}
+
 impl App {
     pub(super) fn dashboard(&mut self, ctx: &egui::Context, meta: &Meta, last: Option<u32>) {
         self.load_history(true);
@@ -78,7 +83,7 @@ impl App {
         text_at(ui, pos2(r.left() + 25., r.top() + 80.), Align2::LEFT_CENTER, line, reg(14.5), TEXT);
         let mut patch = format!("Patch {}", meta.patch_prefix);
         if meta.patch_changes.current_games > 0. {
-            patch += &format!(", {} games so far", games(meta.patch_changes.current_games));
+            patch += &format!(", {} so far", in_games(meta.patch_changes.current_games));
         }
         text_at(ui, pos2(r.left() + 25., r.top() + 101.), Align2::LEFT_CENTER, &patch, reg(13.), DIM);
     }
@@ -156,7 +161,7 @@ impl App {
             let tiles = Rect::from_min_size(r.min + vec2(16., 56.), vec2(r.width() - 32., 28.));
             report = report.or(form_tiles(ui, tiles, &recent[..recent.len().min(10)], Some(meta)));
             let session = crate::collection::record(crate::collection::session(&self.history_records, crate::collection::now_ms()));
-            clipped_text(ui, r.min + vec2(16., 95.), &format!("This session: {}", tidy(&session.to_lowercase())), reg(13.), DIM, r.width() - 32.);
+            clipped_text(ui, r.min + vec2(16., 95.), &format!("This session: {session}"), reg(13.), DIM, r.width() - 32.);
         });
         if let Some(id) = report {
             self.open_report(id);

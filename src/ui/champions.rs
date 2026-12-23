@@ -226,7 +226,7 @@ impl App {
                 });
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(pct(info.wr)).font(bold(17.)).color(wr_color(info.wr - 0.5)));
-                    ui.colored_label(DIM, format!("win rate in {} games on patch {}", games(info.g), meta.patch_prefix));
+                    ui.colored_label(DIM, format!("win rate in {} on patch {}", in_games(info.g), meta.patch_prefix));
                 });
                 self.balance_row(ui, cid);
             });
@@ -313,12 +313,22 @@ impl App {
         let at = self.build_style.1;
         let (name, idx) = &styles[at];
         let main = &groups[idx[0]];
+        let (is_best, is_popular) = (styles.len() > 1 && best == Some(at), styles.len() > 1 && popular == Some(at));
+        let tags = usize::from(is_best) + usize::from(is_popular);
+        let labels = |ui: &mut Ui| {
+            if is_best {
+                chip(ui, "Highest win rate", GOOD, BUFF);
+            }
+            if is_popular {
+                chip(ui, "Most played", TEXT, CARD_HI);
+            }
+        };
         card(ui, |ui| {
             ui.set_width(ui.available_width());
+            let beside = ui.available_width() > 620.;
             ui.horizontal(|ui| {
                 ui.label(RichText::new(pct(main.wr)).font(heavy(30.)).color(wr_color(main.wr - base)));
-                let tags = if styles.len() > 1 { usize::from(best == Some(at)) + usize::from(popular == Some(at)) } else { 0 };
-                let room = ui.available_width() - if import { 150. } else { 0. } - 130. * tags as f32;
+                let room = ui.available_width() - if import { 150. } else { 0. } - if beside { 130. * tags as f32 } else { 0. };
                 ui.vertical(|ui| {
                     ui.set_max_width(room.max(120.));
                     ui.spacing_mut().item_spacing.y = 1.;
@@ -326,7 +336,7 @@ impl App {
                     let n: f64 = idx.iter().map(|i| groups[*i].g).sum();
                     let gap = (main.wr - base) * 100.;
                     let side = if gap.abs() < 0.05 { "average".into() } else { format!("{:.1}% {} average", gap.abs(), if gap > 0. { "above" } else { "below" }) };
-                    let line = format!("{side}, {} games, {:.0}% of players", games(n), share(idx) * 100.);
+                    let line = format!("{side}, {}, {:.0}% of players", in_games(n), share(idx) * 100.);
                     ui.add(egui::Label::new(RichText::new(line).color(DIM)).truncate());
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -334,14 +344,14 @@ impl App {
                         let _ = self.tx.send(Msg::Ui(UiCmd::ImportBuild { champ: cid, cluster: idx[0] }));
                         self.notify(format!("Sent the {name} build to League"));
                     }
-                    if styles.len() > 1 && best == Some(at) {
-                        chip(ui, "Highest win rate", GOOD, BUFF);
-                    }
-                    if styles.len() > 1 && popular == Some(at) {
-                        chip(ui, "Most played", TEXT, CARD_HI);
+                    if beside {
+                        labels(ui);
                     }
                 });
             });
+            if !beside && tags > 0 {
+                ui.horizontal(labels);
+            }
             ui.add_space(8.);
             ui.horizontal_wrapped(|ui| {
                 ui.vertical(|ui| {
@@ -387,7 +397,7 @@ impl App {
                         }
                         ui.add_space(3.);
                         ui.label(RichText::new(pct(v.wr)).font(semi(13.5)).color(wr_color(v.wr - base)))
-                            .on_hover_text(format!("{} games", games(v.g)));
+                            .on_hover_text(in_games(v.g));
                         ui.add_space(18.);
                     }
                 });
@@ -546,7 +556,7 @@ impl App {
                 ui.set_max_width(320.);
                 ui.label(RichText::new(&info.name_en).font(bold(15.)));
                 ui.label(clean_desc(&info.desc_en));
-                ui.colored_label(DIM, format!("{} adjusted win rate in {} games", pct(r.wr), games(r.games)));
+                ui.colored_label(DIM, format!("{} adjusted win rate in {}", pct(r.wr), in_games(r.games)));
             })
             .clicked()
     }

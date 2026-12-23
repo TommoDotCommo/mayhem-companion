@@ -253,7 +253,7 @@ impl App {
             row(ui, "Volume", |ui| changed |= done(ui.add(egui::Slider::new(&mut c.voice_volume, 10..=100).suffix("%"))));
             row(ui, "Speed", |ui| changed |= done(ui.add(egui::Slider::new(&mut c.voice_speed, -4..=6))));
             if ui.button("Hear an example").clicked() {
-                crate::voice::Voice::start(&c.voice_name, c.voice_volume, c.voice_speed).say("Take the left card. Push, three enemies down.", true);
+                outside(|| crate::voice::Voice::start(&c.voice_name, c.voice_volume, c.voice_speed).say("Take the left card. Push, three enemies down.", true));
             }
             hint(ui, "More voices can be added in Windows, under Settings, Time and language, Speech.");
         });
@@ -442,14 +442,14 @@ impl App {
         let changed = toggle(ui, "Save one whenever badges appear", &auto, &mut self.cfg.save_diagnostics);
         hint(ui, &format!("{} saves one during a match even when this is off.", self.cfg.capture_hotkey));
         let (shots, bytes) = crate::diagnostics::usage();
-        let count = if shots == 1 { "1 screenshot".into() } else { format!("{shots} screenshots") };
-        ui.label(format!("{count} saved, {:.1} MB", bytes as f64 / 1e6));
+        let size = format!("{} saved, {:.1} MB", count(shots as u64, "screenshot"), bytes as f64 / 1e6);
+        ui.label(if shots == 0 { "No screenshots saved".into() } else { size });
         ui.horizontal(|ui| {
             if ui.button("Create ZIP").on_hover_text("Screenshots and the log, to attach to a bug report").clicked() {
                 let text = match crate::diagnostics::zip() {
                     Ok((path, n)) => {
-                        let _ = std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn();
-                        format!("Saved {n} screenshots and the log to {}", path.display())
+                        outside(|| drop(std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn()));
+                        format!("Saved {} and the log to {}", count(n as u64, "screenshot"), path.display())
                     }
                     Err(e) => format!("Couldn't create the ZIP: {e}"),
                 };
@@ -469,11 +469,10 @@ impl App {
         let recording = toggle(ui, "Record my matches", &about, &mut self.cfg.record_games);
         let files = crate::world::recordings();
         let bytes: u64 = files.iter().filter_map(|p| p.metadata().ok()).map(|m| m.len()).sum();
-        let count = if files.len() == 1 { "1 match".into() } else { format!("{} matches", files.len()) };
-        ui.label(format!("{count} recorded, {:.0} MB. A match can take up to 400 MB.", bytes as f64 / 1e6));
+        ui.label(format!("{} recorded, {:.0} MB. A match can take up to 400 MB.", count(files.len() as u64, "match"), bytes as f64 / 1e6));
         ui.horizontal(|ui| {
             if ui.add_enabled(!files.is_empty(), egui::Button::new("Open the folder")).clicked() {
-                let _ = std::process::Command::new("explorer").arg(crate::world::dir()).spawn();
+                outside(|| drop(std::process::Command::new("explorer").arg(crate::world::dir()).spawn()));
             }
             if ui.add_enabled(!files.is_empty(), egui::Button::new("Delete recordings")).clicked() {
                 for f in &files {
@@ -664,14 +663,10 @@ fn sample(ui: &mut Ui, c: &Config) {
         ui.painter().rect_filled(Rect::from_min_size(r.min + vec2(3., 3.), vec2(width - 6., 18.)), 4., rgb(call.rgb()));
         text_at(ui, pos2(x, r.top() + 12.), Align2::CENTER_CENTER, call.label(), bold(12.), BG);
     }
-    text_at(
-        ui,
-        pos2(x, r.top() + strip + 15.),
-        Align2::CENTER_CENTER,
-        if c.badge_lines[0] { "S+    58.4%    2/47" } else { "S+    58.4%" },
-        bold(13.),
-        TEXT,
-    );
+    let line: &[_] = if c.badge_lines[0] { &[(-49., "S+"), (-4., "58.4%"), (46., "2/47")] } else { &[(-24., "S+"), (17., "58.4%")] };
+    for (dx, text) in line {
+        text_at(ui, pos2(x + dx, r.top() + strip + 15.), Align2::CENTER_CENTER, text, bold(13.), TEXT);
+    }
     for (i, line) in rows.iter().enumerate() {
         text_at(ui, pos2(x, r.top() + strip + 33. + 14. * i as f32), Align2::CENTER_CENTER, line, reg(11.), DIM);
     }

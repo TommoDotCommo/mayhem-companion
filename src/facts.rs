@@ -55,14 +55,23 @@ impl Tally {
 fn pct(v: f64) -> String {
     format!("{:.0}%", v * 100.0)
 }
-fn pp(v: f64) -> String {
-    format!("{:+.0} pp", v * 100.0)
+fn points(v: f64) -> String {
+    format!("{:+.0} pts", v * 100.0)
+}
+/// "Mages", "Marksmen".
+fn plural(class: &str) -> String {
+    class.strip_suffix("man").map(|s| format!("{s}men")).unwrap_or_else(|| format!("{class}s"))
 }
 fn champion(meta: Option<&Meta>, id: u32) -> String {
     meta.and_then(|m| m.champs.get(&id.to_string()))
         .map(|c| c.name_en.clone())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| format!("Champion #{id}"))
+}
+/// "1 match", "1,204 matches".
+pub fn count(n: u64, one: &str) -> String {
+    let many = if n == 1 { "" } else if one.ends_with("ch") { "es" } else { "s" };
+    format!("{} {one}{many}", thousands(n))
 }
 pub fn thousands(n: u64) -> String {
     let s = n.to_string();
@@ -110,12 +119,12 @@ pub fn facts(games: &[MatchRecord], meta: Option<&Meta>, items: Option<&HashMap<
             let gap = actual - expected;
             out.push(Fact {
                 title: if gap >= 0.0 { "Beating the odds" } else { "Below the odds" }.into(),
-                value: pp(gap),
+                value: points(gap),
                 detail: format!(
-                    "You win {} on champions that win {} for everyone else ({} games).",
+                    "You win {} on champions that win {} for everyone else ({}).",
                     pct(actual),
                     pct(expected),
-                    known.len()
+                    count(known.len() as u64, "game")
                 ),
                 tone: if gap >= 0.02 { Tone::Good } else if gap <= -0.02 { Tone::Bad } else { Tone::Neutral },
             });
@@ -133,17 +142,17 @@ pub fn facts(games: &[MatchRecord], meta: Option<&Meta>, items: Option<&HashMap<
         let (best, worst) = extremes(&classes, base);
         if let Some((tag, t)) = best {
             out.push(Fact {
-                title: format!("{tag}s suit you"),
+                title: format!("{} suit you", plural(&tag)),
                 value: pct(t.rate()),
-                detail: format!("{} on {tag}s, against {} across all your games.", t.record(), pct(base)),
+                detail: format!("{} on {}, against {} across all your games.", t.record(), plural(&tag), pct(base)),
                 tone: Tone::Good,
             });
         }
         if let Some((tag, t)) = worst {
             out.push(Fact {
-                title: format!("{tag}s are a struggle"),
+                title: format!("{} are a struggle", plural(&tag)),
                 value: pct(t.rate()),
-                detail: format!("{} on {tag}s, against {} across all your games.", t.record(), pct(base)),
+                detail: format!("{} on {}, against {} across all your games.", t.record(), plural(&tag), pct(base)),
                 tone: Tone::Bad,
             });
         }
@@ -162,7 +171,7 @@ pub fn facts(games: &[MatchRecord], meta: Option<&Meta>, items: Option<&HashMap<
         if let (Some((cat, t)), _) = extremes(&styles, base) {
             out.push(Fact {
                 title: "Best build style".into(),
-                value: format!("{} · {}", label(&cat), pct(t.rate())),
+                value: format!("{}, {}", label(&cat), pct(t.rate())),
                 detail: format!("{} when your final items lean {}, against {} overall.", t.record(), label(&cat), pct(base)),
                 tone: Tone::Good,
             });
@@ -322,7 +331,10 @@ pub fn facts(games: &[MatchRecord], meta: Option<&Meta>, items: Option<&HashMap<
             out.push(Fact {
                 title: "Streaks".into(),
                 value: format!("Best: {best} wins"),
-                detail: format!("You're on a {current}-game {} streak.", if last { "winning" } else { "losing" }),
+                detail: match current {
+                    1 => format!("You {} your last game.", if last { "won" } else { "lost" }),
+                    n => format!("You're on a {n}-game {} streak.", if last { "winning" } else { "losing" }),
+                },
                 tone: Tone::Neutral,
             });
         }
@@ -334,12 +346,12 @@ pub fn facts(games: &[MatchRecord], meta: Option<&Meta>, items: Option<&HashMap<
             title: "Biggest damage game".into(),
             value: thousands(g.damage),
             detail: format!(
-                "{} · {}/{}/{} · {}",
+                "{}, {}/{}/{}, {}",
                 champion(meta, g.champion),
                 g.kills,
                 g.deaths,
                 g.assists,
-                if g.win { "Win" } else { "Loss" }
+                if g.win { "won" } else { "lost" }
             ),
             tone: Tone::Neutral,
         });
@@ -413,7 +425,8 @@ mod tests {
         assert_eq!(augs.value, "ap");
         // 11 wins from 20 games on champions averaging 50%.
         let odds = found.iter().find(|f| f.title == "Beating the odds").unwrap();
-        assert_eq!(odds.value, "+5 pp");
+        assert_eq!(odds.value, "+5 pts");
+        assert_eq!((plural("Marksman"), plural("Tank")), ("Marksmen".into(), "Tanks".into()));
         let best = found.iter().find(|f| f.title == "Biggest damage game").unwrap();
         assert_eq!(best.value, "20,109");
         assert!(best.detail.starts_with("Malphite"));

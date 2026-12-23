@@ -24,6 +24,7 @@ pub fn session(games: &[MatchRecord], now: u64) -> &[MatchRecord] {
     &games[..n]
 }
 
+/// "5 won, 2 lost (71%), 3 wins in a row"; newest match first.
 pub fn record(games: &[MatchRecord]) -> String {
     let mut s = Summary::default();
     for g in games {
@@ -31,14 +32,11 @@ pub fn record(games: &[MatchRecord]) -> String {
     }
     let Some(first) = games.first() else { return "No games".into() };
     let streak = games.iter().take_while(|g| g.win == first.win).count();
-    format!(
-        "{}W / {}L   ·   {:.0}%   ·   {}{} streak",
-        s.wins,
-        s.games - s.wins,
-        s.win_rate() * 100.,
-        streak,
-        if first.win { "W" } else { "L" }
-    )
+    let row = match streak {
+        1 => String::new(),
+        n => format!(", {n} {} in a row", if first.win { "wins" } else { "losses" }),
+    };
+    format!("{} won, {} lost ({:.0}%){row}", s.wins, s.games - s.wins, s.win_rate() * 100.)
 }
 
 pub fn jackpot(meta: &Meta, picks: &[u32]) -> bool {

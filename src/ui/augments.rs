@@ -183,7 +183,7 @@ impl App {
         ui.horizontal(|ui| {
             tier_pill(ui, rating.tier, 16.);
             ui.label(RichText::new(pct(rating.wr)).font(heavy(24.)));
-            ui.colored_label(DIM, format!("in {} games", games(rating.games)));
+            ui.colored_label(DIM, format!("in {}", in_games(rating.games)));
         });
         ui.add_space(4.);
         ui.horizontal(|ui| {

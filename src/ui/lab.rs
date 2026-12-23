@@ -147,9 +147,9 @@ impl App {
                             ui.label(if targets.len() == 1 { "to see it" } else { "to see any of them" });
                             ui.add_space(6.);
                             if targets.len() > 1 {
-                                ui.label(RichText::new(format!("{} for all {}", pct(row.all), targets.len())).font(semi(14.)));
+                                ui.label(RichText::new(format!("{} for all {}", chance(row.all), targets.len())).font(semi(14.)));
                             }
-                            ui.colored_label(DIM, format!("{} without rerolls", pct(base.all)));
+                            ui.colored_label(DIM, format!("{} without rerolls", chance(base.all)));
                             ui.add_space(6.);
                             let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 7.), Sense::hover());
                             let mut x = bar.left();
@@ -402,7 +402,7 @@ impl App {
                 ui.colored_label(DIM, meta.kinds(a).join(", "));
                 if let Some(d) = &detail {
                     if let Some(stat) = d.pool.iter().find(|s| s.id == id) {
-                        ui.colored_label(DIM, format!("{} in {} games", pct(stat.wr), games(stat.g)));
+                        ui.colored_label(DIM, format!("{} in {}", pct(stat.wr), in_games(stat.g)));
                     } else if !d.pool.is_empty() {
                         ui.colored_label(WARN, "no games on this champion");
                     }
@@ -411,7 +411,7 @@ impl App {
             let mut notes = crate::advisor::interactions(meta, p.champion, &p.augments, id, &p.items);
             notes.retain(|n| !n.starts_with("Shared tags"));
             if !notes.is_empty() {
-                ui.label(RichText::new(notes.join(". ")).font(reg(13.)).color(DIM)).on_hover_text("Possible links. Check the exact trigger in game.");
+                ui.label(RichText::new(in_words(&notes)).font(reg(13.)).color(DIM)).on_hover_text("Possible links. Check the exact trigger in game.");
             }
         }
         for (k, v) in combos::tracker(meta, &p.augments, &[], detail.as_ref().map(|d| d.pool.as_slice()).unwrap_or_default()) {
@@ -477,13 +477,15 @@ impl App {
                         for id in &path.core {
                             icon(ui, self.images.get(ui.ctx(), &meta.item_icon(*id)), 34., 6.).on_hover_text(meta.item_name(*id));
                         }
-                        ui.add(egui::Label::new(RichText::new(path.summary()).color(DIM)).wrap());
+                        let left = path.cost.map(|n| format!(", {} gold to go", crate::facts::thousands(n.into()))).unwrap_or_default();
+                        let line = format!("{} of {} core items{left}", path.matches, path.core.len());
+                        ui.add(egui::Label::new(RichText::new(line).color(DIM)).wrap());
                     });
                     if !path.links.is_empty() {
                         ui.colored_label(GOOD, path.links.join(" + "));
                     }
                     if !path.changes.is_empty() {
-                        ui.label(RichText::new(format!("Against your items: {}", path.changes.join(", "))).font(reg(12.5)).color(DIM));
+                        ui.label(RichText::new(format!("Compared with your items: {}", path.changes.join(", "))).font(reg(12.5)).color(DIM));
                     }
                 });
             }
@@ -652,7 +654,7 @@ impl App {
                 return;
             }
             section_with(ui, "Best game on each champion", |ui| {
-                ui.colored_label(DIM, tidy(&collection::record(games)));
+                ui.colored_label(DIM, collection::record(games));
             });
             let mut rows: Vec<_> = book.champions.iter().collect();
             rows.sort_by_key(|(_, r)| std::cmp::Reverse(r.0));
@@ -666,8 +668,8 @@ impl App {
                 clipped_text(ui, pos2(r.left() + 50., y - 10.), meta.champ_name(*id), semi(14.5), TEXT, r.width() * 0.4 - 60.);
                 for (at, value) in [
                     (0.4, format!("{} damage", crate::facts::thousands(*damage))),
-                    (0.63, format!("{kills} kills")),
-                    (0.8, format!("{assists} assists")),
+                    (0.63, count(*kills, "kill")),
+                    (0.8, count(*assists, "assist")),
                 ] {
                     text_at(ui, pos2(r.left() + r.width() * at, y), Align2::LEFT_CENTER, &value, reg(14.), TEXT);
                 }
@@ -699,19 +701,19 @@ impl App {
                 .map(|(a, b, kind)| (a, b, kind, book.pairs[&(a, b)], format!("{} + {}", combos::name(meta, a), combos::name(meta, b))))
                 .filter(|(.., count, label)| show(*count, label))
                 .collect();
-            champions::tiles(ui, &pairs, 300., 46., 6., |ui, r, (a, b, kind, count, label)| {
+            champions::tiles(ui, &pairs, 300., 46., 6., |ui, r, (a, b, kind, done, label)| {
                 let resp = ui.interact(r, ui.id().with(("pair", a, b)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                 ui.painter().rect_filled(r, 8., if resp.hovered() { CARD_HI } else { PANEL });
                 for (i, id) in [a, b].into_iter().enumerate() {
                     let at = pos2(r.left() + 24. + 34. * i as f32, r.center().y);
                     let tex = self.images.get(ui.ctx(), &meta.aug_icon(*id).unwrap_or_default());
-                    aug_token(ui, Rect::from_center_size(at, vec2(30., 30.)), tex, rarity_of(meta, *id).filter(|_| *count > 0));
+                    aug_token(ui, Rect::from_center_size(at, vec2(30., 30.)), tex, rarity_of(meta, *id).filter(|_| *done > 0));
                 }
-                let n = if *count > 0 { count.to_string() } else { String::new() };
+                let n = if *done > 0 { done.to_string() } else { String::new() };
                 let n = text_at(ui, pos2(r.right() - 14., r.center().y), Align2::RIGHT_CENTER, &n, semi(14.), GOOD);
-                let ink = if *count > 0 { TEXT } else { DIM };
+                let ink = if *done > 0 { TEXT } else { DIM };
                 clipped_text(ui, pos2(r.left() + 82., r.center().y - 9.), label, semi(13.), ink, n.left() - r.left() - 90.);
-                if resp.on_hover_text(format!("{label}\n{kind}\nCompleted in {count} matches. Click to plan it.")).clicked() {
+                if resp.on_hover_text(format!("{label}\n{kind}\nCompleted in {}. Click to plan it.", count(*done as u64, "match"))).clicked() {
                     plan = Some(Plan { name: kind.to_string(), augments: vec![*a, *b], ..Default::default() });
                 }
             });
@@ -746,4 +748,29 @@ impl App {
             self.open_hit(hit);
         }
     }
+}
+
+/// Small chances aren't none.
+fn chance(v: f64) -> String {
+    if v > 0. && v < 0.001 { "Under 0.1%".into() } else { pct(v) }
+}
+
+/// How a card goes with the others, from the short notes that fit on a badge.
+fn in_words(notes: &[String]) -> String {
+    let mut out: Vec<String> = vec![];
+    for n in notes {
+        if let (Some(kind), Some(last)) = (n.strip_prefix("Pair / "), out.last_mut()) {
+            *last += &format!(" ({})", kind.to_lowercase());
+        } else if let Some(cards) = n.strip_prefix("Chain of ") {
+            out.push(format!("Links {cards}"));
+        } else {
+            out.push(match (n.strip_prefix("Pair? "), n.strip_prefix("Trigger? ")) {
+                (Some(card), _) => format!("May go with {card}"),
+                (_, Some(what)) if what.starts_with("Needs") => what.into(),
+                (_, Some(what)) => format!("Set off by: {what}"),
+                _ => n.replace("Pair with", "Goes with"),
+            });
+        }
+    }
+    out.join(". ")
 }

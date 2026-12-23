@@ -18,6 +18,9 @@ pub struct Offer {
 pub struct Journal {
     pub start: f64,
     pub picks: u32,
+    /// The app wasn't there from the start, so it can't know how many cards came before.
+    #[serde(default)]
+    pub late: bool,
     #[serde(default)]
     pub offers: Vec<Offer>,
     #[serde(default)]
@@ -54,12 +57,17 @@ impl Journal {
         if offer.choices.is_empty() || offer.choices.iter().any(|(id, _)| shard(*id).is_some()) {
             return;
         }
-        self.picks += u32::from(offer.round > 0);
+        match offer.round {
+            0 => {}
+            n if self.late && self.picks == 0 => self.picks = n,
+            _ => self.picks += 1,
+        }
         self.offers.push(offer);
     }
     pub fn reopen(&mut self) -> Option<Offer> {
         let mut offer = self.offers.pop()?;
-        self.picks = self.picks.saturating_sub(u32::from(offer.round > 0));
+        let first = self.late && !self.offers.iter().any(|o| o.round > 0);
+        self.picks = if first { 0 } else { self.picks.saturating_sub(u32::from(offer.round > 0)) };
         offer.picked = None;
         Some(offer)
     }

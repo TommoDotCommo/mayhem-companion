@@ -136,8 +136,21 @@ pub fn load_relics(game_start: f64) -> Option<([f64; 4], [f64; 4])> {
 }
 
 impl ScanCtl {
+    /// The round the next cards belong to. Without knowing what came before: the newest one unlocked.
     pub fn round(&self) -> u32 {
-        (self.journal.picks + 1).min(self.max_round.max(1)).clamp(1, 4)
+        let next = if self.journal.late && self.journal.picks == 0 { 4 } else { self.journal.picks + 1 };
+        next.min(self.max_round.max(1)).clamp(1, 4)
+    }
+
+    /// What to wait for, in words.
+    pub fn next_up(&self, levels: &[u32]) -> String {
+        let taken = self.journal.picks;
+        match levels.get(taken as usize) {
+            _ if self.journal.late && taken == 0 => "Waiting for cards".into(),
+            None => "No more augments to come".into(),
+            Some(level) if taken >= self.max_round => format!("Augment {} at level {level}", taken + 1),
+            Some(_) => format!("Augment {} is next", taken + 1),
+        }
     }
 }
 
@@ -185,6 +198,8 @@ pub struct GameState {
     pub champ: Option<u32>,
     pub level: u32,
     pub round: u32,
+    #[serde(default)]
+    pub next_up: String,
     pub dead: bool,
     pub build: Vec<String>,
     pub build_expected: bool,
@@ -393,4 +408,36 @@ pub struct ScanHealth {
     pub language: String,
     #[serde(default)]
     pub missing: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::advisor::{Journal, Offer};
+
+    #[test]
+    fn rounds_are_right_when_the_app_joins_late() {
+        let levels = [3, 7, 11, 15];
+        let mut c = ScanCtl { max_round: 1, ..Default::default() };
+        let take = |c: &mut ScanCtl| c.journal.close(Offer { round: c.round(), choices: vec![(4, "S 1/5".into())], ..Default::default() });
+        assert_eq!((c.round(), c.next_up(&levels).as_str()), (1, "Augment 1 is next"));
+        take(&mut c);
+        assert_eq!(c.next_up(&levels), "Augment 2 at level 7");
+        c.max_round = 3; // two offers waiting
+        assert_eq!(c.round(), 2);
+        take(&mut c);
+        assert_eq!((c.round(), c.next_up(&levels).as_str()), (3, "Augment 3 is next"));
+
+        // opened at level 11, with nothing known about the first three
+        let mut c = ScanCtl { max_round: 3, journal: Journal { late: true, ..Default::default() }, ..Default::default() };
+        assert_eq!((c.round(), c.next_up(&levels).as_str()), (3, "Waiting for cards"));
+        take(&mut c);
+        assert_eq!((c.round(), c.next_up(&levels).as_str()), (3, "Augment 4 at level 15"));
+        assert_eq!((c.journal.reopen().unwrap().round, c.round(), c.journal.picks), (3, 3, 0));
+        take(&mut c);
+        c.max_round = 4;
+        assert_eq!(c.round(), 4);
+        take(&mut c);
+        assert_eq!(c.next_up(&levels), "No more augments to come");
+    }
 }

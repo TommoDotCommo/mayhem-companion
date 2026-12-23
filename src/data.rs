@@ -54,7 +54,7 @@ impl Data {
         Self::cached_in(data_dir().join("cache"), base_url, cache_hours)
     }
 
-    fn cached_in(dir: PathBuf, base_url: &str, cache_hours: f64) -> Arc<Data> {
+    pub(crate) fn cached_in(dir: PathBuf, base_url: &str, cache_hours: f64) -> Arc<Data> {
         let _ = std::fs::create_dir_all(&dir);
         Arc::new_cyclic(|me| Data {
             me: me.clone(),
@@ -374,6 +374,12 @@ impl Data {
             me.in_flight.lock().unwrap().remove(&key);
             done();
         });
+    }
+
+    /// Something is still loading.
+    #[cfg(test)]
+    pub fn busy(&self) -> bool {
+        !self.in_flight.lock().unwrap().is_empty()
     }
 
     pub fn load_error(&self, key: &str) -> Option<String> {

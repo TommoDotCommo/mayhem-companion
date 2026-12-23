@@ -100,7 +100,10 @@ fn file(dir: &Path, account: &str) -> Result<PathBuf, String> {
 pub fn load(dir: &Path, account: &str) -> Result<Vec<MatchRecord>, String> {
     let path = file(dir, account)?;
     match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("Couldn't read saved history: {e}")),
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| {
+            log::warn!("history: {e}");
+            "Your saved matches can't be read. Open League to load your last 40 again.".into()
+        }),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
         Err(e) => Err(e.to_string()),
     }
@@ -283,7 +286,11 @@ pub fn sync(dir: &Path, queues: &[i64], fetch: impl Fn(&str) -> Result<Value, St
     let summoner = me["summonerId"].as_u64().unwrap_or(0);
     let account = account_key(puuid);
     account_ready(&account);
-    let mut records = load(dir, &account)?;
+    let mut records = load(dir, &account).or_else(|e| {
+        // a damaged file would stop every later match from being saved; keep it, start again
+        let path = file(dir, &account)?;
+        std::fs::rename(&path, path.with_extension("damaged")).map(|_| vec![]).map_err(|_| e)
+    })?;
     let recent = fetch("/lol-match-history/v1/products/lol/current-summoner/matches?begIndex=0&endIndex=39")?;
     let games = recent["games"]["games"]
         .as_array()
@@ -389,6 +396,13 @@ mod sync_tests {
         assert!(load(&dir, &account_key("different owner")).unwrap().is_empty());
         assert!(sync(&dir, &[2400], |_| Err("offline".into()), |_| {}).is_err());
         assert_eq!(load(&dir, &first.account).unwrap().len(), 1);
+        // a damaged file is kept, and the history starts again
+        let path = file(&dir, &first.account).unwrap();
+        std::fs::write(&path, "[{").unwrap();
+        assert!(load(&dir, &first.account).is_err());
+        let again = sync(&dir, &[2400], fetch, |_| {}).unwrap();
+        assert_eq!((again.games, load(&dir, &first.account).unwrap()[0].offers[0].picked), (1, Some(21)));
+        assert_eq!(std::fs::read(path.with_extension("damaged")).unwrap(), b"[{");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

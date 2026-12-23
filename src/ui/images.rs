@@ -71,6 +71,11 @@ impl Images {
         Images { tex: HashMap::new(), req, done }
     }
 
+    #[cfg(test)]
+    pub fn busy(&self) -> bool {
+        self.tex.values().any(|t| matches!(t, State::Loading))
+    }
+
     /// Texture for a URL, or None while it loads (a request is queued once).
     pub fn get(&mut self, ctx: &Context, url: &str) -> Option<TextureId> {
         if url.is_empty() {

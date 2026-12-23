@@ -15,6 +15,8 @@ mod practice;
 mod settings;
 mod shell;
 mod teams;
+#[cfg(test)]
+mod tests;
 mod widgets;
 
 use crate::config::Config;
@@ -22,7 +24,8 @@ use crate::data::Data;
 use crate::engine::Msg;
 use crate::model::*;
 use crate::state::*;
-use dashboard::{games, texture};
+use crate::facts::count;
+use dashboard::{games, in_games, texture};
 use egui::{pos2, vec2, Align, Align2, Color32, Layout, Margin, Rect, RichText, Rounding, ScrollArea, Sense, Stroke, Ui};
 use images::Images;
 use std::collections::HashMap;
@@ -280,9 +283,11 @@ impl App {
     }
 }
 
-/// Text the engine joins with middle dots, as a plain list.
-fn tidy(text: &str) -> String {
-    text.split('·').map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")
+/// Something people see or hear outside the window. Tests press every button, so not there.
+fn outside(act: impl FnOnce()) {
+    if !cfg!(test) {
+        act();
+    }
 }
 
 fn elide(ui: &Ui, text: &str, font: egui::FontId, max_w: f32) -> String {
@@ -311,6 +316,13 @@ impl eframe::App for App {
             }
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         }
+        self.draw(ctx);
+    }
+}
+
+impl App {
+    /// One frame, whatever it's drawn on.
+    fn draw(&mut self, ctx: &egui::Context) {
         self.shell_keys(ctx);
         let cached = self.data.meta_cached();
         if cached.is_none() {

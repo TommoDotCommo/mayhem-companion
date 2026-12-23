@@ -226,7 +226,7 @@ impl App {
             let mid = r.center().y;
             paint_icon(ui, Rect::from_center_size(pos2(r.left() + 24., mid), vec2(30., 30.)), self.images.get(ui.ctx(), &url), 6.);
             clipped_text(ui, pos2(r.left() + 50., mid - 10.), &name, semi(14.5), TEXT, r.width() * 0.43 - 60.);
-            let count = format!("{} games, {} won", s.games, s.wins);
+            let count = format!("{}, {} won", count(s.games, "game"), s.wins);
             text_at(ui, pos2(r.left() + r.width() * 0.44, mid), Align2::LEFT_CENTER, &count, reg(13.5), DIM);
             split_bar(ui, Rect::from_center_size(pos2(r.right() - r.width() * 0.2, mid), vec2(r.width() * 0.2, 6.)), s.win_rate());
             text_at(ui, pos2(r.right() - 16., mid), Align2::RIGHT_CENTER, &pct(s.win_rate()), semi(14.5), wr_color(s.win_rate() - 0.5));
@@ -398,8 +398,8 @@ fn match_row(ui: &mut Ui, images: &mut Images, g: &MatchRecord, meta: Option<&Me
 
 fn save_card(game: &MatchRecord, meta: Option<&Meta>) -> String {
     let lines = vec![
-        format!("{} / {} / {} KDA    ·    {} damage", game.kills, game.deaths, game.assists, game.damage),
-        format!("{}:{:02}   ·   Patch {}", game.duration_secs / 60, game.duration_secs % 60, game.patch),
+        format!("{} / {} / {}, {} damage", game.kills, game.deaths, game.assists, game.damage),
+        format!("{}:{:02}, patch {}", game.duration_secs / 60, game.duration_secs % 60, game.patch),
         game.augments.iter().map(|id| augment_name(meta, *id)).collect::<Vec<_>>().join(" + "),
         if meta.is_some_and(|m| crate::collection::jackpot(m, &game.augments)) { "Jackpot".into() } else { String::new() },
     ];
@@ -449,10 +449,10 @@ fn draft_habits(ui: &mut Ui, games: &[MatchRecord], meta: Option<&Meta>) {
     if let Some((game, round, s)) = &h.worst {
         let champion = games.iter().find(|g| g.game_id == *game).map(|g| champion_name(meta, g.champion)).unwrap_or_default();
         ui.label(format!(
-            "Biggest miss: {} over {} ({champion}, round {round}), {} places lower",
+            "Biggest miss: {} over {} ({champion}, round {round}), {} lower",
             augment_name(meta, s.took),
             augment_name(meta, s.best),
-            s.behind
+            count(s.behind as u64, "place")
         ));
     }
     ui.colored_label(FAINT, "Win rate isn't everything: a card that completes a pair can be worth taking over a higher one.");
@@ -491,8 +491,7 @@ fn advice_check(ui: &mut Ui, c: &crate::draft::Check) {
     ui.label(verdict);
     let (n, expected, won) = c.drafts;
     if n > 0 {
-        let games = if n == 1 { "1 match".into() } else { format!("{n} matches") };
-        ui.label(format!("Going by the champions alone you'd win {expected:.1} of {games}. You won {won}."))
+        ui.label(format!("Going by the champions alone you'd win {expected:.1} of {}. You won {won}.", count(n as u64, "match")))
             .on_hover_text("Adds up the chance shown while each match loaded");
     }
 }
@@ -519,7 +518,7 @@ fn offers(ui: &mut Ui, images: &mut Images, game: &MatchRecord, meta: Option<&Me
                 ui.label(RichText::new(round).font(semi(13.5)).color(DIM));
                 match crate::draft::score(offer) {
                     Some(s) if s.behind == 0 => ui.colored_label(GOOD, "You took the strongest card"),
-                    Some(s) => ui.colored_label(WARN, format!("{} was {} places higher", name(s.best), s.behind)),
+                    Some(s) => ui.colored_label(WARN, format!("{} was {} higher", name(s.best), count(s.behind as u64, "place"))),
                     None if taken.is_none() => ui.colored_label(FAINT, "Your pick wasn't seen"),
                     None => ui.label(""),
                 };
@@ -581,8 +580,14 @@ fn report(
                     }
                 });
             });
-            let length = format!("{}:{:02}", game.duration_secs / 60, game.duration_secs % 60);
-            ui.colored_label(DIM, format!("{}, {length} long, patch {}", ago(game.created_ms), game.patch));
+            let mut line = ago(game.created_ms);
+            if game.duration_secs > 0 {
+                line += &format!(", {}:{:02} long", game.duration_secs / 60, game.duration_secs % 60);
+            }
+            if !game.patch.is_empty() {
+                line += &format!(", patch {}", game.patch);
+            }
+            ui.colored_label(DIM, line);
             if let Some(c) = game.chance {
                 ui.colored_label(DIM, format!("The draft gave you a {:.0}% chance", c * 100.)).on_hover_text("Going by both teams' champions alone");
             }

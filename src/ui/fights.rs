@@ -26,7 +26,7 @@ fn timeline(ui: &mut Ui, fights: &[Fight], log: &Log, end: f32) {
     let tallest = fights.iter().flat_map(|f| f.score).max().unwrap_or(1).max(3) as f32;
     let h = |n: u32| (plot.height() / 2. - 10.) * n as f32 / tallest;
     ui.painter().hline(plot.x_range(), mid, Stroke::new(1_f32, CARD_HI));
-    let step = if end > 1500. { 300. } else { 120. };
+    let step = [120., 300., 600., 1200.].into_iter().find(|s| plot.width() * s / end >= 46.).unwrap_or(3600.);
     let mut t = 0.;
     while t <= end {
         text_at(ui, pos2(x(t), r.bottom() - 8.), Align2::CENTER_BOTTOM, &clock(t), reg(12.), FAINT);
@@ -162,7 +162,7 @@ pub(super) fn habits(ui: &mut Ui, h: &Habits) {
         ui.label(format!("Your team won {a} of {an} bigger fights when you died first, and {b} of the other {bn}."))
             .on_hover_text("Bigger fights have three or more kills. A draw isn't counted.");
     }
-    ui.colored_label(FAINT, format!("From {} deaths in {} matches", h.deaths, h.games));
+    ui.colored_label(FAINT, format!("From {} in {}", count(h.deaths as u64, "death"), count(h.games as u64, "match")));
 }
 
 impl App {

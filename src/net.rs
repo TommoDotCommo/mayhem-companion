@@ -108,10 +108,23 @@ pub fn get_within(url: &str, limit: Duration) -> Result<Vec<u8>, String> {
     if crate::clock::simulated() {
         return Err(format!("{url}: not in the recording"));
     }
-    let resp = web().get(url).timeout(limit).call().map_err(|e| format!("{url}: {e}"))?;
+    if cfg!(test) && !url.starts_with("http://127.0.0.1") {
+        return Err(format!("{url}: tests stay offline"));
+    }
+    let resp = web().get(url).timeout(limit).call().map_err(|e| why(url, &e))?;
     let mut out = Vec::with_capacity(256 * 1024);
     std::io::Read::read_to_end(&mut resp.into_reader().take(64 << 20), &mut out).map_err(|e| e.to_string())?;
     Ok(out)
+}
+
+/// What went wrong, for people. The log gets the rest.
+fn why(url: &str, e: &ureq::Error) -> String {
+    log::info!("{url}: {e}");
+    let site = url.split('/').nth(2).unwrap_or(url);
+    match e {
+        ureq::Error::Status(code, _) => format!("{site} answered with error {code}"),
+        ureq::Error::Transport(_) => format!("couldn't reach {site}"),
+    }
 }
 
 use std::io::Read as _;

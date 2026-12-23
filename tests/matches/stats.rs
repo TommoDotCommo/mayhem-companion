@@ -7,7 +7,7 @@ pub const GAREN: u32 = 86;
 pub const WUKONG: u32 = 62;
 
 /// Id, name, the game's own name for it, and what it brings: physical, magic, front, poke, healing.
-const CHAMPIONS: [(u32, &str, &str, [f64; 5]); 12] = [
+pub const CHAMPIONS: [(u32, &str, &str, [f64; 5]); 12] = [
     (ANNIE, "Annie", "Annie", [60., 1900., 0.5, 0.9, 0.]),
     (32, "Amumu", "Amumu", [90., 1300., 3., 0.2, 0.3]),
     (222, "Jinx", "Jinx", [1800., 90., 0., 1.4, 0.]),
@@ -62,7 +62,7 @@ pub const CARDS: [(u32, &str, &str, &str); 36] = [
     (1105, "kSilver", "Homeguard", "Heimwacht"),
 ];
 
-const ITEMS: [(u32, &str, u32, &[&str], &[&str], f64); 12] = [
+pub const ITEMS: [(u32, &str, u32, &[&str], &[&str], f64); 12] = [
     (6655, "Luden's Echo", 2750, &["3802", "1026"], &["SpellDamage", "Mana"], 100.),
     (3020, "Sorcerer's Shoes", 1100, &["1001"], &["Boots", "MagicPenetration"], 0.),
     (4645, "Shadowflame", 3200, &["1058", "1026"], &["SpellDamage"], 110.),
@@ -80,7 +80,7 @@ const ITEMS: [(u32, &str, u32, &[&str], &[&str], f64); 12] = [
 pub const BUILD: [u32; 5] = [6655, 3020, 4645, 3089, 3157];
 
 /// A number from 0 to 1 that only depends on what it's for.
-fn made_up(a: u32, b: u32) -> f64 {
+pub fn made_up(a: u32, b: u32) -> f64 {
     let mut x = a.wrapping_mul(0x9e37_79b9) ^ b.wrapping_mul(0x85eb_ca6b) ^ 0x2545_f491;
     for _ in 0..3 {
         x ^= x << 13;

@@ -81,7 +81,7 @@ impl App {
             (s.scan_health.clone(), s.board.clone(), s.matchup.clone())
         };
         ui.horizontal(|ui| {
-            ui.label(RichText::new(if cards.is_empty() { format!("Augment {} is next", g.round) } else { "Offered now".into() }).font(heavy(26.)));
+            ui.label(RichText::new(if cards.is_empty() { g.next_up.as_str() } else { "Offered now" }).font(heavy(26.)));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.button(format!("Rescan ({})", self.cfg.rescan_hotkey)).on_hover_text("Read the cards on screen again").clicked() {
                     let _ = self.tx.send(Msg::Ui(UiCmd::Rescan));
@@ -233,7 +233,7 @@ impl App {
             let word = v.call.label();
             text_at(ui, pos2(l, top + 30.), Align2::LEFT_CENTER, &(word[..1].to_string() + &word[1..].to_lowercase()), heavy(24.), ink);
             confidence(ui, pos2(right, top + 38.), v.sure, ink);
-            clipped_text(ui, pos2(l, top + 47.), &v.why, reg(13.5), TEXT, right - l);
+            clipped_text(ui, pos2(l, top + 47.), &v.why.replace(" · ", ", "), reg(13.5), TEXT, right - l);
             let bars = Rect::from_min_max(pos2(right - 24., top + 16.), pos2(right, top + 42.));
             ui.interact(bars, ui.id().with("sure"), Sense::hover())
                 .on_hover_text(["", "Low confidence", "Fair confidence", "High confidence"][v.sure.min(3) as usize]);
