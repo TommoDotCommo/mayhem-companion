@@ -25,7 +25,10 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-      - run: rustup target add ${{ env.TARGET }}
+      - name: Use the GNU toolchain # the usual one here makes an icon file the GNU linker can't read
+        run: |
+          rustup toolchain install stable-${{ env.TARGET }} --profile minimal
+          rustup default stable-${{ env.TARGET }}
       - uses: actions/cache@v6
         with:
           path: |
