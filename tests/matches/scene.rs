@@ -269,11 +269,15 @@ impl Scene {
 
     /// One is clicked, and the cards go away.
     pub fn take(&mut self, t: f64, place: usize) {
-        let at = (self.px(CARD_X[place]), self.px(CARD_Y + 60.));
-        self.on(t, Entry::Cursor(at.0, at.1));
+        self.click(t, CARD_X[place], CARD_Y + 60.);
+        self.clear_cards(t + 0.3);
+    }
+
+    /// A left click, at a place on a 1440p screen.
+    pub fn click(&mut self, t: f64, x: f64, y: f64) {
+        self.on(t, Entry::Cursor(self.px(x), self.px(y)));
         self.on(t, Entry::Key(CLICK, true));
         self.on(t + 0.1, Entry::Key(CLICK, false));
-        self.clear_cards(t + 0.3);
     }
 
     /// The cards go away on their own.

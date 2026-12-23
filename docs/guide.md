@@ -68,7 +68,7 @@ The bonus offer after a pentakill is recognised and doesn't use up a round. Ther
 
 ## During the match
 
-**The F8 panel** leads with your next buy, or the dearest part of it you can afford. It opens when you die, closes when you're back and keeps out of the way of cards. It also compares builds, points out items that are popular but below average on your champion, and suggests answers to enemy armour, magic resistance or healing. You can drag and resize it under **Settings → In game**.
+**The F8 panel** leads with your next buy, or the dearest part of it you can afford. Boots come second, as on the shop page. Buy another item instead and they move to the end. It opens when you die, closes when you're back and keeps out of the way of cards. It also compares builds, points out items that are popular but below average on your champion, and suggests answers to enemy armour, magic resistance or healing. You can drag and resize it under **Settings → In game**.
 
 **Heal relic timers** sit on the minimap for each relic that's down.
 

@@ -134,8 +134,10 @@ fn champion(id: u32) -> Value {
     };
     let of = |rarity: &str| CARDS.iter().filter(|c| c.1 == rarity).map(|c| stat(c.0)).collect::<Vec<_>>();
     let item = |id: &u32| json!({"id": id});
+    // the site lists boots last, whenever people buy them
+    let whole: Vec<_> = BUILD.iter().filter(|i| **i != BUILD[1]).chain(&BUILD[1..2]).map(item).collect();
     let mut pages = vec![json!({"name_en": "AP burst", "core": BUILD[..1].iter().chain(&BUILD[2..3]).map(item).collect::<Vec<_>>(),
-        "completion": BUILD.iter().map(item).collect::<Vec<_>>(), "g": 9_000, "wr": 0.52})];
+        "completion": whole, "g": 9_000, "wr": 0.52})];
     if id == KAISA {
         pages.push(json!({"name_en": "Crit", "core": CRIT.iter().map(item).collect::<Vec<_>>(), "g": 3_000, "wr": 0.5}));
     }

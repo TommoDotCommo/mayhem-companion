@@ -1,0 +1,33 @@
+  0:00  client: PUT /lol-item-sets/v1/item-sets/1/sets
+  0:00  client: PATCH /lol-champ-select/v1/session/my-selection
+  0:04  matchup: 50.5%
+  0:06  panel: closed
+  0:20  next buy: Luden's Echo
+  0:28  cards: Erosion D (11/12) Reroll, Infernal Soul D (8/12) Keep, Homeguard D (9/12) Reroll
+  0:29  voice: Keep Infernal Soul, in the middle. Reroll the others.
+  0:34  cards: Typhoon S (2/12) Keep, Infernal Soul D (8/12) Reroll, Homeguard D (9/12) Reroll
+  0:35  voice: Keep Typhoon, on the left. Reroll the others.
+  0:37  cards: Typhoon S (2/12) Skip, Infernal Soul D (8/12) Skip, Ice Cold S+ (1/12) Take
+  0:37  picked: round 1: Infernal Soul
+  0:37  cards: none
+  1:55  voice: Both outer relics in ten seconds.
+  2:40  voice: Two relics in ten seconds.
+  2:50  next buy: Sorcerer's Shoes
+  4:25  cards: It's Critical B (7/12) Reroll, Quickstep A (6/12) Keep, BEES!!! B (8/12) Reroll
+  4:26  voice: Keep Quickstep, in the middle. Reroll the others.
+  4:36  cards: It's Critical B (7/12) Reroll, Quickstep A (6/12) Keep, Terror D (10/12) Skip
+  4:36  picked: round 2: Terror
+  4:36  cards: none
+  5:20  next buy: Shadowflame
+  7:50  next buy: Rabadon's Deathcap
+  8:26  cards: Goliath B (7/12) Reroll, Omni Soul B (10/12) Reroll, Tap Dancer A (6/12) Keep
+  8:27  voice: Keep Tap Dancer, on the right. Reroll the others.
+  8:36  picked: round 3: Goliath
+  8:36  cards: none
+ 10:20  next buy: Zhonya's Hourglass
+ 12:25  cards: First-Aid Kit D (7/12) Reroll, Don't Blink B (6/12) Reroll, Light 'Em Up! B (5/12) Keep
+ 12:26  voice: Keep Light 'Em Up!, on the right. Reroll the others.
+ 12:35  cards: Dive Bomber D (10/12) Skip, Mountain Soul A (4/12) Close, Ocean Soul S (3/12) Close
+ 12:36  voice: Close call between Mountain Soul and Ocean Soul.
+ 12:36  picked: round 4: not seen
+ 12:36  cards: none

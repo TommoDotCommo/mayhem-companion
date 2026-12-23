@@ -281,6 +281,34 @@ fn opened_halfway_through_a_custom_game() {
     check!(opened_halfway_through_a_custom_game, s, &[(143, 9999)]);
 }
 
+/// Clicks that come before the app has read the last reroll, and more clicks right after a pick.
+#[test]
+fn quick_clicks() {
+    let game = Game { to: 760., ..Default::default() };
+    let mut s = Scene::new(WQHD);
+    s.start(0., &game, "en_US");
+    // the last reroll, and at once the card next to it
+    s.offer(8., ["Erosion", "Infernal Soul", "Homeguard"]);
+    s.reroll(14., 0, "Typhoon");
+    s.reroll(17.1, 2, "Ice Cold");
+    s.take(17.15, 1);
+    // the very card that was just rerolled
+    s.offer(245., ["It's Critical", "Quickstep", "BEES!!!"]);
+    s.reroll(256., 2, "Terror");
+    s.take(256.05, 2);
+    // and back to fighting before the cards are gone
+    s.offer(486., ["Goliath", "Omni Soul", "Tap Dancer"]);
+    s.take(496., 0);
+    s.click(496.35, 1280., 1300.);
+    // a click on one offer says nothing about the next
+    s.offer(725., ["First-Aid Kit", "Don't Blink", "Light 'Em Up!"]);
+    s.click(735., 752., 653.);
+    s.offer(735.2, ["Dive Bomber", "Mountain Soul", "Ocean Soul"]);
+    s.clear_cards(735.8);
+    s.end(761.);
+    check!(quick_clicks, s, &[(782, 9999)]);
+}
+
 /// Ordinary ARAM: the app has no business here, whatever is on screen.
 #[test]
 fn another_mode() {

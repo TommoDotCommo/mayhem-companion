@@ -1440,7 +1440,7 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, clock: RelicRef, over
             let mut offer = Offer::default();
             let mut rerolls = draft::Rerolls::default();
             let mut last_rerolls = draft::Rerolls::default();
-            let mut click: Option<(u32, Instant)> = None;
+            let mut click: Option<draft::Click> = None;
             let mut pressed = false;
             let mut rarity = None;
             let mut last_closed: Vec<u32> = vec![];
@@ -1672,7 +1672,8 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, clock: RelicRef, over
                     };
                     if changed {
                         if key != shown {
-                            if offer.choices.iter().map(|c| c.0).ne(hits.iter().map(|h| h.id)) {
+                            // another offer altogether: a click on the last one says nothing about it
+                            if !hits.iter().any(|h| offer.choices.iter().any(|c| c.0 == h.id)) {
                                 click = None;
                             }
                             // bonus screens don't use up a round
@@ -1721,10 +1722,15 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, clock: RelicRef, over
                         last_closed = shown.iter().map(|k| k.0).filter(|id| advisor::shard(*id).is_none()).collect();
                         closed_at = clock::now();
                         shown.clear();
+                        let clicked = click.take().filter(|c| clock::since(c.at) < Duration::from_millis(1400));
+                        offer.picked = clicked.and_then(|c| {
+                            let s = shared.read().unwrap();
+                            let places: Vec<_> = s.cards.iter().map(|b| (b.aug_id, b.x + b.w / 2.)).collect();
+                            c.card(&places, s.cards.iter().map(|b| b.h).fold(12., f32::max) * 7.)
+                        });
                         let mut picked = String::new();
                         let picks = {
                             let mut c = ctl.lock().unwrap();
-                            offer.picked = click.take().filter(|(_, at)| clock::since(*at) < Duration::from_millis(1400)).map(|(id, _)| id);
                             let name = offer.picked.and_then(|id| meta.augs.get(&id.to_string())).map_or("not seen", |a| a.name_en.as_str());
                             picked += &format!("round {}: {name}", offer.round);
                             if c.mode != ScanMode::Off && !last_closed.is_empty() {
@@ -1755,11 +1761,11 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, clock: RelicRef, over
                             if let Some((x, y)) = world::cursor() {
                                 let (px, py) = view.local(x, y);
                                 let s = shared.read().unwrap();
-                                click = s
-                                    .cards
-                                    .iter()
-                                    .find(|b| advisor::on_card(px as f32, py as f32, b.x + b.w / 2., b.y, b.h))
-                                    .map(|b| (b.aug_id, clock::now()));
+                                let mut places = s.cards.iter().map(|b| (b.x + b.w / 2., b));
+                                // clicks elsewhere don't count: the cards take a moment to go after a pick
+                                if let Some((x, _)) = places.find(|(x, b)| advisor::on_card(px as f32, py as f32, *x, b.y, b.h)) {
+                                    click = Some(draft::Click { x, at: clock::now() });
+                                }
                             }
                         }
                         pressed = down;

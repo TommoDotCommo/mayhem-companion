@@ -1358,8 +1358,8 @@ impl Engine {
                         .collect::<Vec<_>>();
                     advice.push((format!("Fit · {}", g.name_en), path.join(" · ")));
                     if let Some(gold) = active["currentGold"].as_f64() {
-                        let route = if g.completion.is_empty() { &g.core } else { &g.completion };
-                        let mut missing = route.iter().filter(|i| !items.contains(&i.id)).map(|i| i.id);
+                        let route: Vec<_> = if g.completion.is_empty() { &g.core } else { &g.completion }.iter().map(|i| i.id).collect();
+                        let mut missing = crate::item_sets::to_buy(&dd, &route, &items).into_iter();
                         let next = missing.next().and_then(|id| Some((id, advisor::remaining(&dd, id, &items, gold)?)));
                         if let Some((id, left)) = next {
                             let mut line = m.item_name(id);

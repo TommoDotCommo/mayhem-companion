@@ -52,9 +52,9 @@ fn afford(items: &HashMap<String, DdItem>, target: u32, mut gold: f64, depth: u3
 /// boots towards the build's boots if they still fit, then a Refillable Potion with any spare 150g.
 fn start_block(items: &HashMap<String, DdItem>, order: &[u32], gold: f64) -> Option<Value> {
     let (mut bought, mut left) = afford(items, *order.first()?, gold, 0);
-    let is_boots = |id: &u32| items.get(&id.to_string()).is_some_and(|i| i.tags.iter().any(|t| t == "Boots"));
-    if let Some(boots) = order.iter().skip(1).find(|id| is_boots(id)) {
-        let (got, rest) = afford(items, components(items, *boots).into_iter().find(is_boots).unwrap_or(*boots), left, 0);
+    if let Some(boots) = order.iter().skip(1).find(|id| is_boots(items, **id)) {
+        let basic = components(items, *boots).into_iter().find(|id| is_boots(items, *id));
+        let (got, rest) = afford(items, basic.unwrap_or(*boots), left, 0);
         bought.extend(got);
         left = rest;
     }
@@ -69,23 +69,55 @@ fn start_block(items: &HashMap<String, DdItem>, order: &[u32], gold: f64) -> Opt
     Some(json!({"type": format!("Start · {:.0}g of {:.0}g", gold - left, gold), "items": counted(bought)}))
 }
 
-/// The full build in buying order: a starting purchase, then one step per item: its components (dearest first, the
-/// usual first purchase) and then the item itself. The data lists boots last; they move to
-/// second, where they are normally bought.
-fn buy_order(meta: &Meta, items: &HashMap<String, DdItem>, build: &[u32], start_gold: f64) -> Vec<Value> {
-    let get = |id: u32| items.get(&id.to_string());
+fn is_boots(items: &HashMap<String, DdItem>, id: u32) -> bool {
+    items.get(&id.to_string()).is_some_and(|i| i.tags.iter().any(|t| t == "Boots"))
+}
+
+/// A build's items in the order to buy them. The data lists boots last, whenever people buy them;
+/// they move to second.
+fn in_order(items: &HashMap<String, DdItem>, build: &[u32]) -> Vec<u32> {
     let mut order: Vec<u32> = vec![];
     for id in build {
-        if !order.contains(id) && get(*id).is_some() {
+        if !order.contains(id) && items.contains_key(&id.to_string()) {
             order.push(*id);
         }
     }
-    if let Some(at) = order.iter().position(|id| get(*id).is_some_and(|i| i.tags.iter().any(|t| t == "Boots"))) {
-        if at > 1 {
-            let boots = order.remove(at);
-            order.insert(1, boots);
-        }
+    if let Some(at) = order.iter().position(|id| is_boots(items, *id)).filter(|at| *at > 1) {
+        let boots = order.remove(at);
+        order.insert(1, boots);
     }
+    order
+}
+
+/// What's left of a build, next first. Half of all players never buy boots, so they're only
+/// suggested once: after a second item without them they go to the end.
+pub fn to_buy(items: &HashMap<String, DdItem>, build: &[u32], owned: &[u32]) -> Vec<u32> {
+    let mut order = in_order(items, build);
+    let bought = order.iter().filter(|id| owned.contains(id) && !is_boots(items, **id)).count();
+    order.retain(|id| !owned.contains(id));
+    let Some(at) = order.iter().position(|id| is_boots(items, *id)) else { return order };
+    let boots = order.remove(at);
+    let mut own = owned.iter().filter(|id| is_boots(items, **id)).peekable();
+    let started = own.peek().is_some();
+    // the plain ones cost 300: anything dearer is a finished pair, if not the one in the build
+    if own.any(|id| items[&id.to_string()].gold.total >= 500.) {
+        return order;
+    }
+    let at = match bought {
+        0 => 1,
+        1 => 0,
+        _ if started => 0,
+        _ => order.len(),
+    };
+    order.insert(at.min(order.len()), boots);
+    order
+}
+
+/// The full build in buying order: a starting purchase, then one step per item: its components (dearest first, the
+/// usual first purchase) and then the item itself.
+fn buy_order(meta: &Meta, items: &HashMap<String, DdItem>, build: &[u32], start_gold: f64) -> Vec<Value> {
+    let get = |id: u32| items.get(&id.to_string());
+    let order = in_order(items, build);
     let mut steps: Vec<Value> = start_block(items, &order, start_gold).into_iter().collect();
     for (n, id) in order.iter().enumerate() {
         let Some(item) = get(*id) else { continue };
@@ -379,6 +411,28 @@ mod tests {
         // without recipes the plain full-build row stays
         let pages = make_item_sets(&Meta::default(), &detail, 1, None, false, None, 1400.0);
         assert!(pages[0]["blocks"].as_array().unwrap().iter().any(|b| b["type"] == "Full build"));
+    }
+    #[test]
+    fn boots_are_suggested_second_and_only_once() {
+        // 5 are the build's boots, 6 another pair and 7 the plain ones
+        let dd: HashMap<String, DdItem> = serde_json::from_value(json!({
+            "1": {"gold":{"total":3000}}, "2": {"gold":{"total":2800}}, "3": {"gold":{"total":3200}},
+            "5": {"gold":{"total":1100}, "from":["7"], "tags":["Boots"]}, "6": {"gold":{"total":1250}, "from":["7"], "tags":["Boots"]},
+            "7": {"gold":{"total":300}, "tags":["Boots"]}
+        }))
+        .unwrap();
+        let left = |owned: &[u32]| to_buy(&dd, &[1, 2, 3, 5], owned);
+        assert_eq!(left(&[]), [1, 5, 2, 3]);
+        assert_eq!(left(&[7]), [1, 5, 2, 3]);
+        assert_eq!(left(&[1]), [5, 2, 3]);
+        assert_eq!(left(&[2]), [5, 1, 3]); // whichever item came first
+        assert_eq!(left(&[1, 5]), [2, 3]);
+        assert_eq!(left(&[1, 2]), [3, 5]); // passed over
+        assert_eq!(left(&[1, 2, 7]), [5, 3]); // started after all
+        assert_eq!(left(&[1, 6]), [2, 3]); // wearing another pair
+        assert_eq!(left(&[1, 2, 3]), [5]);
+        assert!(left(&[1, 2, 3, 5]).is_empty());
+        assert_eq!(to_buy(&dd, &[1, 9, 2, 1], &[]), [1, 2]); // no boots, an unknown item and a repeat
     }
     #[test]
     fn removes_only_tool_files_for_this_champion_and_map() {

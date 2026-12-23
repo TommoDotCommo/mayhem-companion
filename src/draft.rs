@@ -206,6 +206,22 @@ impl Rerolls {
     }
 }
 
+/// The last click on a card, by where the card is and not which one: a card rerolled a moment
+/// before may not have been read yet.
+#[derive(Clone, Copy, Debug)]
+pub struct Click {
+    pub x: f32,
+    pub at: std::time::Instant,
+}
+
+impl Click {
+    /// The card in that place. `cards` = ids and centre x, `reach` as in `Rerolls::see`.
+    pub fn card(&self, cards: &[(u32, f32)], reach: f32) -> Option<u32> {
+        let off = |c: &&(u32, f32)| (c.1 - self.x).abs();
+        cards.iter().min_by(|a, b| off(a).total_cmp(&off(b))).filter(|c| off(c) < reach).map(|c| c.0)
+    }
+}
+
 /// Match each offer to the augment League recorded for it. Slots normally follow the rounds, but
 /// bonus augments go in front and push everything along, so look for the offered cards first.
 pub fn match_recorded(offers: &mut [Offer], slots: &[Option<u32>]) {
@@ -474,6 +490,15 @@ mod tests {
         assert!(v[2].is_none());
         assert!(judge(&[card(0.01, false), card(f64::NAN, false)], &[0.0]).iter().all(Option::is_none));
         assert!((phi(0.) - 0.5).abs() < 1e-6 && (phi(1.2816) - 0.9).abs() < 1e-4 && (phi(-1.2816) - 0.1).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_click_takes_the_card_that_ended_up_there() {
+        let click = Click { x: 1000., at: std::time::Instant::now() };
+        assert_eq!(click.card(&[(1, 500.), (2, 1004.), (3, 1500.)], 170.), Some(2));
+        assert_eq!(click.card(&[(1, 500.), (9, 990.), (3, 1500.)], 170.), Some(9)); // rerolled since
+        assert_eq!(click.card(&[(1, 500.), (3, 1500.)], 170.), None); // its title wasn't read
+        assert_eq!(click.card(&[], 170.), None);
     }
 
     #[test]
