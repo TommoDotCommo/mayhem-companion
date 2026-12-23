@@ -789,7 +789,7 @@ impl Engine {
     fn panel(&self, meta: &Meta, detail: &ChampDetail, cid: u32) -> PanelContent {
         let (ratings, kit, playing) = {
             let c = self.scan.lock().unwrap();
-            (c.ratings.clone(), c.kit.is_some(), c.playing.clone())
+            (c.rated(), c.kit.is_some(), c.playing.clone())
         };
         let info = meta.champs.get(&cid.to_string()).cloned().unwrap_or_default();
         let rows = self.cfg.panel_rows;
@@ -1292,7 +1292,9 @@ impl Engine {
             let taken: Vec<_> = journal.picked().collect();
             let detail = self.data.champ_cached(cid);
             let pool = detail.as_ref().map(|d| d.pool.as_slice()).unwrap_or_default();
-            advice.extend(crate::combos::tracker(m, &taken, &self.cfg.augment_goal, pool));
+            let kit = self.scan.lock().unwrap().kit.clone();
+            let gone: Vec<_> = journal.shown().filter(|id| !taken.contains(id)).collect();
+            advice.extend(crate::combos::tracker(m, kit.as_deref(), &taken, &gone, &self.cfg.augment_goal, pool));
             if !needs.is_empty() {
                 advice.push(("Item links".into(), needs.join(" · ")))
             }

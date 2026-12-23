@@ -4,10 +4,11 @@
 //! The constants were tuned by predicting patch 16.24 from 16.23 on 30 champions. The best of three
 //! cards was missed in 21% of offers without any of this, and in 12% with it before the first item.
 //! Known items bring that to 10%; knowing the build for certain would only make it 9%.
-use crate::config::Config;
+use crate::config::{Config, Cutoffs};
 use crate::model::{champ_ratings, AugRating, ChampDetail, DdItem, Meta, Rating, Tier};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 pub const SITE: &str = "https://data.aramkit.com";
 /// Games it takes for a card's result here to count as much as what we expected of it.
@@ -15,6 +16,13 @@ const CARD_GAMES: f64 = 1000.;
 /// The same for one round against all rounds, and for one build against all builds.
 const ROUND_GAMES: f64 = 3000.;
 const BUILD_GAMES: f64 = 1000.;
+/// The same for two cards together against what each does alone. Pairs with fewer games than this
+/// are on the site's list by luck: of 26 on 16.23, not one was still there on 16.24.
+const PAIR_GAMES: f64 = 1000.;
+/// Smaller differences between two cards aren't worth a word.
+const PAIR_WORTH: f64 = 0.01;
+/// Goes up when `parse` keeps something new, so that saved files are fetched again.
+pub const FORMAT: u32 = 1;
 /// What stays uncertain however many games there are.
 const DRIFT: f64 = 0.003;
 /// Matches a new patch needs before it's worth more than the finished one before it.
@@ -29,6 +37,9 @@ pub struct Source {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Builds {
+    /// `FORMAT` when it was saved.
+    #[serde(default)]
+    pub format: u32,
     /// `Source::path`: changes with every new set of results.
     pub source: String,
     pub patch: String,
@@ -41,6 +52,32 @@ pub struct Builds {
     cards: HashMap<u32, Card>,
     /// Average win rate of matches that got to each round.
     rounds: [f64; 4],
+    /// Two cards that do more, or less, together than each of them does alone.
+    #[serde(default)]
+    pairs: Vec<Together>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Together {
+    cards: (u32, u32),
+    pub games: f64,
+    /// Gain on top of both cards' own.
+    pub extra: f64,
+}
+
+impl Together {
+    fn other(&self, id: u32) -> Option<u32> {
+        match self.cards {
+            (a, b) if a == id => Some(b),
+            (a, b) if b == id => Some(a),
+            _ => None,
+        }
+    }
+
+    /// "+4.2 pts"
+    pub fn points(&self) -> String {
+        format!("{:+.1} pts", self.extra * 100.).replace('-', "\u{2212}")
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -223,6 +260,7 @@ struct RawChampion {
     champion: RawStats,
     skills: Vec<RawSkills>,
     augments: RawAugments,
+    augment_combinations: Vec<RawPair>,
     builds: RawBuildLists,
 }
 
@@ -237,6 +275,14 @@ struct RawStats {
 struct RawSkills {
     order: String,
     sample_count: f64,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawPair {
+    augment_ids: Vec<u32>,
+    sample_count: f64,
+    win_rate: f64,
 }
 
 #[derive(Default, Deserialize)]
@@ -355,7 +401,85 @@ impl Builds {
         }
         let skills = c.skills.iter().max_by(|a, b| a.sample_count.total_cmp(&b.sample_count)).map(|s| s.order.replace('>', ""));
         let skills = skills.filter(|o| o.len() == 3 && ['Q', 'W', 'E'].iter().all(|k| o.contains(*k))).unwrap_or_default();
-        Ok(Builds { source: source.path.clone(), patch: source.patch.clone(), wr: short(stats.win_rate), games: stats.sample_count, skills, list, cards, rounds })
+        let mut out = Builds {
+            format: FORMAT,
+            source: source.path.clone(),
+            patch: source.patch.clone(),
+            wr: short(stats.win_rate),
+            games: stats.sample_count,
+            skills,
+            list,
+            cards,
+            rounds,
+            pairs: vec![],
+        };
+        out.pairs = c.augment_combinations.iter().filter(|p| fair(p.sample_count, p.win_rate)).filter_map(|p| out.measure(p)).collect();
+        out.pairs.sort_by(|a, b| b.extra.total_cmp(&a.extra));
+        Ok(out)
+    }
+
+    // -------------------------------------------------------------- two cards together
+
+    /// What a pair does beyond its two cards. Both can point to the same build, and that build may
+    /// win more anyway, so they're compared on the builds people make with the two of them.
+    fn measure(&self, p: &RawPair) -> Option<Together> {
+        let [x, y] = p.augment_ids[..] else { return None };
+        let (a, b) = (self.cards.get(&x)?, self.cards.get(&y)?);
+        if x == y || p.sample_count < PAIR_GAMES {
+            return None;
+        }
+        let share = |c: &Card, build: usize| {
+            let all: f64 = c.builds.iter().map(|seen| seen.0).sum();
+            if all > 0. { c.builds[build].0 / all } else { self.list[build].share }
+        };
+        let (mut sum, mut all) = (0., 0.);
+        for i in 0..self.list.len() {
+            let likely = share(a, i) * share(b, i) / self.list[i].share.max(1e-3);
+            sum += likely * (self.gain(a, i) + self.gain(b, i) - self.edge(i));
+            all += likely;
+        }
+        let apart = if all > 0. { sum / all } else { a.all.1 + b.all.1 };
+        let extra = short((p.win_rate - self.wr - apart) * p.sample_count / (p.sample_count + PAIR_GAMES));
+        (extra.abs() >= PAIR_WORTH).then_some(Together { cards: (x, y), games: p.sample_count, extra })
+    }
+
+    pub fn together(&self, a: u32, b: u32) -> Option<&Together> {
+        self.pairs.iter().find(|p| p.other(a) == Some(b))
+    }
+
+    /// The card you have that changes this one the most. Only the one: two that do the same for it
+    /// would count twice.
+    pub fn partner(&self, id: u32, taken: &[u32]) -> Option<(u32, &Together)> {
+        let known = self.pairs.iter().filter_map(|p| Some((p.other(id).filter(|o| taken.contains(o))?, p)));
+        known.max_by(|a, b| a.1.extra.abs().total_cmp(&b.1.extra.abs()))
+    }
+
+    /// Good pairs with at least one of these cards, best first: one you have, the other, and how good.
+    pub fn pairs_with(&self, taken: &[u32]) -> Vec<(u32, u32, &Together)> {
+        let has = |id: u32| taken.contains(&id);
+        let order = |p: &Together| if has(p.cards.0) { p.cards } else { (p.cards.1, p.cards.0) };
+        self.pairs.iter().filter(|p| p.extra > 0. && (has(p.cards.0) || has(p.cards.1))).map(|p| (order(p).0, order(p).1, p)).collect()
+    }
+
+    /// The ratings once these cards are taken.
+    pub fn with(&self, ratings: &Arc<HashMap<u32, AugRating>>, taken: &[u32], cutoffs: &Cutoffs) -> Arc<HashMap<u32, AugRating>> {
+        let mut ids: Vec<u32> = self.pairs.iter().flat_map(|p| [p.cards.0, p.cards.1]).filter(|id| !taken.contains(id)).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let known: Vec<_> = ids.into_iter().filter_map(|id| Some((id, self.partner(id, taken)?.1))).collect();
+        if known.is_empty() {
+            return ratings.clone();
+        }
+        let mut out = HashMap::clone(ratings);
+        for (id, pair) in known {
+            let Some(r) = out.get_mut(&id).filter(|r| !r.global) else { continue };
+            for r in std::iter::once(&mut r.overall).chain(&mut r.rounds) {
+                let delta = r.delta + pair.extra;
+                *r = Rating { tier: Tier::from_delta(delta, cutoffs), wr: r.wr + pair.extra, delta, games: r.games };
+            }
+            r.errors.iter_mut().for_each(|e| *e = e.hypot(crate::draft::error(pair.games, PAIR_GAMES)));
+        }
+        Arc::new(out)
     }
 
     // -------------------------------------------------------------- which build
@@ -457,14 +581,15 @@ impl Builds {
     }
 
     /// Which of these cards would do clearly better on another build that people really play than
-    /// the best of them does here: its place, the build and the gain there.
-    pub fn better_elsewhere(&self, ids: &[u32], playing: &Playing) -> Vec<(usize, usize, f64)> {
-        let cards: Vec<_> = ids.iter().map(|id| self.cards.get(id)).collect();
+    /// the best of them does here, with the cards you have: its place, the build and the gain there.
+    pub fn better_elsewhere(&self, ids: &[u32], taken: &[u32], playing: &Playing) -> Vec<(usize, usize, f64)> {
+        let extra = |id: &u32| self.partner(*id, taken).map_or(0., |p| p.1.extra);
+        let cards: Vec<_> = ids.iter().map(|id| Some((self.cards.get(id)?, extra(id)))).collect();
         let mix = |c: &Card| playing.odds.iter().enumerate().map(|(b, p)| p * self.gain(c, b)).sum::<f64>();
-        let here = cards.iter().flatten().map(|c| mix(c)).fold(f64::NEG_INFINITY, f64::max);
-        let other = |c: &Card| {
+        let here = cards.iter().flatten().map(|(c, extra)| mix(c) + extra).fold(f64::NEG_INFINITY, f64::max);
+        let other = |(c, extra): (&Card, f64)| {
             let real = |b: &usize| *b != playing.at && self.list[*b].share >= 0.05 && c.builds[*b].0 >= 3000.;
-            let best = (0..self.list.len()).filter(real).map(|b| (b, self.gain(c, b))).max_by(|a, b| a.1.total_cmp(&b.1));
+            let best = (0..self.list.len()).filter(real).map(|b| (b, self.gain(c, b) + extra)).max_by(|a, b| a.1.total_cmp(&b.1));
             best.filter(|b| here.is_finite() && b.1 >= here + 0.01)
         };
         cards.iter().enumerate().filter_map(|(i, c)| c.and_then(other).map(|(b, gain)| (i, b, gain))).collect()
@@ -555,7 +680,7 @@ impl Builds {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use serde_json::{json, Value};
 
@@ -665,10 +790,65 @@ mod tests {
         assert!(any[&7].error(None, 300.) < crit[&7].error(None, 300.) && crit[&7].error(Some(4), 300.) < 0.01);
         let playing = b.playing(None, Why::Common, &[1, 2], None);
         // a card that would be worth changing the build for
-        let better = b.better_elsewhere(&[7, 9], &playing);
+        let better = b.better_elsewhere(&[7, 9], &[], &playing);
         assert_eq!(better.iter().map(|x| (x.0, x.1)).collect::<Vec<_>>(), [(0, 1)]);
-        assert!(b.better_elsewhere(&[8, 9], &playing).is_empty() && b.better_elsewhere(&[1, 2], &playing).is_empty());
+        assert!(b.better_elsewhere(&[8, 9], &[], &playing).is_empty() && b.better_elsewhere(&[1, 2], &[], &playing).is_empty());
         assert_eq!(b.by_build(7).len(), 2);
+    }
+
+    /// Cards 1 and 2 mostly go with crit, which wins ten points more than AP; 3 and 4 go with
+    /// either. `pairs`: two cards, games and win rate.
+    pub fn with_pairs(pairs: &[(u32, u32, f64, f64)]) -> Builds {
+        let build = |key: &str, share: f64, wr: f64, games: f64| json!({"key": key, "sampleCount": games * share, "pickRate": share, "winRate": wr});
+        let card = |id: u32, crit: f64| (json!({"id": id, "sampleCount": 1e6, "winRate": 0.45 + 0.1 * crit}),
+            json!({"augmentId": id, "archetypes": [build("ap", 1. - crit, 0.45, 1e6), build("crit", crit, 0.55, 1e6)]}));
+        let (all, by): (Vec<_>, Vec<_>) = [card(1, 0.9), card(2, 0.9), card(3, 0.5), card(4, 0.5)].into_iter().unzip();
+        let pairs: Vec<_> = pairs.iter().map(|p| json!({"augmentIds": [p.0, p.1], "sampleCount": p.2, "winRate": p.3})).collect();
+        let champion = json!({"champion": {"stats": {"sampleCount": 1e7, "winRate": 0.5}}, "augments": {"all": all}, "augmentCombinations": pairs,
+            "builds": {"unfiltered": {"archetypes": [build("ap", 0.5, 0.45, 1e7), build("crit", 0.5, 0.55, 1e7)]}}});
+        let source = Source { path: "data/x".into(), patch: "1.1".into() };
+        Builds::parse(&source, champion.to_string().as_bytes(), json!({"builds": by}).to_string().as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn a_pair_is_what_two_cards_do_beyond_their_build() {
+        let extra = |games: f64, wr: f64| with_pairs(&[(1, 2, games, wr)]).together(2, 1).map(|p| p.extra);
+        // both are four points up because of crit, so together they still win what crit wins
+        assert_eq!((extra(1e6, 0.549), extra(1e6, 0.555)), (None, None));
+        let good = extra(9000., 0.60).unwrap();
+        assert!((good - 0.9 * (0.60 - 0.549)).abs() < 0.002, "{good}"); // a tenth off for so few games
+        assert!(extra(9000., 0.50).unwrap() < -0.04);
+        assert_eq!(extra(900., 0.9), None); // luck
+        let odd = with_pairs(&[(1, 1, 9e4, 0.9), (1, 99, 9e4, 0.9), (1, 3, 9e4, 1.7), (1, 4, 9e4, 0.6)]);
+        assert_eq!(odd.pairs.len(), 1);
+        assert_eq!((odd.pairs[0].points().as_str(), Together { extra: -0.0312, ..odd.pairs[0] }.points().as_str()), ("+5.9 pts", "\u{2212}3.1 pts"));
+        assert_eq!(odd.pairs_with(&[4]).iter().map(|p| (p.0, p.1)).collect::<Vec<_>>(), [(4, 1)]);
+        assert!(odd.pairs_with(&[2]).is_empty());
+    }
+
+    #[test]
+    fn a_card_is_rated_with_the_ones_you_have() {
+        let b = with_pairs(&[(1, 3, 1e6, 0.60), (2, 3, 1e6, 0.58), (3, 4, 1e6, 0.45)]);
+        let r = Rating { tier: Tier::B, wr: 0.5, delta: 0., games: 1e6 };
+        let card = |global| AugRating { overall: r, rounds: vec![r; 4], global, informed: true, errors: vec![0.003; 5] };
+        let ratings = Arc::new(HashMap::from([(1, card(false)), (2, card(false)), (3, card(false)), (4, card(true))]));
+        let cutoffs = Config::default().tier_cutoffs;
+        let with = |taken: &[u32]| b.with(&ratings, taken, &cutoffs);
+        assert!(Arc::ptr_eq(&with(&[]), &ratings) && Arc::ptr_eq(&with(&[99]), &ratings));
+        // two good partners: the better one counts, not the sum
+        let both = with(&[1, 2]);
+        let extra = b.together(1, 3).unwrap().extra;
+        assert!(extra > b.together(2, 3).unwrap().extra && extra > 0.05);
+        for round in [None, Some(1), Some(4)] {
+            let r = both[&3].at_round(round).0;
+            assert_eq!((r.tier, r.delta, r.wr, r.games), (Tier::SPlus, extra, 0.5 + extra, 1e6));
+            assert!(both[&3].error(round, 300.) > 0.003 && both[&3].error(round, 300.) < 0.004);
+        }
+        assert_eq!((both[&1].overall.delta, both[&2].overall.delta), (0., 0.)); // already yours
+        // worse with one you have, unless it was only rated from other champions
+        assert_eq!((with(&[3])[&1].overall.tier, with(&[3])[&4].overall.delta), (Tier::SPlus, 0.));
+        assert_eq!(with(&[4])[&3].overall.tier, Tier::F);
+        assert_eq!(b.partner(3, &[1, 4]).unwrap().0, 1);
     }
 
     #[test]

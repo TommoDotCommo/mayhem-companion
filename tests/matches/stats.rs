@@ -82,6 +82,9 @@ pub const ITEMS: [(u32, &str, u32, &[&str], &[&str], f64); 15] = [
     (3031, "Infinity Edge", 3500, &[], &["Damage", "CriticalStrike"], 0.),
     (3134, "Serrated Dirk", 1000, &[], &["Damage"], 0.),
 ];
+/// Two of Kai'Sa's cards, games and win rate together: one pair is far better than its cards are
+/// alone, one far worse, and one has too few games to say.
+const PAIRS: [(&str, &str, f64, f64); 3] = [("Typhoon", "Terror", 20_000., 0.62), ("Typhoon", "Firebrand", 20_000., 0.42), ("Typhoon", "Soul Siphon", 600., 0.9)];
 /// What everyone buys, in order.
 pub const BUILD: [u32; 5] = [6655, 3020, 4645, 3089, 3157];
 /// Kai'Sa's other build.
@@ -157,8 +160,10 @@ pub fn builds(id: u32, cards: &[u32], list: &[(&str, f64, &[u32])]) -> Value {
     let all = |n: f64| cards.iter().map(|c| json!({"id": c, "sampleCount": n, "winRate": whole(*c)})).collect::<Vec<_>>();
     let stages: Map<_, _> = (1..=4).map(|n| (n.to_string(), all(50_000.).into())).collect();
     let main: Vec<_> = list.iter().enumerate().map(|(i, b)| build(b, 0.5 - 0.01 * i as f64, 1e6 * b.1)).collect();
+    let card = |name: &str| CARDS.iter().find(|c| c.2 == name).unwrap().0;
+    let pairs: Vec<_> = PAIRS.iter().map(|p| json!({"augmentIds": [card(p.0), card(p.1)], "sampleCount": p.2, "winRate": p.3})).collect();
     let champion = json!({"champion": {"stats": {"sampleCount": 1e6, "winRate": 0.5}}, "skills": [{"order": "Q>E>W", "sampleCount": 1e5}],
-        "augments": {"all": all(200_000.), "stages": stages}, "builds": {"unfiltered": {"archetypes": main}}});
+        "augments": {"all": all(200_000.), "stages": stages}, "augmentCombinations": pairs, "builds": {"unfiltered": {"archetypes": main}}});
     let with = |c: u32| json!({"augmentId": c, "archetypes": list.iter().enumerate().map(|(i, b)| build(b, wr(c, i), 1e5 * b.1)).collect::<Vec<_>>()});
     let by_card = json!({"builds": cards.iter().map(|c| with(*c)).collect::<Vec<_>>()});
     let source = Source { path: "data/made-up".into(), patch: "1.1".into() };

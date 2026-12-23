@@ -35,7 +35,11 @@ To test this, ratings from patch 16.23 had to find the best of three cards on 16
 
 ARAMKit's own results were the judge, which favours it. Some players also choose a build because of a card they were given, so part of a card's gain on a build can be the reason they went for it.
 
-**Shard grades** score your items by their listed stats. Before you've bought anything, they use your champion's most common build. Shard grades and pair notes are rules of thumb and never change a win rate.
+**Pairs of cards** come from ARAMKit too, which lists ten for each champion. Two cards often win a lot together only because both suit the same strong build, so the app first works out what the two should win on the builds people make with them, and counts what's left. Pairs under 1,000 games are left out: of 26 of those on 16.23, none was still listed on 16.24. The rest are pulled towards nothing, with 1,000 games counting for half, and differences under a point are dropped. If you have several cards that go with the same one, only the strongest pair counts, since they may well do the same for it.
+
+For 16 champions on 16.24 that leaves 80 of 160 pairs: 74 better together, typically by 2.5 points, and 6 worse. Of the 90 it would have used on 16.23, 60 were still listed on 16.24, and 59 of those went the same way. Their size was off by 0.7 points on average, against 4.8 if pairs were ignored. The other 30 can't be checked, and neither can any pair that ARAMKit doesn't list.
+
+**Shard grades** score your items by their listed stats. Before you've bought anything, they use your champion's most common build. Shard grades, and pair notes without points, are rules of thumb and never change a win rate.
 
 **Downloads from ARAMKit** are two public files for each champion you play or look up, about a megabyte in all. They're boiled down to about 25 KB and only fetched again when ARAMKit has new results. A new patch is used once it has three million matches, and the one before until then. The skill order comes from the same files. The rarity odds come from one ARAMKit page, with a built-in copy for when it's unreachable.
 

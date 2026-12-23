@@ -1,4 +1,5 @@
 //! Match observations and build heuristics. Never modify empirical ratings.
+use crate::builds::Builds;
 use crate::model::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -58,6 +59,10 @@ impl Journal {
 
     pub fn picked(&self) -> impl Iterator<Item = u32> + '_ {
         self.offers.iter().filter_map(|o| o.picked)
+    }
+    /// Every card you've been shown. None of them comes back.
+    pub fn shown(&self) -> impl Iterator<Item = u32> + '_ {
+        self.offers.iter().flat_map(|o| o.choices.iter().map(|c| c.0).chain(o.rerolled.iter().copied()))
     }
     pub fn close(&mut self, offer: Offer) {
         if offer.choices.is_empty() || offer.choices.iter().any(|(id, _)| shard(*id).is_some()) {
@@ -204,10 +209,15 @@ fn supplies(source: &AugInfo, target: &AugInfo) -> Option<&'static str> {
     }
 }
 
-/// What a card needs, and which of your picks it may go with.
-pub fn interactions(meta: &Meta, champion: u32, picks: &[u32], candidate: u32, owned: &[u32]) -> Vec<String> {
+/// What a card needs, and which of your picks it goes with: measured where there are results, and
+/// otherwise going by the descriptions.
+pub fn interactions(meta: &Meta, kit: Option<&Builds>, champion: u32, picks: &[u32], candidate: u32, owned: &[u32]) -> Vec<String> {
     let Some(a) = meta.augs.get(&candidate.to_string()) else { return vec![] };
     let mut notes = vec![];
+    if let Some((id, pair)) = kit.and_then(|k| k.partner(candidate, picks)) {
+        let word = if pair.extra > 0. { "Pair" } else { "Weaker" };
+        notes.push(format!("{word} with {}, {}", crate::combos::name(meta, id), pair.points()));
+    }
     for item in requirements(&a.name_en) {
         let have = owned.iter().any(|id| norm(&meta.item_name(*id)) == norm(item));
         notes.push(format!("{} {item}", if have { "Owned" } else { "Needs" }));
@@ -231,6 +241,9 @@ pub fn interactions(meta: &Meta, champion: u32, picks: &[u32], candidate: u32, o
     for &id in picks {
         let Some(other) = meta.augs.get(&id.to_string()).filter(|_| !seen.contains(&id)) else { continue };
         seen.push(id);
+        if kit.is_some_and(|k| k.together(candidate, id).is_some()) {
+            continue;
+        }
         let known = catalog.iter().find(|&&(x, y, _)| (x, y) == (candidate, id) || (x, y) == (id, candidate));
         if let Some(kind) = known.map(|t| t.2).or_else(|| supplies(a, other)).or_else(|| supplies(other, a)) {
             notes.push(format!("{} {}", if known.is_some() { "Pair with" } else { "Pair?" }, other.name_en));
@@ -490,10 +503,23 @@ mod tests {
             m.augs.entry(id.to_string()).or_default().name_en = name.into();
         }
         m.champs.entry("22".into()).or_default().name_en = "Ashe".into();
-        assert_eq!(interactions(&m, 22, &[2, 3, 4, 2], 1, &[])[0], "Pair with With Haste");
-        assert_eq!(interactions(&m, 22, &[2, 3, 4, 2], 1, &[]).len(), 2);
-        assert!(interactions(&m, 22, &[3, 4], 1, &[]).is_empty());
-        assert!(interactions(&m, 22, &[], 5, &[])[0].contains("R stun"));
+        assert_eq!(interactions(&m, None, 22, &[2, 3, 4, 2], 1, &[])[0], "Pair with With Haste");
+        assert_eq!(interactions(&m, None, 22, &[2, 3, 4, 2], 1, &[]).len(), 2);
+        assert!(interactions(&m, None, 22, &[3, 4], 1, &[]).is_empty());
+        assert!(interactions(&m, None, 22, &[], 5, &[])[0].contains("R stun"));
+    }
+    #[test]
+    fn measured_pairs_are_noted_first_with_their_points() {
+        let mut m = Meta::default();
+        for (id, name) in [(1, "Recursion"), (2, "With Haste"), (3, "Firebrand"), (4, "Terror")] {
+            m.augs.entry(id.to_string()).or_default().name_en = name.into();
+        }
+        let kit = crate::builds::tests::with_pairs(&[(1, 3, 1e6, 0.60), (1, 2, 1e6, 0.45)]);
+        let notes = |picks: &[u32], card: u32| interactions(&m, Some(&kit), 22, picks, card, &[]);
+        assert_eq!(notes(&[3], 1), [format!("Pair with Firebrand, {}", kit.together(1, 3).unwrap().points())]);
+        // the list of ideas has these two as a pair, and the results say otherwise
+        assert_eq!(notes(&[2], 1), [format!("Weaker with With Haste, {}", kit.together(1, 2).unwrap().points())]);
+        assert!(notes(&[4], 1).is_empty());
     }
     #[test]
     fn recipe_credit_is_not_double_counted() {

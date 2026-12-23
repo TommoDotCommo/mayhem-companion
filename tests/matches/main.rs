@@ -378,3 +378,19 @@ fn the_build_changes() {
     s.end(641.);
     check!(the_build_changes, s, &[(662, 9999)]);
 }
+
+/// The card you have makes one of the next three much better and another one worse.
+#[test]
+fn a_pair_of_cards() {
+    let ours = [stats::KAISA, 32, 222, 99, 40];
+    let theirs = [stats::GAREN, 51, 44, 22, stats::WUKONG];
+    let game = Game { ours, theirs, to: 520., ..Default::default() };
+    let mut s = Scene::new(WQHD);
+    s.start(0., &game, "en_US");
+    s.offer(8., ["Erosion", "Typhoon", "Homeguard"]);
+    s.take(24., 1);
+    s.offer(245., ["Terror", "Firebrand", "Soul Siphon"]);
+    s.take(262., 0);
+    s.end(521.);
+    check!(a_pair_of_cards, s, &[(542, 9999)]);
+}

@@ -1,4 +1,6 @@
-//! Mechanic-based pair ideas. These do not change empirical win rates.
+//! Pairs of cards: the measured ones (see `builds`) and, where there are none, ideas from what the
+//! cards do. The ideas never change a rating.
+use crate::builds::Builds;
 use crate::model::Meta;
 
 // Match both names against this patch's data. Missing or renamed augments
@@ -63,7 +65,8 @@ pub fn progress(goal: &[u32], picks: &[u32]) -> (usize, Vec<u32>) {
     (goal.len() - missing.len(), missing)
 }
 
-pub fn tracker(meta: &Meta, picks: &[u32], goal: &[u32], pool: &[crate::model::AugStat]) -> Vec<(String, String)> {
+/// Rows about your set and the pairs you have or could still get. `gone`: cards that can't come back.
+pub fn tracker(meta: &Meta, kit: Option<&Builds>, picks: &[u32], gone: &[u32], goal: &[u32], pool: &[crate::model::AugStat]) -> Vec<(String, String)> {
     let mut rows = vec![];
     if !goal.is_empty() {
         let (count, missing) = progress(goal, picks);
@@ -75,12 +78,22 @@ pub fn tracker(meta: &Meta, picks: &[u32], goal: &[u32], pool: &[crate::model::A
         };
         rows.push((label, value));
     }
-    for pair in pairs(meta, picks) {
-        if !pair.complete && !pool.is_empty() && !pool.iter().any(|a| a.id == pair.partner) {
-            continue;
+    let mut row = |have: u32, partner: u32, what: &str| {
+        let complete = picks.contains(&partner);
+        if complete || !gone.contains(&partner) {
+            let label = if complete { "Pair" } else { "Possible" };
+            rows.push((format!("{label} · {what}"), format!("{} + {}", name(meta, have), name(meta, partner))));
         }
-        let label = if pair.complete { "Pair" } else { "Possible" };
-        rows.push((format!("{label} · {}", pair.kind), format!("{} + {}", name(meta, pair.have), name(meta, pair.partner))));
+    };
+    for (have, partner, pair) in kit.map(|k| k.pairs_with(picks)).unwrap_or_default() {
+        row(have, partner, &pair.points());
+    }
+    for pair in pairs(meta, picks) {
+        let measured = kit.is_some_and(|k| k.together(pair.have, pair.partner).is_some());
+        let offered = pair.complete || pool.is_empty() || pool.iter().any(|a| a.id == pair.partner);
+        if !measured && offered {
+            row(pair.have, pair.partner, pair.kind);
+        }
     }
     rows
 }
@@ -105,11 +118,27 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert!(rows[0].complete);
         let pool = [crate::model::AugStat { id: 1, ..Default::default() }];
-        assert!(tracker(&meta, &[1], &[], &pool).is_empty());
-        assert_eq!(tracker(&meta, &[2], &[1, 2], &pool).len(), 2);
-        assert_eq!(tracker(&meta, &[1, 2], &[1, 2], &pool)[0].1, "Complete");
+        assert!(tracker(&meta, None, &[1], &[], &[], &pool).is_empty());
+        assert_eq!(tracker(&meta, None, &[2], &[], &[1, 2], &pool).len(), 2);
+        assert_eq!(tracker(&meta, None, &[1, 2], &[], &[1, 2], &pool)[0].1, "Complete");
         meta.augs.remove("2");
         assert!(pairs(&meta, &[1]).is_empty());
+    }
+    #[test]
+    fn measured_pairs_come_first_and_replace_the_idea() {
+        let mut meta = Meta::default();
+        for (id, name) in [(1, "Recursion"), (2, "With Haste"), (3, "Firebrand"), (4, "Terror")] {
+            meta.augs.entry(id.to_string()).or_default().name_en = name.into();
+        }
+        let kit = crate::builds::tests::with_pairs(&[(1, 3, 1e6, 0.60), (1, 4, 1e6, 0.62), (2, 4, 1e6, 0.45)]);
+        let rows = |picks: &[u32], gone: &[u32]| tracker(&meta, Some(&kit), picks, gone, &[], &[]).into_iter().map(|r| format!("{}: {}", r.0, r.1)).collect::<Vec<_>>();
+        let (best, next) = (kit.together(1, 4).unwrap().points(), kit.together(1, 3).unwrap().points());
+        let idea = format!("Possible · {}: Recursion + With Haste", catalog(&meta)[0].2);
+        assert_eq!(rows(&[1], &[]), [format!("Possible · {best}: Recursion + Terror"), format!("Possible · {next}: Recursion + Firebrand"), idea.clone()]);
+        assert_eq!(rows(&[1, 3], &[4]), [format!("Pair · {next}: Recursion + Firebrand"), idea]);
+        assert!(rows(&[4], &[1]).is_empty()); // the weaker one isn't worth going for
+        let measured = crate::builds::tests::with_pairs(&[(1, 2, 1e6, 0.45)]);
+        assert!(tracker(&meta, Some(&measured), &[1], &[], &[], &[]).is_empty());
     }
 }
 

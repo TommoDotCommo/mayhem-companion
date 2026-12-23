@@ -42,10 +42,12 @@ Each card gets a badge just above it.
 
 - **What to do** comes first: **Take**, **Best so far**, **Reroll**, **Close call** or **Skip**, with the reason underneath. Each card has one reroll and a card you've seen never comes back, so rerolling anything but the best card is free. The best card is only worth rerolling if the average result is better. The app keeps track of the rerolls you've spent and the cards that are gone.
 - **Three bars** show how clearly the best card beats the next one. One bar is close to a coin flip.
-- **Tier and win rate** are for your champion and build, in the round you're on. Tiers run S+, S, A, B, C, D, F.
+- **Tier and win rate** are for your champion and build, in the round you're on, and count the cards you already have where two are known to do more or less together. Tiers run S+, S, A, B, C, D, F.
 - **Rank** is among every augment of that rarity, for your champion, build and round. The top 10% are green and the bottom 10% red.
 - **What it gives,** such as AP or cooldown. This only describes the card. Matching your items doesn't predict winning, so the badge doesn't judge it.
-- **Notes** point out items a card needs, possible pairs with cards you have, cards with under 100 games behind them, and cards that would do clearly better on another build while there's still time to switch. **Settings → Card badges** has a short, a standard and a detailed badge.
+- **Notes** point out items a card needs, cards you have that it goes with, cards with under 100 games behind them, and cards that would do clearly better on another build while there's still time to switch. **Settings → Card badges** has a short, a standard and a detailed badge.
+
+**Pairs.** "Pair with Terror, +4.2 pts" means that the two have won 4.2 points more together than you'd expect from each of them on that build. "Weaker with" is the opposite. Those points are already in the card's win rate, tier and rank. A pair without points is an idea from what the cards do. It has no results behind it and changes nothing. Live and the F8 panel list the pairs you have and the ones you could still get, best first.
 
 **Your build.** The same card can be great on one build and poor on another, so tiers, ranks and rerolls follow yours. The badge names it, as in "round 3, crit".
 
@@ -105,7 +107,7 @@ Fights, offers and the item timeline need the app to be running during the match
 
 **Champion pages** have the balance changes for ARAM and Mayhem, builds with their win rates against the champion's average, the strongest items, and the best and worst augments of each rarity, for any build and round. Hover an augment to compare builds. Your presets for the champion are there too.
 
-**Augments** is a tier list from S+ to F. Select a card to see which champions it's best and worst on, and what it might pair with. Pairs come from card descriptions and shared mechanics. They don't change win rates and don't promise the two work together.
+**Augments** is a tier list from S+ to F. Select a card to see which champions it's best and worst on, and what it might pair with. Those pairs come from card descriptions and shared mechanics, not from results, and don't promise the two work together. Pairs with results depend on the champion, so they show up during matches and in the Planner.
 
 **Patch** compares champions, augments and items with the previous patch. These are changes in results, not a list of what Riot changed.
 
@@ -115,7 +117,7 @@ Fights, offers and the item timeline need the app to be running during the match
 
 ## Lab
 
-**Planner.** Put together a champion or role, up to six items and four augments. You see the cost, the listed stats, each augment's own win rate with those items and possible pairs, with proven builds to compare. Passives and ability scaling aren't counted, and separate win rates can't tell you how a combination does.
+**Planner.** Put together a champion or role, up to six items and four augments. You see the cost, the listed stats, each augment's own win rate with those items, and pairs, with proven builds to compare. A pair with points has results on that champion, and the points come on top of the two win rates. Passives and ability scaling aren't counted, and nothing here can tell you how the whole combination does.
 
 - **Presets** are the builds you've saved, in the list on the left. Click one to open it. **Copy code** gives you a `MAY1-` code to send to a friend, and pasting one above the list opens it.
 - **Track augments** makes the plan's cards your set, so badges, Live and the F8 panel follow them.

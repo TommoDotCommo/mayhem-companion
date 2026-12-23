@@ -234,7 +234,8 @@ impl Data {
         }
         let path = self.dir.join(builds_file(cid));
         let saved = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Builds>(&b).ok());
-        let new = self.download_builds(cid, saved.as_ref().map(|b| b.source.as_str()));
+        let whole = saved.as_ref().filter(|b| b.format == builds::FORMAT);
+        let new = self.download_builds(cid, whole.map(|b| b.source.as_str()));
         let builds = match (new, saved) {
             (Ok(Some(new)), _) => {
                 let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
@@ -521,6 +522,17 @@ mod tests {
         forget();
         assert_eq!(open().builds(1).unwrap().source, "data/b");
         assert!(open().builds(2).is_err());
+        // saved by a version that kept less: fetched again, though the results are the same
+        let file = dir.join(builds_file(1));
+        let mut old: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        old.as_object_mut().unwrap().remove("format");
+        std::fs::write(&file, old.to_string()).unwrap();
+        assert_eq!(open().builds(1).unwrap().source, "data/b"); // but not thrown away
+        *results.lock().unwrap() = "b";
+        forget();
+        let before = big();
+        assert_eq!((open().builds(1).unwrap().format, big()), (builds::FORMAT, before + 2));
+        assert_eq!((open().builds(1).unwrap().format, big()), (builds::FORMAT, before + 2));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

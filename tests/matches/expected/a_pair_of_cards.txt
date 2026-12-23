@@ -1,0 +1,20 @@
+  0:00  build: AP, the most common build
+  0:00  client: PUT /lol-item-sets/v1/item-sets/1/sets
+  0:00  client: PATCH /lol-champ-select/v1/session/my-selection
+  0:04  matchup: 54.7%
+  0:06  panel: closed
+  0:20  build: AP, the most common build
+  0:20  next buy: Luden's Echo
+  0:28  cards: Erosion B (7/12) Skip, Typhoon S (1/12) Take, Homeguard D (11/12) Skip
+  0:29  voice: Take Typhoon, in the middle.
+  0:44  picked: round 1: Typhoon
+  0:44  cards: none
+  1:55  voice: Both outer relics in ten seconds.
+  2:40  voice: Two relics in ten seconds.
+  2:50  next buy: Sorcerer's Shoes
+  4:25  cards: Terror S+ (2/12) Keep, Firebrand F (12/12) Reroll, Soul Siphon S (6/12) Reroll
+  4:26  voice: Keep Terror, on the left. Reroll the others.
+  4:42  picked: round 2: Terror
+  4:42  cards: none
+  5:20  next buy: Shadowflame
+  7:50  next buy: Rabadon's Deathcap

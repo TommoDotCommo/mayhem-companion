@@ -1,5 +1,6 @@
 //! State shared between the engine, the card scanner, the overlay and the companion UI.
 
+use crate::config::Config;
 use crate::model::{AugRating, BuildProfile, Meta, Tier};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -96,6 +97,14 @@ impl ScanCtl {
             worker.unpark();
             crate::clock::poke(crate::clock::SCANNER);
         }
+    }
+
+    /// What each card is worth now: some do more, or less, with one you already have.
+    pub fn rated(&self) -> Arc<HashMap<u32, AugRating>> {
+        let Some(kit) = &self.kit else { return self.ratings.clone() };
+        let taken: Vec<_> = self.journal.picked().collect();
+        let cutoffs = self.settings.as_ref().map_or_else(|| Config::default().tier_cutoffs, |c| c.tier_cutoffs);
+        kit.with(&self.ratings, &taken, &cutoffs)
     }
 
     pub fn save_picks(&self) {

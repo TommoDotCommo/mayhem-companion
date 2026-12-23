@@ -365,6 +365,7 @@ impl App {
             self.data.load_async(format!("champ{id}"), move |d| d.champ(id).map(|_| ()), repaint);
         }
         let rated = self.plan_ratings(meta);
+        let kit = self.kit(self.lab.plan.champion);
         let lab = &mut self.lab;
         let p = &mut lab.plan;
         let empty = p.items.is_empty() && p.augments.is_empty();
@@ -449,12 +450,12 @@ impl App {
                     }
                 }
             });
-            let notes = in_words(&crate::advisor::interactions(meta, p.champion, &p.augments, id, &p.items));
+            let notes = in_words(&crate::advisor::interactions(meta, kit.as_deref(), p.champion, &p.augments, id, &p.items));
             if !notes.is_empty() {
                 ui.label(RichText::new(notes).font(reg(13.)).color(DIM)).on_hover_text("Possible links. Check the exact trigger in game.");
             }
         }
-        for (k, v) in combos::tracker(meta, &p.augments, &[], detail.as_ref().map(|d| d.pool.as_slice()).unwrap_or_default()) {
+        for (k, v) in combos::tracker(meta, kit.as_deref(), &p.augments, &[], &[], detail.as_ref().map(|d| d.pool.as_slice()).unwrap_or_default()) {
             let (state, kind) = k.split_once(" · ").unwrap_or((&k, ""));
             let state = if state == "Possible" { "Possible pair" } else { "Completed pair" };
             ui.colored_label(DIM, format!("{state}: {v} ({})", kind.to_lowercase()));
@@ -789,4 +790,7 @@ fn in_words(notes: &[String]) -> String {
 fn notes_read_as_a_sentence_and_leave_known_pairs_out() {
     let notes = ["Needs Heartsteel", "Pair with Firebrand", "Pair / On-hit", "Pair? Tap Dancer", "Pair / Crit"].map(String::from);
     assert_eq!(in_words(&notes), "Needs Heartsteel. May go with Tap Dancer (crit)");
+    let measured = ["Pair with Terror, +4.2 pts", "Needs Heartsteel", "Pair with Firebrand", "Pair / On-hit"].map(String::from);
+    assert_eq!(in_words(&measured), "Needs Heartsteel");
+    assert_eq!(in_words(&["Weaker with Terror, \u{2212}1.5 pts".into()]), "Weaker with Terror, \u{2212}1.5 pts");
 }
