@@ -21,6 +21,13 @@ const BUILD_GAMES: f64 = 1000.;
 const PAIR_GAMES: f64 = 1000.;
 /// Smaller differences between two cards aren't worth a word.
 const PAIR_WORTH: f64 = 0.01;
+/// A skill order has to be played this much before it's worth suggesting.
+const ORDER_SHARE: f64 = 0.05;
+/// How many of the six skill orders the site lists: the best ones, so the most played may not be there.
+const ORDERS: usize = 5;
+/// Matches long enough to show an order win this much more than all of them. It's 0.6 points for the
+/// champions whose orders are all listed, give or take 0.4.
+const ORDERED: (f64, f64) = (0.006, 0.004);
 /// Goes up when `parse` keeps something new, so that saved files are fetched again.
 pub const FORMAT: u32 = 1;
 /// What stays uncertain however many games there are.
@@ -45,8 +52,11 @@ pub struct Builds {
     pub patch: String,
     pub wr: f64,
     pub games: f64,
-    /// Which ability to max first, e.g. "EQW".
+    /// Which ability most people max first, e.g. "EQW".
     pub skills: String,
+    /// An order that wins more than that.
+    #[serde(default)]
+    better: Option<Order>,
     /// Most played first.
     pub list: Vec<Build>,
     cards: HashMap<u32, Card>,
@@ -55,6 +65,16 @@ pub struct Builds {
     /// Two cards that do more, or less, together than each of them does alone.
     #[serde(default)]
     pairs: Vec<Together>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Order {
+    order: String,
+    /// Of all matches.
+    share: f64,
+    gain: f64,
+    /// Could come from the builds people play it with, a point of it or more.
+    build: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -74,9 +94,8 @@ impl Together {
         }
     }
 
-    /// "+4.2 pts"
     pub fn points(&self) -> String {
-        format!("{:+.1} pts", self.extra * 100.).replace('-', "\u{2212}")
+        points_of(self.extra)
     }
 }
 
@@ -275,6 +294,8 @@ struct RawStats {
 struct RawSkills {
     order: String,
     sample_count: f64,
+    pick_rate: f64,
+    win_rate: f64,
 }
 
 #[derive(Default, Deserialize)]
@@ -399,8 +420,7 @@ impl Builds {
                 }
             }
         }
-        let skills = c.skills.iter().max_by(|a, b| a.sample_count.total_cmp(&b.sample_count)).map(|s| s.order.replace('>', ""));
-        let skills = skills.filter(|o| o.len() == 3 && ['Q', 'W', 'E'].iter().all(|k| o.contains(*k))).unwrap_or_default();
+        let (skills, better) = skill_orders(&c.skills, short(stats.win_rate), &list);
         let mut out = Builds {
             format: FORMAT,
             source: source.path.clone(),
@@ -408,6 +428,7 @@ impl Builds {
             wr: short(stats.win_rate),
             games: stats.sample_count,
             skills,
+            better,
             list,
             cards,
             rounds,
@@ -652,31 +673,106 @@ impl Builds {
         }
     }
 
-    /// Which ability to max, and which one to take now if the game says how far each is.
-    pub fn skill_line(&self, level: u32, abilities: &serde_json::Value) -> Option<String> {
+    /// Which ability to max, with the one to take now if the game says how far each is, and the
+    /// order that wins more as long as there's time for it.
+    pub fn skill_lines(&self, level: u32, abilities: &serde_json::Value) -> Vec<(&'static str, String)> {
         if self.skills.is_empty() {
-            return None;
+            return vec![];
         }
-        let order = self.skills.chars().map(|c| c.to_string()).collect::<Vec<_>>();
-        let mut line = order.join(" → ");
-        let ranks: Option<Vec<_>> = order.iter().map(|k| abilities[k]["abilityLevel"].as_u64()).collect();
-        if let (Some(ranks), Some(r)) = (ranks, abilities["R"]["abilityLevel"].as_u64()) {
-            let spent = ranks.iter().sum::<u64>() + r;
-            let next = (spent + 1).max(level as u64);
-            if next <= 18 && ranks.iter().all(|n| (1..=5).contains(n)) && r <= 3 {
-                let ult = [6, 11, 16].into_iter().filter(|l| *l <= next).count() as u64;
-                let key = if r < ult {
-                    Some("R")
-                } else {
-                    order.iter().zip(ranks).find(|(_, n)| *n < 5 && *n < next.div_ceil(2)).map(|(k, _)| k.as_str())
-                };
-                if let Some(k) = key {
-                    line += &format!("  ·  Lv {next} option {k}")
-                }
+        let points = |order: &str| order.chars().map(|k| abilities[k.to_string()]["abilityLevel"].as_u64().unwrap_or(0)).collect::<Vec<_>>();
+        let Some(better) = &self.better else { return vec![("Skills", skill_line(&self.skills, level, abilities))] };
+        let usual = points(&self.skills);
+        if points(&better.order) > usual {
+            return vec![("Skills", skill_line(&better.order, level, abilities))]; // already at it
+        }
+        let mut out = vec![("Skills", skill_line(&self.skills, level, abilities))];
+        let apart = self.skills.chars().zip(better.order.chars()).position(|(a, b)| a != b).unwrap_or(0);
+        if usual[apart] < 5 {
+            let why = if better.build { ", maybe due to the build" } else { "" };
+            out.push(("Skills that win more", format!("{}, {}, played by {:.0}%{why}", arrows(&better.order), points_of(better.gain), better.share * 100.)));
+        }
+        out
+    }
+}
+
+/// The order most people play, and the one that wins the most if that's another one.
+fn skill_orders(listed: &[RawSkills], wr: f64, list: &[Build]) -> (String, Option<Order>) {
+    let plain = |s: &RawSkills| s.order.replace('>', "");
+    let normal = |o: &str| o.len() == 3 && ['Q', 'W', 'E'].iter().all(|k| o.contains(*k));
+    let Some(top) = listed.iter().max_by(|a, b| a.sample_count.total_cmp(&b.sample_count)) else { return Default::default() };
+    if !listed.iter().all(|s| normal(&plain(s))) {
+        return (Some(plain(top)).filter(|o| normal(o)).unwrap_or_default(), None);
+    }
+    // order, share, win rate and how far off that may be
+    let mut usual = (plain(top), top.pick_rate, top.win_rate, crate::draft::error(top.sample_count, 1.));
+    let left = 1. - listed.iter().map(|s| s.pick_rate).sum::<f64>();
+    if listed.len() == ORDERS && top.pick_rate > 0. && left > top.pick_rate {
+        let all = ["QWE", "QEW", "WQE", "WEQ", "EQW", "EWQ"];
+        if let Some(missing) = all.iter().find(|o| listed.iter().all(|s| plain(s) != **o)) {
+            let won = wr + ORDERED.0 - listed.iter().map(|s| s.pick_rate * s.win_rate).sum::<f64>();
+            usual = (missing.to_string(), left, won / left, ORDERED.1 / left);
+        }
+    }
+    let common = listed.iter().filter(|s| s.pick_rate >= ORDER_SHARE && plain(s) != usual.0);
+    let better = common.max_by(|a, b| a.win_rate.total_cmp(&b.win_rate)).and_then(|s| {
+        let gain = s.win_rate - usual.2;
+        let doubt = 2. * crate::draft::error(s.sample_count, 1.).hypot(usual.3);
+        let build = builds_explain(list, usual.1, s.pick_rate) >= 0.01;
+        (gain >= 0.01 && gain > doubt).then(|| Order { order: plain(s), share: short(s.pick_rate), gain: short(gain), build })
+    });
+    (usual.0, better)
+}
+
+/// The most that builds alone could make one group win over another, given how much of all matches
+/// each of them is: if the first only played the worst builds, and the second only the best.
+fn builds_explain(list: &[Build], worst: f64, best: f64) -> f64 {
+    let all: f64 = list.iter().map(|b| b.share).sum();
+    let mut order: Vec<_> = list.iter().map(|b| (b.wr, b.share / all)).collect();
+    order.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let average = |builds: &mut dyn Iterator<Item = &(f64, f64)>, size: f64| {
+        let (mut sum, mut got) = (0., 0.);
+        for (wr, share) in builds {
+            let part = share.min(size - got);
+            sum += wr * part;
+            got += part;
+        }
+        sum / got
+    };
+    if all <= 0. || worst <= 0. || best <= 0. {
+        return 0.;
+    }
+    average(&mut order.iter().rev(), best) - average(&mut order.iter(), worst)
+}
+
+fn arrows(order: &str) -> String {
+    order.chars().map(|c| c.to_string()).collect::<Vec<_>>().join(" → ")
+}
+
+/// "+4.2 pts"
+fn points_of(gain: f64) -> String {
+    format!("{:+.1} pts", gain * 100.).replace('-', "\u{2212}")
+}
+
+fn skill_line(skills: &str, level: u32, abilities: &serde_json::Value) -> String {
+    let order = skills.chars().map(|c| c.to_string()).collect::<Vec<_>>();
+    let mut line = arrows(skills);
+    let ranks: Option<Vec<_>> = order.iter().map(|k| abilities[k]["abilityLevel"].as_u64()).collect();
+    if let (Some(ranks), Some(r)) = (ranks, abilities["R"]["abilityLevel"].as_u64()) {
+        let spent = ranks.iter().sum::<u64>() + r;
+        let next = (spent + 1).max(level as u64);
+        if next <= 18 && ranks.iter().all(|n| (1..=5).contains(n)) && r <= 3 {
+            let ult = [6, 11, 16].into_iter().filter(|l| *l <= next).count() as u64;
+            let key = if r < ult {
+                Some("R")
+            } else {
+                order.iter().zip(ranks).find(|(_, n)| *n < 5 && *n < next.div_ceil(2)).map(|(k, _)| k.as_str())
+            };
+            if let Some(k) = key {
+                line += &format!(" · Lv {next} option {k}")
             }
         }
-        Some(line)
     }
+    line
 }
 
 #[cfg(test)]
@@ -865,9 +961,52 @@ pub mod tests {
     fn next_ability() {
         let b = sample();
         let at = |q: u32, w: u32, e: u32, r: u32| json!({"Q": {"abilityLevel": q}, "W": {"abilityLevel": w}, "E": {"abilityLevel": e}, "R": {"abilityLevel": r}});
-        assert_eq!(b.skill_line(3, &Value::Null).unwrap(), "E → Q → W");
-        assert_eq!(b.skill_line(4, &at(1, 1, 1, 0)).unwrap(), "E → Q → W  ·  Lv 4 option E");
-        assert_eq!(b.skill_line(6, &at(1, 1, 3, 0)).unwrap(), "E → Q → W  ·  Lv 6 option R");
-        assert!(Builds::default().skill_line(3, &Value::Null).is_none());
+        let line = |level: u32, now: &Value| vec![("Skills", b.skill_lines(level, now).remove(0).1)];
+        assert_eq!(line(3, &Value::Null)[0].1, "E → Q → W");
+        assert_eq!(line(4, &at(1, 1, 1, 0))[0].1, "E → Q → W · Lv 4 option E");
+        assert_eq!(line(6, &at(1, 1, 3, 0))[0].1, "E → Q → W · Lv 6 option R");
+        assert!(Builds::default().skill_lines(3, &Value::Null).is_empty());
+        // the better one is worth a word until it's too late for it, and followed once you're at it
+        let mut b = b.clone();
+        b.better = Some(Order { order: "EWQ".into(), share: 0.081, gain: 0.0263, build: false });
+        let all = |b: &Builds, level: u32, now: &Value| b.skill_lines(level, now).into_iter().map(|(t, l)| format!("{t}: {l}")).collect::<Vec<_>>();
+        let more = "Skills that win more: E → W → Q, +2.6 pts, played by 8%";
+        assert_eq!(all(&b, 3, &Value::Null), ["Skills: E → Q → W", more]);
+        assert_eq!(all(&b, 9, &at(1, 1, 5, 1)), ["Skills: E → Q → W · Lv 9 option Q", more]);
+        assert_eq!(all(&b, 10, &at(1, 2, 5, 1)), ["Skills: E → W → Q · Lv 10 option W"]);
+        assert_eq!(all(&b, 14, &at(5, 1, 5, 2)), ["Skills: E → Q → W · Lv 14 option W"]);
+        b.better.as_mut().unwrap().build = true;
+        assert_eq!(all(&b, 1, &Value::Null)[1], format!("{more}, maybe due to the build"));
+    }
+
+    #[test]
+    fn the_most_played_skill_order_may_be_the_one_left_out() {
+        let order = |order: &str, share: f64, wr: f64| RawSkills { order: order.into(), sample_count: 1e6 * share, pick_rate: share, win_rate: wr };
+        let build = |share: f64, wr: f64| Build { key: "x".into(), share, wr, games: 1e5, items: HashMap::new() };
+        let one = [build(0.9, 0.5)];
+        let find = |listed: &[RawSkills], list: &[Build]| skill_orders(listed, 0.5, list);
+        // everything listed: a common order that wins more, and not the rare one that wins the most
+        let all = || vec![order("Q>W>E", 0.7, 0.49), order("W>Q>E", 0.27, 0.52), order("E>W>Q", 0.03, 0.6)];
+        let (usual, better) = find(&all(), &one);
+        assert_eq!((usual.as_str(), better), ("QWE", Some(Order { order: "WQE".into(), share: 0.27, gain: 0.03, build: false })));
+        // five of six, and most matches are missing: they won 47.8% if the whole is to be right
+        let mut five = vec![order("W>E>Q", 0.1, 0.55), order("Q>W>E", 0.16, 0.54), order("Q>E>W", 0.02, 0.5), order("E>W>Q", 0.01, 0.5), order("E>Q>W", 0.01, 0.5)];
+        let (usual, better) = find(&five, &one);
+        let better = better.unwrap();
+        assert_eq!((usual.as_str(), better.order.as_str()), ("WQE", "WEQ"));
+        assert!((better.gain - (0.55 - (0.506 - 0.055 - 0.0864 - 0.02) / 0.7)).abs() < 1e-3, "{better:?}");
+        // barely better than a result that's only worked out
+        (five[0].win_rate, five[1].win_rate) = (0.512, 0.511);
+        assert_eq!(find(&five, &one).1, None);
+        // half a point, or too few games
+        assert_eq!(find(&[order("Q>W>E", 0.7, 0.49), order("W>Q>E", 0.3, 0.495)], &one).1, None);
+        let few = [("Q>W>E", 0.7, 0.49), ("W>Q>E", 0.3, 0.52)].map(|(o, share, wr)| RawSkills { sample_count: 2_000. * share, ..order(o, share, wr) });
+        assert_eq!(find(&few, &one).1, None);
+        // a stronger build that fits everyone who plays the better order
+        assert!(find(&all(), &[build(0.6, 0.48), build(0.3, 0.52)]).1.unwrap().build);
+        assert!(!find(&all(), &[build(0.6, 0.498), build(0.3, 0.502)]).1.unwrap().build);
+        // champions who level something else
+        assert_eq!(find(&[order("R>Q>W>E", 0.7, 0.49), order("W>Q>E", 0.3, 0.52)], &one), (String::new(), None));
+        assert_eq!(find(&[], &one), (String::new(), None));
     }
 }

@@ -39,9 +39,13 @@ ARAMKit's own results were the judge, which favours it. Some players also choose
 
 For 16 champions on 16.24 that leaves 80 of 160 pairs: 74 better together, typically by 2.5 points, and 6 worse. Of the 90 it would have used on 16.23, 60 were still listed on 16.24, and 59 of those went the same way. Their size was off by 0.7 points on average, against 4.8 if pairs were ignored. The other 30 can't be checked, and neither can any pair that ARAMKit doesn't list.
 
+**Skill orders** are ARAMKit's as well. It lists the five orders with the best results, so the one most people play can be missing, as for Ashe, Malphite and Maokai on 16.24. Its share and win rate are then worked out from what the other five leave over. Another order is suggested if at least 5% play it and it wins at least a point more, by clearly more than chance.
+
+That was the case for 19 of 48 champions on 16.24. Differences between orders barely change from patch to patch: all 58 that were a point or more on 16.23 went the same way on 16.24. ARAMKit doesn't split orders by build, though. For each champion the app works out how much of the difference builds could make at most, and says so if that's a point or more, as it was for 8 of the 19. Nor can it tell whether better players choose that order.
+
 **Shard grades** score your items by their listed stats. Before you've bought anything, they use your champion's most common build. Shard grades, and pair notes without points, are rules of thumb and never change a win rate.
 
-**Downloads from ARAMKit** are two public files for each champion you play or look up, about a megabyte in all. They're boiled down to about 25 KB and only fetched again when ARAMKit has new results. A new patch is used once it has three million matches, and the one before until then. The skill order comes from the same files. The rarity odds come from one ARAMKit page, with a built-in copy for when it's unreachable.
+**Downloads from ARAMKit** are two public files for each champion you play or look up, about a megabyte in all. They're boiled down to about 25 KB and only fetched again when ARAMKit has new results. A new patch is used once it has three million matches, and the one before until then. Skill orders and pairs come from the same files. The rarity odds come from one ARAMKit page, with a built-in copy for when it's unreachable.
 
 ## The parts
 

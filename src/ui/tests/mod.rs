@@ -212,7 +212,7 @@ fn in_game(app: &mut App) {
     let kit = app.data.builds(ANNIE).unwrap();
     let mut s = app.shared.write().unwrap();
     (s.client, s.mayhem, s.phase, s.last_champ) = (Client::Connected, Some(true), "InProgress".into(), Some(ANNIE));
-    let advice = [("Next buy", "Zhonya's Hourglass \u{b7} 3,250 gold, buy now"), ("Popular but below average", "Luden's Echo, Zhonya's Hourglass, Rabadon's Deathcap"), ("Possible pair", "Soul Siphon with Jeweled Gauntlet")];
+    let advice = [("Next buy", "Zhonya's Hourglass \u{b7} 3,250 gold, buy now"), ("Popular but below average", "Luden's Echo, Zhonya's Hourglass, Rabadon's Deathcap"), ("Possible \u{b7} +12.4 pts", "Soul Siphon + Jeweled Gauntlet"), ("Skills", "Q \u{2192} W \u{2192} E \u{b7} Lv 11 option R"), ("Skills that win more", "W \u{2192} Q \u{2192} E, +2.6 pts, played by 18%, maybe due to the build")];
     s.game = Some(GameState {
         champ: Some(ANNIE),
         level: 11,

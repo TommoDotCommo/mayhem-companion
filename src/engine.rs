@@ -1401,9 +1401,8 @@ impl Engine {
             }
             // Champions with non-standard ranks or transformations only get the priority list.
             let abilities = if matches!(cid, 60 | 76 | 126 | 77 | 43 | 523 | 350) { &Value::Null } else { &active["abilities"] };
-            if let Some(line) = kit.and_then(|k| k.skill_line(level, abilities)) {
-                advice.push(("Skills".into(), line));
-            }
+            let skills = kit.map(|k| k.skill_lines(level, abilities)).unwrap_or_default();
+            advice.extend(skills.into_iter().map(|(title, line)| (title.to_string(), line)));
         }
         {
             let mut s = self.shared.write().unwrap();
