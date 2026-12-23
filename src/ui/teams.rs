@@ -4,6 +4,7 @@ use crate::board::{Board, Row};
 use crate::facts::thousands;
 use crate::matchup::Matchup;
 
+const CHANCE: &str = "From arammeta's model of both teams' champions, damage and roles. It knows nothing about the players or what has happened since.";
 const PHYSICAL: Color32 = Color32::from_rgb(0xf0, 0x9a, 0x5a);
 const MAGIC: Color32 = Color32::from_rgb(0x6f, 0x9c, 0xff);
 
@@ -67,34 +68,43 @@ impl App {
         }
     }
 
-    /// The ten champions, before there is anything to compare.
+    /// The ten champions facing each other, with your chance between them: before there is anything to
+    /// compare, this is the match.
     fn line_up(&mut self, ui: &mut Ui, meta: &Meta, m: &Matchup) {
-        section(ui, "Both teams");
         let mut open = None;
-        card(ui, |ui| {
-            split(ui, 40., &[1., 1.], |cols| {
-                for (s, (ui, team)) in cols.iter_mut().zip([&m.ours, &m.theirs]).enumerate() {
-                    ui.label(RichText::new(["Your team", "Their team"][s]).font(semi(13.5)).color(DIM));
-                    split(ui, 8., &vec![1.; team.len().max(5)], |cells| {
-                        for (ui, cid) in cells.iter_mut().zip(team) {
-                            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 84.), Sense::click());
-                            if resp.hovered() {
-                                ui.painter().rect_filled(r, 7., CARD_HI);
-                            }
-                            let info = meta.champs.get(&cid.to_string());
-                            let tex = self.tex(ui.ctx(), &info.map(|c| c.image.clone()).unwrap_or_default());
-                            paint_icon(ui, Rect::from_center_size(pos2(r.center().x, r.top() + 32.), vec2(52., 52.)), tex, 8.);
-                            let name = meta.champ_name(*cid);
-                            let w = ui.painter().layout_no_wrap(name.into(), semi(13.), TEXT).size().x.min(r.width());
-                            clipped_text(ui, pos2(r.center().x - w / 2., r.top() + 62.), name, semi(13.), TEXT, r.width());
-                            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                                open = Some(*cid);
-                            }
-                        }
-                    });
+        ui.add_space(10.);
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 150.), Sense::hover());
+        ui.painter().rect_filled(r, 12., Color32::from_rgba_unmultiplied(0x0d, 0x12, 0x20, 214));
+        let middle = if m.chance.is_some() { 190. } else { 40. };
+        let half = (r.width() - middle) / 2. - 14.;
+        let cell = half / m.ours.len().max(m.theirs.len()).max(5) as f32;
+        let size = (cell - 12.).min(76.);
+        for (s, team) in [&m.ours, &m.theirs].into_iter().enumerate() {
+            let start = if s == 0 { r.left() + 14. } else { r.right() - 14. - half };
+            text_at(ui, pos2(start + 6., r.top() + 20.), Align2::LEFT_CENTER, ["Your team", "Their team"][s], semi(13.5), DIM);
+            for (i, cid) in team.iter().enumerate() {
+                let spot = Rect::from_min_size(pos2(start + cell * i as f32, r.top() + 34.), vec2(cell, 108.));
+                let resp = ui.interact(spot, ui.id().with(("line-up", s, i)), Sense::click());
+                if resp.hovered() {
+                    ui.painter().rect_filled(spot, 8., CARD_HI);
                 }
-            });
-        });
+                let info = meta.champs.get(&cid.to_string());
+                let tex = self.tex(ui.ctx(), &info.map(|c| c.image.clone()).unwrap_or_default());
+                paint_icon(ui, Rect::from_center_size(pos2(spot.center().x, spot.top() + 42.), vec2(size, size)), tex, 9.);
+                let name = meta.champ_name(*cid);
+                let w = ui.painter().layout_no_wrap(name.into(), semi(13.), TEXT).size().x.min(cell - 4.);
+                clipped_text(ui, pos2(spot.center().x - w / 2., spot.top() + 84.), name, semi(13.), TEXT, cell - 4.);
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(name).clicked() {
+                    open = Some(*cid);
+                }
+            }
+        }
+        if let Some(c) = m.chance {
+            let ink = if c >= 0.53 { GOOD } else if c <= 0.47 { BAD } else { TEXT };
+            text_at(ui, pos2(r.center().x, r.center().y - 8.), Align2::CENTER_CENTER, &format!("{:.0}%", c * 100.), heavy(50.), ink);
+            text_at(ui, pos2(r.center().x, r.center().y + 32.), Align2::CENTER_CENTER, "to win on champions alone", reg(13.), DIM);
+            ui.interact(Rect::from_center_size(r.center(), vec2(middle - 20., 100.)), ui.id().with("chance"), Sense::hover()).on_hover_text(CHANCE);
+        }
         if let Some(cid) = open {
             self.show_champion(cid);
         }
@@ -143,7 +153,7 @@ impl App {
     }
 
     /// The chance the ten champions give you, what each side brings, and what to do about it.
-    pub(super) fn draft(&mut self, ui: &mut Ui, m: &Matchup) {
+    pub(super) fn draft(&mut self, ui: &mut Ui, m: &Matchup, chance: bool) {
         if m.chance.is_none() && m.traits.is_empty() {
             return;
         }
@@ -151,12 +161,12 @@ impl App {
         split(ui, 14., &[1., 1.], |cols| {
             card(&mut cols[0], |ui| {
                 ui.set_width(ui.available_width());
-                if let Some(c) = m.chance {
+                if let Some(c) = m.chance.filter(|_| chance) {
                     let resp = ui.horizontal(|ui| {
                         ui.label(RichText::new(format!("{:.0}%", c * 100.)).font(heavy(34.)));
                         ui.label(RichText::new("to win, going by the champions alone").font(reg(13.5)).color(DIM));
                     });
-                    resp.response.on_hover_text("From arammeta's model of both teams' champions, damage and roles. It knows nothing about the players or what has happened since.");
+                    resp.response.on_hover_text(CHANCE);
                     share_bar(ui, c as f32, [GOOD, BAD]);
                     ui.add_space(8.);
                 }
@@ -165,6 +175,13 @@ impl App {
                     ui.label(RichText::new(format!("{side}: {p}% physical, {}% magic", 100 - p)).font(semi(13.5)));
                     share_bar(ui, p as f32 / 100., [PHYSICAL, MAGIC]);
                     ui.add_space(4.);
+                }
+                for tip in &m.tips {
+                    ui.horizontal_top(|ui| {
+                        let (r, _) = ui.allocate_exact_size(vec2(3., 18.), Sense::hover());
+                        ui.painter().rect_filled(r, 1.5, FAINT);
+                        ui.add(egui::Label::new(tip).wrap());
+                    });
                 }
             });
             card(&mut cols[1], |ui| {
@@ -189,13 +206,6 @@ impl App {
                 }
             });
         });
-        for tip in &m.tips {
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(vec2(3., 18.), Sense::hover());
-                ui.painter().rect_filled(r, 1.5, FAINT);
-                ui.add(egui::Label::new(tip).wrap());
-            });
-        }
     }
 }
 

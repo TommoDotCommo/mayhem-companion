@@ -427,6 +427,16 @@ fn scenes() -> Vec<Scene> {
             a.shared.write().unwrap().scan_health.missing = "Cards are read with English text recognition, which misses some titles. In Windows, open Settings, Time and language, Language and region, and add German for better results.".into();
             settings(a, 8);
         }),
+        s("settings 9", USUAL, |a| settings(a, 9)),
+        s("settings, searched", USUAL, |a| {
+            settings(a, 9);
+            a.settings_query = "relic".into();
+        }),
+        s("settings, not found", USUAL, |a| {
+            settings(a, 9);
+            a.settings_query = "zzzz".into();
+        }),
+        s("settings, one picked out", USUAL, |a| a.open_hit(shell::Hit::Setting(settings::FIND.iter().position(|f| f.0 == "Inhibitor timers").unwrap()))),
         s("search", USUAL, |a| search(a, "")),
         s("search, found", USUAL, |a| search(a, "an")),
         s("search, nothing found", USUAL, |a| search(a, "a name that no champion, augment or page has ever had, or will")),
@@ -455,6 +465,29 @@ fn every_page_looks_right() {
         }
     }
     assert!(wrong.is_empty(), "{} problems\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// Searching for a setting leads to a page that has it, by that name.
+#[test]
+fn every_setting_that_can_be_found_is_there() {
+    fn words(s: &egui::Shape, out: &mut Vec<String>) {
+        match s {
+            egui::Shape::Vec(all) => all.iter().for_each(|s| words(s, out)),
+            egui::Shape::Text(t) => out.push(t.galley.text().into()),
+            _ => {}
+        }
+    }
+    home();
+    let mut w = Window::new(USUAL, true, (1280., 3600., 1.));
+    w.app.cfg.voice = true;
+    for (i, (name, _, page)) in settings::FIND.iter().enumerate() {
+        w.app.open_hit(shell::Hit::Setting(i));
+        w.settle();
+        let mut seen = vec![];
+        w.out.shapes.iter().for_each(|s| words(&s.shape, &mut seen));
+        assert_eq!(w.app.settings_page, *page);
+        assert!(seen.iter().any(|t| t == name), "{name:?} isn't on page {page}");
+    }
 }
 
 /// The last things done, printed when something breaks.
@@ -527,7 +560,7 @@ fn wander(name: &str, seed: u64, steps: usize) -> Vec<String> {
 #[test]
 fn nothing_breaks_when_everything_is_pressed() {
     home();
-    let from = ["home", "champion select", "in game", "champion page", "augments", "matches", "matches, unknown champion", "insights", "goals", "goals, all done", "planner", "odds", "settings 0", "settings 8", "no statistics", "presets", "collection"];
+    let from = ["home", "champion select", "in game", "champion page", "augments", "matches", "matches, unknown champion", "insights", "goals", "goals, all done", "planner", "odds", "settings 9", "settings 8", "settings, searched", "practice", "patch", "no statistics", "presets", "collection"];
     let steps = std::env::var("MAYHEM_STEPS").ok().and_then(|n| n.parse().ok()).unwrap_or(150);
     let runs: Vec<_> = from.into_iter().enumerate().filter(|(_, name)| wanted(name)).map(|(i, name)| std::thread::spawn(move || wander(name, i as u64, steps))).collect();
     let wrong: Vec<_> = runs.into_iter().flat_map(|r| r.join().expect("the window broke")).collect();

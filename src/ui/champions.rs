@@ -1,5 +1,6 @@
 //! Every champion on tier shelves, and the page each one opens.
 use super::*;
+use crate::history::Summary;
 
 pub(super) const ROLES: [&str; 6] = ["Fighter", "Tank", "Mage", "Marksman", "Assassin", "Support"];
 const BUFF: Color32 = Color32::from_rgb(0x12, 0x33, 0x2c);
@@ -25,10 +26,24 @@ pub(super) fn tiles<T>(ui: &mut Ui, list: &[T], min: f32, height: f32, gap: f32,
     }
 }
 
+/// "6W 3L"
+pub(super) fn won_lost(s: Summary) -> String {
+    format!("{}W {}L", s.wins, s.games - s.wins)
+}
+
+/// Points on to the next thing in a row.
+fn next_mark(ui: &mut Ui, height: f32) {
+    let (r, _) = ui.allocate_exact_size(vec2(9., height), Sense::hover());
+    text_at(ui, r.center(), Align2::CENTER_CENTER, "\u{e76c}", symbol(9.), FAINT);
+}
+
+/// The room a tier letter takes beside its rows.
+pub(super) const SHELF: f32 = 62.;
+
 /// A tier letter beside its rows.
 pub(super) fn shelf(ui: &mut Ui, tier: Tier, count: usize, add: impl FnOnce(&mut Ui)) {
     let r = ui.available_rect_before_wrap();
-    let inner = Rect::from_min_max(pos2(r.left() + 62., r.top()), r.max);
+    let inner = Rect::from_min_max(pos2(r.left() + SHELF, r.top()), r.max);
     let used = ui.allocate_new_ui(egui::UiBuilder::new().max_rect(inner), add).response.rect;
     shelf_label(ui, Rect::from_min_max(pos2(r.left(), used.top()), pos2(r.left() + 50., used.bottom())), tier, count);
     ui.add_space(12.);
@@ -46,7 +61,7 @@ impl App {
         let side = (r.height() - 44.).min(r.width() - 12.);
         let face = Rect::from_min_size(pos2(r.center().x - side / 2., r.top() + 6.), vec2(side, side));
         let tex = self.tex(ui.ctx(), &info.image);
-        paint_icon(ui, face, tex, 8.);
+        paint_icon(ui, if resp.hovered() { face.expand(2.) } else { face }, tex, 8.);
         if let Some(tier) = tier {
             let w = ui.painter().layout_no_wrap(tier.label().into(), bold(11.5), TEXT).size();
             tier_pill_at(ui, pos2(face.right() - w.x - w.y * 0.76 + 4., face.bottom() - 6.), tier, 11.5);
@@ -57,7 +72,27 @@ impl App {
         let name = elide(ui, &info.name_en, semi(13.), r.width() - 4.);
         text_at(ui, pos2(r.center().x, face.bottom() + 11.), Align2::CENTER_CENTER, &name, semi(13.), TEXT);
         text_at(ui, pos2(r.center().x, face.bottom() + 27.), Align2::CENTER_CENTER, line.0, reg(12.), line.1);
-        resp.on_hover_text(format!("{}\n{}", info.name_en, info.tags.join(", "))).clicked()
+        resp.on_hover_ui(|ui| {
+            ui.label(RichText::new(&info.name_en).font(heavy(17.)));
+            ui.colored_label(DIM, info.tags.join(", "));
+            let rating = champion_rating(info, &self.cfg);
+            ui.label(format!("{} win rate in {}", pct(rating.wr), in_games(rating.games)));
+            let mut mine = Summary::default();
+            self.history_records.iter().filter(|g| g.champion == cid).for_each(|g| mine.add(g));
+            if mine.games > 0 {
+                ui.label(format!("You won {} of {}", mine.wins, count(mine.games, "match")));
+            }
+        })
+        .clicked()
+    }
+
+    /// Your own results on each champion.
+    pub(super) fn own_records(&self) -> HashMap<u32, Summary> {
+        let mut out = HashMap::<u32, Summary>::new();
+        for g in &self.history_records {
+            out.entry(g.champion).or_default().add(g);
+        }
+        out
     }
 
     pub(super) fn sample_filter(&mut self, ui: &mut Ui) {
@@ -75,7 +110,8 @@ impl App {
     }
 
     pub(super) fn tab_champions(&mut self, ctx: &egui::Context, meta: &Arc<Meta>) {
-        egui::CentralPanel::default().frame(page_frame()).show(ctx, |ui| match self.selected {
+        self.load_history(true);
+        page(ctx, |ui| match self.selected {
             Some(cid) => {
                 let import = self.shared.read().unwrap().champ_select.as_ref().is_some_and(|c| c.my_champ == cid);
                 page_scroll(ui, &format!("champion-{cid}"), |ui| self.champion_page(ui, meta, cid, import, true));
@@ -87,7 +123,7 @@ impl App {
     fn champion_wall(&mut self, ui: &mut Ui, meta: &Meta) {
         let mut enter = false;
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Champions").font(heavy(26.)));
+            title(ui, "Champions");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 self.sample_filter(ui);
                 let resp = search_box(ui, &mut self.search, "Filter champions", 230.);
@@ -95,56 +131,143 @@ impl App {
             });
         });
         ui.add_space(4.);
+        let mine = self.own_records();
         ui.horizontal(|ui| {
             let mut role = self.role;
             let options: Vec<_> = std::iter::once((None, "All")).chain(ROLES.map(|r| (Some(r), r))).collect();
             segmented(ui, &mut role, &options);
             self.role = role;
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                segmented(ui, &mut self.sort, &[(ChampSort::Tier, "Tier"), (ChampSort::Name, "Name"), (ChampSort::Games, "Popular")]);
+                if segmented(ui, &mut self.cfg.champion_table, &[(false, "Tiles"), (true, "Table")]) {
+                    self.save_preferences();
+                }
+                let sorts = [(ChampSort::Tier, "Tier"), (ChampSort::Name, "Name"), (ChampSort::Games, "Popular"), (ChampSort::Yours, "Yours")];
+                segmented(ui, &mut self.sort, &sorts[..if mine.is_empty() { 3 } else { 4 }]);
             });
         });
+        if mine.is_empty() && self.sort == ChampSort::Yours {
+            self.sort = ChampSort::Tier;
+        }
         ui.add_space(10.);
         let q = norm(&self.search);
+        let own = |cid: u32| mine.get(&cid).copied().unwrap_or_default();
         let mut rows: Vec<(u32, Rating, String)> = self
             .champ_rows
             .iter()
             .filter(|r| r.rating.games >= self.cfg.min_sample as f64 && r.key.contains(&q))
             .filter(|r| self.role.is_none_or(|role| meta.champs.get(&r.cid.to_string()).is_some_and(|c| c.tags.iter().any(|t| t == role))))
+            .filter(|r| self.sort != ChampSort::Yours || own(r.cid).games > 0)
             .map(|r| (r.cid, r.rating, r.name.clone()))
             .collect();
         match self.sort {
             ChampSort::Tier => rows.sort_by(|a, b| b.1.delta.total_cmp(&a.1.delta)),
             ChampSort::Name => rows.sort_by(|a, b| a.2.cmp(&b.2)),
             ChampSort::Games => rows.sort_by(|a, b| b.1.games.total_cmp(&a.1.games)),
+            ChampSort::Yours => rows.sort_by_key(|r| (std::cmp::Reverse((own(r.0).games, own(r.0).wins)), r.0)),
         }
         if rows.is_empty() {
             empty_state(ui, "\u{e721}", "No champions match", "Try a shorter name, another role or fewer minimum games.");
             return;
         }
         let mut open = rows.first().map(|r| r.0).filter(|_| enter && !q.is_empty());
-        page_scroll(ui, "champion-wall", |ui| {
-            let by_tier = self.sort == ChampSort::Tier;
-            let mut wall = |ui: &mut Ui, app: &mut Self, rows: &[(u32, Rating, String)]| {
-                tiles(ui, rows, 88., 108., 6., |ui, r, (cid, rating, _)| {
-                    let line = if app.sort == ChampSort::Games { games(rating.games) } else { pct(rating.wr) };
-                    if app.champ_tile(ui, meta, r, *cid, (&line, DIM), (!by_tier).then_some(rating.tier)) {
-                        open = Some(*cid);
+        if self.cfg.champion_table {
+            open = self.champion_table(ui, meta, &rows, &mine).or(open);
+        } else {
+            page_scroll(ui, "champion-wall", |ui| {
+                let by_tier = self.sort == ChampSort::Tier;
+                let mut wall = |ui: &mut Ui, app: &mut Self, rows: &[(u32, Rating, String)]| {
+                    tiles(ui, rows, 94., 122., 8., |ui, r, (cid, rating, _)| {
+                        let line = match app.sort {
+                            ChampSort::Games => games(rating.games),
+                            ChampSort::Yours => won_lost(own(*cid)),
+                            _ => pct(rating.wr),
+                        };
+                        if app.champ_tile(ui, meta, r, *cid, (&line, DIM), (!by_tier).then_some(rating.tier)) {
+                            open = Some(*cid);
+                        }
+                    })
+                };
+                if by_tier {
+                    for group in rows.chunk_by(|a, b| a.1.tier == b.1.tier) {
+                        shelf(ui, group[0].1.tier, group.len(), |ui| wall(ui, self, group));
                     }
-                })
-            };
-            if by_tier {
-                for group in rows.chunk_by(|a, b| a.1.tier == b.1.tier) {
-                    shelf(ui, group[0].1.tier, group.len(), |ui| wall(ui, self, group));
+                } else {
+                    wall(ui, self, &rows);
                 }
-            } else {
-                wall(ui, self, &rows);
-            }
-            ui.add_space(8.);
-        });
+                ui.add_space(8.);
+            });
+        }
         if let Some(cid) = open {
             self.show_champion(cid);
         }
+    }
+
+    /// The same list with its numbers side by side. A click on a heading sorts by it.
+    fn champion_table(&mut self, ui: &mut Ui, meta: &Meta, rows: &[(u32, Rating, String)], mine: &HashMap<u32, Summary>) -> Option<u32> {
+        const ROW: f32 = 46.;
+        let w = ui.available_width() - 12.;
+        let own = !mine.is_empty();
+        // where each column starts, as a share of the width
+        let at = if own { [0., 0.3, 0.38, 0.68, 0.84] } else { [0., 0.32, 0.41, 0.78, 1.] };
+        let (head, _) = ui.allocate_exact_size(vec2(w, 26.), Sense::hover());
+        let columns = [("Champion", ChampSort::Name), ("Tier", ChampSort::Tier), ("Win rate", ChampSort::Tier), ("Games", ChampSort::Games), ("Your record", ChampSort::Yours)];
+        for (i, (label, sort)) in columns.into_iter().enumerate().take(4 + usize::from(own)) {
+            let on = self.sort == sort && i != 1;
+            let x = head.left() + w * at[i] + if i == 0 { 12. } else { 0. };
+            let size = ui.painter().layout_no_wrap(label.into(), semi(13.), TEXT).size();
+            let area = Rect::from_min_size(pos2(x, head.top()), vec2(size.x + 18., head.height()));
+            let resp = ui.interact(area, ui.id().with(("column", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            text_at(ui, area.left_center(), Align2::LEFT_CENTER, label, semi(13.), if on { ACCENT } else if resp.hovered() { TEXT } else { DIM });
+            if on {
+                text_at(ui, pos2(x + size.x + 11., head.center().y), Align2::CENTER_CENTER, "\u{e70d}", symbol(8.), ACCENT);
+            }
+            if resp.clicked() {
+                self.sort = sort;
+            }
+        }
+        let widest = rows.iter().map(|r| r.1.delta.abs()).fold(0.02, f64::max) as f32;
+        let most = rows.iter().map(|r| r.1.games).fold(1., f64::max) as f32;
+        let mut open = None;
+        let grown = opening(ui.ctx(), 0.4);
+        ui.spacing_mut().item_spacing.y = 2.;
+        ScrollArea::vertical().id_salt("champion-table").auto_shrink([false, false]).show_rows(ui, ROW, rows.len(), |ui, range| {
+            for (cid, rating, name) in &rows[range] {
+                let (r, resp) = ui.allocate_exact_size(vec2(w, ROW), Sense::click());
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
+                ui.painter().rect_filled(r, 8., if resp.hovered() || resp.has_focus() { CARD_HI } else { PANEL });
+                let (y, x) = (r.center().y, |i: usize| r.left() + w * at[i]);
+                let tex = self.tex(ui.ctx(), &meta.champs.get(&cid.to_string()).map(|c| c.image.clone()).unwrap_or_default());
+                paint_icon(ui, Rect::from_center_size(pos2(r.left() + 28., y), vec2(34., 34.)), tex, 6.);
+                let star = self.cfg.favorites.contains(cid);
+                let n = clipped_text(ui, pos2(r.left() + 56., y - 10.), name, semi(15.), TEXT, x(1) - r.left() - 84.);
+                if star {
+                    text_at(ui, pos2(n.right() + 8., y), Align2::LEFT_CENTER, "★", semi(12.), DIM);
+                }
+                tier_pill_at(ui, pos2(x(1), y), rating.tier, 13.);
+                text_at(ui, pos2(x(2), y), Align2::LEFT_CENTER, &pct(rating.wr), semi(14.5), wr_color(rating.delta));
+                // out from the middle: what counts is which side of even it's on
+                let (from, to) = (x(2) + 66., x(3) - 26.);
+                let mid = (from + to) / 2.;
+                ui.painter().vline(mid, y - 9.0..=y + 9., Stroke::new(1_f32, BORDER));
+                let reach = (to - from) / 2. * (rating.delta as f32 / widest) * grown;
+                ui.painter().rect_filled(Rect::from_two_pos(pos2(mid, y - 4.), pos2(mid + reach, y + 4.)), 2., wr_color(rating.delta));
+                text_at(ui, pos2(x(3), y), Align2::LEFT_CENTER, &games(rating.games), reg(14.), TEXT);
+                let track = Rect::from_min_max(pos2(x(3) + 58., y - 2.), pos2(x(4) - 26., y + 2.));
+                if track.width() > 12. {
+                    ui.painter().rect_filled(track.with_max_x(track.left() + track.width() * rating.games as f32 / most * grown), 2., FAINT);
+                }
+                if let Some(s) = mine.get(cid) {
+                    let won = text_at(ui, pos2(x(4), y), Align2::LEFT_CENTER, &won_lost(*s), semi(14.), TEXT);
+                    if r.right() - won.right() > 70. {
+                        text_at(ui, pos2(r.right() - 14., y), Align2::RIGHT_CENTER, &format!("{:.0}%", s.win_rate() * 100.), reg(13.5), wr_color(s.win_rate() - 0.5));
+                    }
+                }
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    open = Some(*cid);
+                }
+            }
+        });
+        open
     }
 
     // ------------------------------------------------------------------ one champion
@@ -159,10 +282,10 @@ impl App {
             if let Some(err) = self.data.load_error(&key) {
                 ui.colored_label(BAD, format!("Couldn't load this champion's builds: {err}"));
             } else {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.colored_label(DIM, "Loading builds and augments");
-                });
+                ui.colored_label(DIM, "Loading builds and augments");
+                ui.add_space(4.);
+                skeleton(ui, 1, 230.);
+                split(ui, 14., &[1.; 3], |cols| cols.iter_mut().for_each(|ui| skeleton(ui, 6, 30.)));
             }
             self.data.load_async(key, move |d| d.champ(cid).map(|_| ()), repaint);
             return;
@@ -171,10 +294,14 @@ impl App {
         if ui.available_width() > 1000. {
             split(ui, 18., &[1.7, 1.], |cols| {
                 self.builds(&mut cols[0], meta, &detail, cid, base, import);
+                self.skill_order(&mut cols[0], cid);
+                self.presets_for(&mut cols[0], meta, cid);
                 self.essentials(&mut cols[1], meta, &detail, base, false);
             });
         } else {
             self.builds(ui, meta, &detail, cid, base, import);
+            self.skill_order(ui, cid);
+            self.presets_for(ui, meta, cid);
             self.essentials(ui, meta, &detail, base, true);
         }
         self.augments(ui, meta, &detail, cid, base);
@@ -195,40 +322,60 @@ impl App {
 
     fn champion_header(&mut self, ui: &mut Ui, meta: &Meta, cid: u32, info: &ChampInfo, full: bool) {
         let rating = champion_rating(info, &self.cfg);
-        let side = if full { 92. } else { 72. };
+        // the art shows who it is; without it, or further down a page, the portrait does
+        let art = full && self.behind(meta, cid, 0.9);
+        if art {
+            ui.add_space(10.);
+        }
         ui.horizontal(|ui| {
-            let tex = self.tex(ui.ctx(), &info.image);
-            icon(ui, tex, side, 10.);
-            ui.add_space(8.);
+            if !art {
+                let tex = self.tex(ui.ctx(), &info.image);
+                icon(ui, tex, if full { 118. } else { 72. }, 10.);
+                ui.add_space(10.);
+            }
             ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 5.;
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(&info.name_en).font(heavy(if full { 34. } else { 28. })));
-                    ui.add_space(4.);
-                    tier_pill(ui, rating.tier, 16.);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Plan a build").on_hover_text("Open this champion in the build planner").clicked() {
-                            self.open_plan(meta, crate::config::Plan { champion: cid, ..Default::default() });
-                        }
-                        let fav = self.cfg.favorites.contains(&cid);
-                        let star = RichText::new(if fav { "★" } else { "☆" }).font(semi(16.)).color(if fav { ACCENT } else { DIM });
-                        let hint = if fav { "Remove from favourites" } else { "Add to favourites" };
-                        if ui.add(egui::Button::new(star)).on_hover_text(hint).clicked() {
-                            if fav {
-                                self.cfg.favorites.retain(|c| *c != cid);
-                            } else {
-                                self.cfg.favorites.push(cid);
-                            }
-                            self.save_preferences();
-                        }
-                    });
+                    ui.label(RichText::new(&info.name_en).font(heavy(if full { 46. } else { 28. })));
+                    ui.add_space(6.);
+                    tier_pill(ui, rating.tier, if full { 20. } else { 16. });
                 });
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(pct(info.wr)).font(bold(17.)).color(wr_color(info.wr - 0.5)));
-                    ui.colored_label(DIM, format!("win rate in {} on patch {}", in_games(info.g), meta.patch_prefix));
-                });
-                self.balance_row(ui, cid);
+                let place = 1 + self.champ_rows.iter().filter(|r| r.rating.delta > rating.delta).count() as u32;
+                let mut list = vec![
+                    (pct(info.wr), wr_color(info.wr - 0.5), "win rate".into(), String::new()),
+                    (games(info.g), TEXT, format!("games on {}", meta.patch_prefix), String::new()),
+                    (ordinal(place), TEXT, format!("of {}", count(self.champ_rows.len() as u64, "champion")), "By win rate, with few games counting for less".into()),
+                ];
+                let mut mine = Summary::default();
+                self.history_records.iter().filter(|g| g.champion == cid).for_each(|g| mine.add(g));
+                if mine.games > 0 {
+                    let more = format!("You won {:.0}% of {}", mine.win_rate() * 100., count(mine.games, "match"));
+                    list.push((won_lost(mine), TEXT, "your record".into(), more));
+                }
+                figures(ui, &list);
             });
+        });
+        ui.add_space(4.);
+        self.balance_row(ui, cid);
+        ui.add_space(4.);
+        ui.horizontal(|ui| {
+            let fav = self.cfg.favorites.contains(&cid);
+            let hint = if fav { "Remove from favourites" } else { "Favourites have a star in every list, and count when the bench is ranked for fun" };
+            if ui.button(if fav { "★ Favourite" } else { "☆ Favourite" }).on_hover_text(hint).clicked() {
+                if fav {
+                    self.cfg.favorites.retain(|c| *c != cid);
+                } else {
+                    self.cfg.favorites.push(cid);
+                }
+                self.save_preferences();
+            }
+            if ui.button("Plan a build").on_hover_text("Open this champion in the build planner").clicked() {
+                self.open_plan(meta, crate::config::Plan { champion: cid, ..Default::default() });
+            }
+            if self.history_records.iter().any(|g| g.champion == cid) && ui.button("Your matches").on_hover_text(format!("Every match on {}", info.name_en)).clicked() {
+                self.open_latest();
+                self.results.find(&info.name_en);
+                self.tab = Tab::History;
+            }
         });
     }
 
@@ -366,33 +513,37 @@ impl App {
             }
             ui.add_space(8.);
             ui.horizontal_wrapped(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(RichText::new("Core").font(semi(13.)).color(DIM));
-                    ui.horizontal(|ui| {
-                        for it in &main.core {
-                            self.item_icon(ui, meta, it.id, 52., None, base);
-                        }
-                    });
-                });
+                ui.spacing_mut().item_spacing.x = 7.;
                 let rest: Vec<u32> = main.completion.iter().map(|i| i.id).filter(|id| !main.core.iter().any(|c| c.id == *id)).collect();
-                if !rest.is_empty() {
-                    ui.add_space(16.);
+                let core: Vec<u32> = main.core.iter().map(|i| i.id).collect();
+                for (name, ids) in [("Core", core), ("Then", rest)].into_iter().filter(|p| !p.1.is_empty()) {
+                    if name == "Then" {
+                        ui.add_space(2.);
+                        ui.vertical(|ui| {
+                            ui.label("");
+                            next_mark(ui, 54.);
+                        });
+                        ui.add_space(2.);
+                    }
                     ui.vertical(|ui| {
-                        ui.label(RichText::new("Then").font(semi(13.)).color(DIM));
+                        ui.label(RichText::new(name).font(semi(13.)).color(DIM));
                         ui.horizontal(|ui| {
-                            for id in rest {
-                                self.item_icon(ui, meta, id, 40., None, base);
+                            for (i, id) in ids.into_iter().enumerate() {
+                                if i > 0 {
+                                    next_mark(ui, 54.);
+                                }
+                                self.item_icon(ui, meta, id, 54., None, base);
                             }
                         });
                     });
                 }
             });
             if !main.options.is_empty() {
-                ui.add_space(6.);
+                ui.add_space(8.);
                 ui.label(RichText::new("Best next items").font(semi(13.)).color(DIM));
                 ui.horizontal_wrapped(|ui| {
                     for it in main.options.iter().take(8) {
-                        self.item_icon(ui, meta, it.id, 36., Some((it.wr, it.pick)), base);
+                        self.item_icon(ui, meta, it.id, 40., Some((it.wr, it.pick)), base);
                     }
                 });
             }
@@ -415,6 +566,39 @@ impl App {
                 });
             }
         });
+    }
+
+    /// Which ability to max first, and what wins more if that's something else.
+    fn skill_order(&mut self, ui: &mut Ui, cid: u32) {
+        let Some(kit) = self.kit(cid) else { return };
+        let Some((usual, better)) = kit.orders() else { return };
+        section(ui, "Skill order");
+        card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 10.;
+            let line = |ui: &mut Ui, order: &str, word: &str, ink: Color32, note: &str| {
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.), Sense::hover());
+                let mut x = r.left();
+                for (i, key) in order.chars().enumerate() {
+                    if i > 0 {
+                        text_at(ui, pos2(x + 9., r.center().y), Align2::CENTER_CENTER, "\u{e76c}", symbol(9.), FAINT);
+                        x += 18.;
+                    }
+                    x += paint_key(ui, pos2(x, r.center().y), &key.to_string(), 16.);
+                }
+                let word = text_at(ui, pos2(x + 18., r.center().y), Align2::LEFT_CENTER, word, semi(14.5), ink);
+                clipped_text(ui, pos2(word.right() + 10., r.center().y - 9.), note, reg(13.5), DIM, r.right() - word.right() - 10.);
+            };
+            line(ui, usual, "Most played", TEXT, "");
+            if let Some((order, share, gain, build)) = better {
+                let why = if build { ". Could be down to the builds it's played with" } else { "" };
+                line(ui, order, &format!("Wins more, {gain}"), GOOD, &format!("played by {:.0}%{why}", share * 100.));
+            }
+        });
+    }
+
+    /// Builds you saved that fit this champion.
+    fn presets_for(&mut self, ui: &mut Ui, meta: &Meta, cid: u32) {
         let tags = meta.champs.get(&cid.to_string()).map(|c| c.tags.as_slice()).unwrap_or_default();
         let fits = |p: &&crate::config::Plan| p.champion == cid || p.champion == 0 && (p.role.is_empty() || tags.contains(&p.role));
         let plans: Vec<_> = self.cfg.plans.iter().filter(fits).cloned().collect();

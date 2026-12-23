@@ -33,17 +33,17 @@ Besides the card badges, the game shows:
 
 Got a second monitor? Keep the window open there to see the offer, both teams and your picks.
 
-![The Live page: the three cards on offer, both teams compared by item gold, and a call to push](docs/pictures/live.webp)
+![The Live page: the three cards on offer, a place for each round's pick, the next item to buy, and both teams compared by item gold](docs/pictures/live.webp)
 
 ## After the match
 
 A report with every fight on a timeline, the deaths that cost your team the most, the cards you were offered and what you took. Over time, **Insights** shows what tends to work for you.
 
-![A match report with fights drawn on a timeline above a list of the costliest deaths](docs/pictures/report.webp)
+![A match report: the match list on the left, and one match with its result, damage, augments, items and the cards that were offered](docs/pictures/report.webp)
 
 ## Look anything up
 
-Every champion and augment, with this patch's numbers. Press **Ctrl+K** to search.
+Every champion and augment, with this patch's numbers. Press **Ctrl+K** to search, or **?** for every key.
 
 | Champions | Augments |
 | --- | --- |

@@ -1,41 +1,150 @@
 use super::*;
 
-const PAGES: [&str; 9] =
-    ["Champion select", "In game", "Card badges", "Voice", "Streaming", "Shortcuts", "Performance", "Updates and data", "Troubleshooting"];
+/// The pages and their icons. Other places know them by their position; `ORDER` is how they're listed.
+const PAGES: [(&str, &str); 10] = [
+    ("Champion select", "\u{e716}"),
+    ("In game", "\u{e7fc}"),
+    ("Card badges", "\u{e8ec}"),
+    ("Voice", "\u{e767}"),
+    ("Streaming", "\u{e714}"),
+    ("Shortcuts", "\u{e765}"),
+    ("Performance", "\u{ec4a}"),
+    ("Updates and data", "\u{e895}"),
+    ("Troubleshooting", "\u{e90f}"),
+    ("This window", "\u{e737}"),
+];
+const ORDER: [usize; 10] = [WINDOW, 0, 1, 2, 3, 4, 5, 6, 7, 8];
+
+/// Pages other places lead to.
+pub(super) const SHORTCUTS: usize = 5;
+pub(super) const UPDATES: usize = 7;
+pub(super) const WINDOW: usize = 9;
+
+/// What can be searched for: the setting's name, other words for it, and its page.
+pub(super) const FIND: [(&str, &str, usize); 45] = [
+    ("Open when champion select starts", "launch start popup", WINDOW),
+    ("Keep this window open during matches", "close hide", WINDOW),
+    ("Use it as a live dashboard", "second monitor screen", WINDOW),
+    ("Screen for this window", "monitor display", WINDOW),
+    ("Champion artwork", "splash background picture art look theme", WINDOW),
+    ("Champion goals", "challenges", 0),
+    ("Import builds automatically", "item sets shop pages", 0),
+    ("Replace builds from other tools", "item sets blitz porofessor", 0),
+    ("Item pages", "combined item sets", 0),
+    ("Rate augments for your build", "aramkit builds abilities skill order", 1),
+    ("Say when to push or back off", "calls overlay strip", 1),
+    ("Inhibitor timers", "overlay strip", 1),
+    ("Compare the teams while the match loads", "draft chance matchup loading", 1),
+    ("Screen for the in-game panel", "monitor display overlay", 1),
+    ("Strip size", "position move scale layout", 1),
+    ("Panel size", "position move scale layout", 1),
+    ("Detail", "badge compact standard detailed", 2),
+    ("Lead with what to do", "badge verdict take reroll skip", 2),
+    ("Size", "badge scale bigger smaller", 2),
+    ("Language of the cards in League", "translation ocr", 2),
+    ("Voice callouts", "sound speech speak audio", 3),
+    ("Volume", "voice sound loud quiet", 3),
+    ("Speed", "voice", 3),
+    ("Page for OBS", "stream twitch recording browser source", 4),
+    ("Open or close this window", "hotkey shortcut key", SHORTCUTS),
+    ("In-game panel", "hotkey shortcut key", SHORTCUTS),
+    ("Take a screenshot", "hotkey shortcut key capture", SHORTCUTS),
+    ("Read the cards again", "hotkey shortcut key rescan", SHORTCUTS),
+    ("Quit the app", "hotkey shortcut key exit", SHORTCUTS),
+    ("Scoreboard (one key)", "hotkey shortcut tab", SHORTCUTS),
+    ("Blue inner relic taken", "timer hotkey health pack", SHORTCUTS),
+    ("Blue outer relic taken", "timer hotkey health pack", SHORTCUTS),
+    ("Red outer relic taken", "timer hotkey health pack", SHORTCUTS),
+    ("Red inner relic taken", "timer hotkey health pack", SHORTCUTS),
+    ("How often to look for cards", "eco balanced responsive cpu fps", 6),
+    ("Use Eco on battery", "laptop power saver", 6),
+    ("Free unused memory after games", "ram", 6),
+    ("Check for updates while asleep", "idle", 6),
+    ("Download app updates", "version auto", UPDATES),
+    ("Refresh statistics", "data download patch", UPDATES),
+    ("What's new", "release notes changes version", UPDATES),
+    ("Save one whenever badges appear", "screenshots diagnostics", 8),
+    ("Create ZIP", "bug report log diagnostics", 8),
+    ("Record my matches", "recording replay bug", 8),
+    ("Open the folder", "recordings files", 8),
+];
+
+/// The settings that fit what was typed, the closest first.
+fn found(query: &str) -> Vec<usize> {
+    let q = norm(query);
+    if q.is_empty() {
+        return vec![];
+    }
+    let mut hits: Vec<(u8, usize)> =
+        FIND.iter().enumerate().filter_map(|(i, (name, words, _))| Some((shell::fits(&q, name, words)?, i))).collect();
+    hits.sort();
+    hits.into_iter().map(|h| h.1).collect()
+}
+
+pub(super) fn icon_of(page: usize) -> &'static str {
+    PAGES[page].1
+}
+
+fn sought_id() -> egui::Id {
+    egui::Id::new("setting-sought")
+}
+
+/// Brings the setting someone searched for into view and outlines it for a moment.
+fn mark(ui: &Ui, label: &str, r: Rect) {
+    let Some((name, until)) = ui.data(|d| d.get_temp::<(String, Option<f64>)>(sought_id())).filter(|s| s.0 == label) else { return };
+    let now = ui.input(|i| i.time);
+    let until = until.unwrap_or_else(|| {
+        ui.scroll_to_rect(r.expand(40.), None);
+        ui.data_mut(|d| d.insert_temp(sought_id(), (name, Some(now + 2.))));
+        now + 2.
+    });
+    if now < until {
+        ui.painter().rect_stroke(r.shrink(0.5), 9., Stroke::new(1.5_f32, ACCENT));
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(until - now));
+    } else {
+        ui.data_mut(|d| d.remove::<(String, Option<f64>)>(sought_id()));
+    }
+}
 
 /// A switch with its label and, below, what it does.
 fn toggle(ui: &mut Ui, label: &str, hint: &str, value: &mut bool) -> bool {
     let w = ui.available_width();
-    let note = (!hint.is_empty()).then(|| ui.painter().layout(hint.to_string(), reg(13.), DIM, w - 80.));
-    let h = 32. + note.as_ref().map_or(0., |n| n.size().y + 6.);
+    let note = (!hint.is_empty()).then(|| ui.painter().layout(hint.to_string(), reg(13.), DIM, w - 100.));
+    let h = 44. + note.as_ref().map_or(0., |n| n.size().y + 4.);
     let (rect, mut resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
     if resp.clicked() {
         *value = !*value;
         resp.mark_changed();
     }
     resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *value, label));
-    let line = rect.top() + 16.;
-    let track = Rect::from_center_size(pos2(rect.right() - 21., line), vec2(38., 21.));
+    ui.painter().rect_filled(rect, 9., if resp.hovered() { CARD } else { PANEL });
+    let line = rect.top() + 22.;
+    let track = Rect::from_center_size(pos2(rect.right() - 34., line), vec2(40., 22.));
     let t = ui.ctx().animate_bool(resp.id, *value);
-    let x = egui::lerp(track.left() + 10.5..=track.right() - 10.5, t);
-    ui.painter().rect_filled(track, 11., if *value { ACCENT } else { CARD_HI });
-    ui.painter().circle_filled(pos2(x, track.center().y), 7., if *value { BG } else { DIM });
+    let x = egui::lerp(track.left() + 11.0..=track.right() - 11., t);
+    ui.painter().rect_filled(track, 11., CARD_HI.lerp_to_gamma(ACCENT, t));
+    ui.painter().circle_filled(pos2(x, track.center().y), 7.5, DIM.lerp_to_gamma(BG, t));
     if resp.has_focus() || resp.hovered() {
         ui.painter().rect_stroke(track.expand(1.5), 12., Stroke::new(1.0_f32, ACCENT));
     }
-    text_at(ui, pos2(rect.left(), line), Align2::LEFT_CENTER, label, semi(14.5), TEXT);
+    text_at(ui, pos2(rect.left() + 14., line), Align2::LEFT_CENTER, label, semi(14.5), TEXT);
     if let Some(note) = note {
-        ui.painter().galley(pos2(rect.left(), rect.top() + 30.), note, DIM);
+        ui.painter().galley(pos2(rect.left() + 14., rect.top() + 37.), note, DIM);
     }
+    mark(ui, label, rect);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).changed()
 }
 
 /// A label on the left, its control on the right.
 fn row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(label).font(semi(14.5)));
-        ui.with_layout(Layout::right_to_left(Align::Center), add);
+    let r = egui::Frame::none().fill(PANEL).rounding(9.).inner_margin(Margin::symmetric(14., 6.)).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.set_min_height(CONTROL);
+            ui.label(RichText::new(label).font(semi(14.5)));
+            ui.with_layout(Layout::right_to_left(Align::Center), add);
+        });
     });
+    mark(ui, label, r.response.rect);
 }
 
 fn size_slider(value: &mut f32, range: std::ops::RangeInclusive<f32>) -> egui::Slider<'_> {
@@ -51,23 +160,57 @@ fn hint(ui: &mut Ui, text: &str) {
 
 impl App {
     pub(super) fn tab_settings(&mut self, ctx: &egui::Context) {
+        if let Some(i) = self.shell.setting.take() {
+            self.open_setting(ctx, i);
+        }
         egui::SidePanel::left("settings-list")
-            .exact_width(224.)
+            .exact_width(262.)
             .resizable(false)
             .show_separator_line(false)
-            .frame(egui::Frame::none().fill(BG).inner_margin(Margin { left: 26., right: 6., top: 22., bottom: 18. }))
+            .frame(egui::Frame::none().fill(BG).inner_margin(Margin { left: 26., right: 10., top: 20., bottom: 18. }))
             .show(ctx, |ui| {
-                ui.label(RichText::new("Settings").font(heavy(26.)));
-                ui.add_space(8.);
+                title(ui, "Settings");
+                ui.add_space(4.);
+                let w = ui.available_width();
+                let typed = search_box(ui, &mut self.settings_query, "Find a setting", w);
+                let enter = typed.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                ui.add_space(6.);
                 ui.spacing_mut().item_spacing.y = 2.;
-                for (i, name) in PAGES.iter().enumerate() {
-                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.), Sense::click());
+                let hits = found(&self.settings_query);
+                if !self.settings_query.trim().is_empty() {
+                    if hits.is_empty() {
+                        ui.colored_label(DIM, "No setting by that name.");
+                    }
+                    let mut go = hits.first().copied().filter(|_| enter);
+                    for i in hits.into_iter().take(8) {
+                        let (name, _, page) = FIND[i];
+                        let (r, resp) = ui.allocate_exact_size(vec2(w, 46.), Sense::click());
+                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
+                        if resp.hovered() || resp.has_focus() {
+                            ui.painter().rect_filled(r, 7., PANEL);
+                        }
+                        clipped_text(ui, r.min + vec2(10., 5.), name, semi(13.5), TEXT, w - 16.);
+                        clipped_text(ui, r.min + vec2(10., 24.), PAGES[page].0, reg(12.5), DIM, w - 16.);
+                        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            go = Some(i);
+                        }
+                    }
+                    if let Some(i) = go {
+                        self.open_setting(ctx, i);
+                    }
+                    return;
+                }
+                for i in ORDER {
+                    let (name, glyph) = PAGES[i];
+                    let (r, resp) = ui.allocate_exact_size(vec2(w, 38.), Sense::click());
                     let on = self.settings_page == i;
-                    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, *name));
+                    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, name));
                     if on || resp.hovered() || resp.has_focus() {
                         ui.painter().rect_filled(r, 7., if on { CARD_HI } else { PANEL });
                     }
-                    text_at(ui, pos2(r.left() + 12., r.center().y), Align2::LEFT_CENTER, name, semi(14.), if on { ACCENT } else { DIM });
+                    let ink = if on { ACCENT } else { DIM };
+                    text_at(ui, pos2(r.left() + 20., r.center().y), Align2::CENTER_CENTER, glyph, symbol(15.), ink);
+                    text_at(ui, pos2(r.left() + 40., r.center().y), Align2::LEFT_CENTER, name, semi(14.), if on { TEXT } else { DIM });
                     if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         self.settings_page = i;
                     }
@@ -76,12 +219,12 @@ impl App {
                     ui.label(RichText::new(format!("Mayhem Companion {}", env!("CARGO_PKG_VERSION"))).font(reg(12.5)).color(FAINT));
                 });
             });
-        egui::CentralPanel::default().frame(page_frame()).show(ctx, |ui| {
+        page(ctx, |ui| {
             page_scroll(ui, &format!("settings-{}", self.settings_page), |ui| {
-                ui.set_max_width(640.);
-                ui.label(RichText::new(PAGES[self.settings_page]).font(heavy(22.)));
+                ui.set_max_width(ui.available_width().min(700.));
+                ui.label(RichText::new(PAGES[self.settings_page].0).font(heavy(26.)));
                 ui.add_space(6.);
-                ui.spacing_mut().item_spacing.y = 10.;
+                ui.spacing_mut().item_spacing.y = 6.;
                 let changed = match self.settings_page {
                     0 => self.set_select(ui),
                     1 => self.set_game(ui),
@@ -97,6 +240,7 @@ impl App {
                     }
                     6 => self.set_performance(ui),
                     7 => self.set_updates(ui),
+                    WINDOW => self.set_window(ui),
                     _ => self.set_trouble(ui, ctx),
                 };
                 if changed {
@@ -107,24 +251,18 @@ impl App {
         });
     }
 
-    fn set_select(&mut self, ui: &mut Ui) -> bool {
-        let c = &mut self.cfg;
-        let mut changed = toggle(ui, "Open when champion select starts", "", &mut c.open_companion_in_champ_select);
-        let goals = "Shows which one-per-champion challenges your pick and the bench still have to do.";
-        changed |= toggle(ui, "Champion goals", goals, &mut c.show_champion_challenges);
-        section(ui, "Builds in the League client");
-        changed |= toggle(ui, "Import builds automatically", "Adds item pages for your champion to the in-game shop.", &mut c.import_item_set);
-        let replace = "Removes pages other build tools made for the same champion. Pages you made yourself are kept.";
-        changed |= toggle(ui, "Replace builds from other tools", replace, &mut c.replace_tool_builds);
-        row(ui, "Item pages", |ui| {
-            changed |= segmented(ui, &mut c.combined_item_sets, &[(false, "One per build"), (true, "All on one page")]);
-        });
-        changed
+    /// Goes to one of the settings in `FIND` and points it out.
+    fn open_setting(&mut self, ctx: &egui::Context, i: usize) {
+        let (name, _, page) = FIND[i];
+        (self.tab, self.settings_page) = (Tab::Settings, page);
+        self.settings_query.clear();
+        ctx.data_mut(|d| d.insert_temp(sought_id(), (name.to_string(), None::<f64>)));
+        ctx.request_repaint();
     }
 
-    fn set_game(&mut self, ui: &mut Ui) -> bool {
+    fn set_window(&mut self, ui: &mut Ui) -> bool {
         let c = &mut self.cfg;
-        let mut changed = false;
+        let mut changed = toggle(ui, "Open when champion select starts", "", &mut c.open_companion_in_champ_select);
         let mut keep = !c.close_companion_in_game;
         if toggle(ui, "Keep this window open during matches", "", &mut keep) {
             c.close_companion_in_game = !keep;
@@ -140,6 +278,39 @@ impl App {
             }
             changed = true;
         }
+        row(ui, "Screen for this window", |ui| {
+            if monitor(ui, "companion-screen", &mut c.companion_monitor, "Where I left it") {
+                if let Some(hwnd) = placement::own_window(crate::overlay::COMPANION_TITLE) {
+                    placement::move_to(hwnd, &c.companion_monitor);
+                }
+                changed = true;
+            }
+        });
+        section(ui, "Look");
+        let art = "Shows the champion behind the pages about it. The pictures come from Riot, about 100 KB each, and are downloaded once.";
+        changed |= toggle(ui, "Champion artwork", art, &mut c.champion_art);
+        hint(ui, "Movement follows Animation effects in Windows, under Settings, Accessibility, Visual effects.");
+        changed
+    }
+
+    fn set_select(&mut self, ui: &mut Ui) -> bool {
+        let c = &mut self.cfg;
+        let mut changed = false;
+        let goals = "Shows which one-per-champion challenges your pick and the bench still have to do.";
+        changed |= toggle(ui, "Champion goals", goals, &mut c.show_champion_challenges);
+        section(ui, "Builds in the League client");
+        changed |= toggle(ui, "Import builds automatically", "Adds item pages for your champion to the in-game shop.", &mut c.import_item_set);
+        let replace = "Removes pages other build tools made for the same champion. Pages you made yourself are kept.";
+        changed |= toggle(ui, "Replace builds from other tools", replace, &mut c.replace_tool_builds);
+        row(ui, "Item pages", |ui| {
+            changed |= segmented(ui, &mut c.combined_item_sets, &[(false, "One per build"), (true, "All on one page")]);
+        });
+        changed
+    }
+
+    fn set_game(&mut self, ui: &mut Ui) -> bool {
+        let c = &mut self.cfg;
+        let mut changed = false;
         let panel = format!("Open the {} panel when you die", c.panel_hotkey);
         changed |= toggle(ui, &panel, "Closes when you respawn, and stays out of the way of augment cards.", &mut c.panel_on_death);
         let kit = "Ranks augments by ARAMKit's results for the build you're playing, and shows which ability to max. Off: every build counts together.";
@@ -167,18 +338,9 @@ impl App {
                 }
             }
         }
-        section(ui, "Screens");
-        row(ui, "This window", |ui| {
-            if monitor(ui, "companion-screen", &mut c.companion_monitor, "Where I left it") {
-                if let Some(hwnd) = placement::own_window(crate::overlay::COMPANION_TITLE) {
-                    placement::move_to(hwnd, &c.companion_monitor);
-                }
-                changed = true;
-            }
-        });
-        row(ui, "In-game panel", |ui| changed |= monitor(ui, "panel-screen", &mut c.overlay_monitor, "Same as League"));
-        hint(ui, "Everything else always follows the game.");
         section(ui, "Position and size");
+        row(ui, "Screen for the in-game panel", |ui| changed |= monitor(ui, "panel-screen", &mut c.overlay_monitor, "Same as League"));
+        hint(ui, "Everything else always follows the game.");
         changed | layout_editor(ui, c)
     }
 
@@ -335,6 +497,12 @@ impl App {
         changed
     }
 
+    pub(super) fn refresh_statistics(&mut self) {
+        self.data.load_async("refresh".into(), |d| d.refresh(), repaint);
+        let _ = self.tx.send(Msg::Ui(UiCmd::RefreshData));
+        self.notify("Refreshing statistics");
+    }
+
     fn set_updates(&mut self, ui: &mut Ui) -> bool {
         let mut changed = false;
         let app = "Checks at launch and every six hours. Installs by itself while League and this window are closed.";
@@ -349,9 +517,7 @@ impl App {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(concat!("https://github.com/TommoDotCommo/mayhem-companion/releases/tag/v", env!("CARGO_PKG_VERSION"))));
             }
             if ui.button("Refresh statistics now").clicked() {
-                self.data.load_async("refresh".into(), |d| d.refresh(), repaint);
-                let _ = self.tx.send(Msg::Ui(UiCmd::RefreshData));
-                self.notify("Refreshing statistics");
+                self.refresh_statistics();
             }
         });
         let status = self.shared.read().unwrap().update_status.clone();

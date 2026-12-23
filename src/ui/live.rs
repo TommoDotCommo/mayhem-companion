@@ -22,7 +22,7 @@ impl App {
                         ui.add_space(16.);
                     });
                 });
-            egui::CentralPanel::default().frame(page_frame()).show(ctx, |ui| {
+            page(ctx, |ui| {
                 let Some(cid) = Some(cs.my_champ).filter(|c| *c > 0).or(last) else {
                     empty_state(ui, "\u{e916}", "Waiting for your champion", "Your builds and augments appear here once you have one.");
                     return;
@@ -32,18 +32,22 @@ impl App {
                     if let Some(g) = game.as_ref().filter(|_| demo) {
                         self.board(ui, meta, g, &cards);
                     }
-                    self.champion_page(ui, meta, cid, cs.my_champ == cid && !demo, false);
+                    self.champion_page(ui, meta, cid, cs.my_champ == cid && !demo, !demo);
                 });
             });
             return;
         }
         let Some(g) = game else {
             let Some(m) = self.shared.read().unwrap().matchup.clone() else { return self.dashboard(ctx, meta, last) };
-            egui::CentralPanel::default().frame(page_frame()).show(ctx, |ui| {
+            page(ctx, |ui| {
                 page_scroll(ui, "loading-page", |ui| {
-                    ui.label(RichText::new("Your match is loading").font(heavy(26.)));
+                    if let Some(cid) = last {
+                        self.behind(meta, cid, 0.8);
+                    }
+                    ui.add_space(8.);
+                    ui.label(RichText::new("Your match is loading").font(heavy(40.)));
                     self.teams(ui, meta, None, Some(&m));
-                    self.draft(ui, &m);
+                    self.draft(ui, &m, false);
                     if let Some(cid) = last {
                         ui.add_space(26.);
                         self.champion_page(ui, meta, cid, false, false);
@@ -52,8 +56,11 @@ impl App {
             });
             return;
         };
-        egui::CentralPanel::default().frame(page_frame()).show(ctx, |ui| {
+        page(ctx, |ui| {
             page_scroll(ui, "live-page", |ui| {
+                if let Some(cid) = g.champ.or(last) {
+                    self.behind(meta, cid, 0.6);
+                }
                 self.board(ui, meta, &g, &cards);
                 self.status_line(ui, &status);
                 if let Some(cid) = g.champ.or(last) {
@@ -89,7 +96,7 @@ impl App {
 
     // ------------------------------------------------------------------ in game
 
-    /// What to do right now: the offer, the next buy, and the picks so far.
+    /// What to do right now: the offer, your picks so far, the next buy, then how the match stands.
     fn board(&mut self, ui: &mut Ui, meta: &Meta, g: &GameState, cards: &[Badge]) {
         self.load_history(false);
         let (health, teams, matchup) = {
@@ -97,7 +104,7 @@ impl App {
             (s.scan_health.clone(), s.board.clone(), s.matchup.clone())
         };
         ui.horizontal(|ui| {
-            ui.label(RichText::new(if cards.is_empty() { g.next_up.as_str() } else { "Offered now" }).font(heavy(26.)));
+            title(ui, if cards.is_empty() { g.next_up.as_str() } else { "Offered now" });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.button(format!("Rescan ({})", self.cfg.rescan_hotkey)).on_hover_text("Read the cards on screen again").clicked() {
                     let _ = self.tx.send(Msg::Ui(UiCmd::Rescan));
@@ -110,19 +117,16 @@ impl App {
                     None if g.build.is_empty() => ", build unknown".into(),
                     None => format!(", {} build{}", g.build.join(" + "), if g.build_expected { " expected" } else { "" }),
                 };
-                ui.add(egui::Label::new(RichText::new(format!("Level {}{build}", g.level)).color(DIM)).truncate());
+                ui.add(egui::Label::new(RichText::new(format!("Level {}{build}", g.level)).color(TEXT)).truncate());
             });
         });
         ui.add_space(6.);
         if cards.is_empty() {
-            card(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label("Cards show up here with a verdict as soon as an offer opens.");
-                // how the reading went is in Troubleshooting; here only what's in the way
-                if !health.summary.is_empty() && !health.summary.contains('\u{b7}') {
-                    ui.label(RichText::new(&health.summary).font(reg(12.5)).color(DIM));
-                }
-            });
+            ui.colored_label(DIM, "Cards show up here with a verdict as soon as an offer opens.");
+            // how the reading went is in Troubleshooting; here only what's in the way
+            if !health.summary.is_empty() && !health.summary.contains('\u{b7}') {
+                ui.label(RichText::new(&health.summary).font(reg(12.5)).color(DIM));
+            }
         } else {
             let lines = cards.iter().map(|b| !b.kinds.is_empty() as u8 + !b.note.is_empty() as u8).max().unwrap_or(0);
             let height = 156. + 21. * lines as f32 + if lines > 0 { 8. } else { 0. };
@@ -132,46 +136,52 @@ impl App {
                 }
             });
         }
+        self.picks(ui, meta, g, &health, !cards.is_empty());
         self.party(ui, meta);
-        self.teams(ui, meta, teams.as_ref(), matchup.as_ref());
-        ui.add_space(4.);
         let (buy, rest): (Vec<_>, Vec<_>) = g.advice.iter().partition(|(title, _)| title == crate::engine::NEXT_BUY);
-        split(ui, 18., &[1., 1.15], |cols| {
-            let ui = &mut cols[0];
-            if let Some((_, line)) = buy.first() {
-                section(ui, "Next buy");
-                card(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    let (item, detail) = line.split_once(" · ").unwrap_or((line, ""));
-                    ui.horizontal(|ui| {
-                        let id = meta.item_lut.iter().find(|(_, i)| i.e == item).and_then(|(id, _)| id.parse::<u32>().ok());
-                        if let Some(id) = id {
-                            let tex = self.tex(ui.ctx(), &meta.item_icon(id));
-                            icon(ui, tex, 52., 7.);
+        let (skills, rest): (Vec<_>, Vec<_>) = rest.into_iter().partition(|(title, _)| title.starts_with("Skills"));
+        let rest: Vec<_> = rest.into_iter().filter(|(title, _)| title != "Picks (inferred)" && title != crate::engine::ITEMS && !title.starts_with(crate::engine::PARTY)).collect();
+        let (left, right) = (!buy.is_empty() || !skills.is_empty(), !rest.is_empty());
+        if left || right {
+            split(ui, 18., if left && right { &[1., 1.] } else { &[1.] }, |cols| {
+                if left {
+                    let ui = &mut cols[0];
+                    section(ui, if buy.is_empty() { "Skills" } else { "Next buy" });
+                    card(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        if let Some((_, line)) = buy.first() {
+                            self.next_buy(ui, meta, line);
                         }
-                        ui.vertical(|ui| {
-                            ui.label(RichText::new(item).font(heavy(20.)));
-                            ui.colored_label(DIM, detail);
-                        });
+                        if !buy.is_empty() && !skills.is_empty() {
+                            ui.add_space(4.);
+                            ui.separator();
+                            ui.add_space(2.);
+                        }
+                        for (title, line) in &skills {
+                            skill_line(ui, title, line);
+                        }
                     });
-                });
-            }
-            let mut rest = rest.iter().filter(|(title, _)| title != "Picks (inferred)" && title != crate::engine::ITEMS && !title.starts_with(crate::engine::PARTY)).peekable();
-            if rest.peek().is_some() {
-                section(ui, "Worth knowing");
-                card(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    for (title, value) in rest {
-                        ui.label(RichText::new(title.replace(" · ", ": ")).font(semi(13.)).color(DIM));
-                        ui.label(value);
-                        ui.add_space(4.);
-                    }
-                });
-            }
-            self.correct_picks(&mut cols[1], meta, &health);
-        });
+                }
+                if right {
+                    let ui = cols.last_mut().unwrap();
+                    section(ui, "Worth knowing");
+                    card(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        for (i, (title, value)) in rest.iter().enumerate() {
+                            if i > 0 {
+                                ui.add_space(4.);
+                            }
+                            ui.spacing_mut().item_spacing.y = 2.;
+                            ui.label(RichText::new(in_plain_words(title)).font(semi(13.)).color(DIM));
+                            ui.label(value.replace("  ", " ").replace(" \u{b7} ", ", "));
+                        }
+                    });
+                }
+            });
+        }
+        self.teams(ui, meta, teams.as_ref(), matchup.as_ref());
         if let Some(m) = &matchup {
-            self.draft(ui, m);
+            self.draft(ui, m, true);
         }
         if !g.builds.is_empty() {
             ui.add_space(8.);
@@ -197,6 +207,25 @@ impl App {
                 }
             });
         }
+    }
+
+    fn next_buy(&mut self, ui: &mut Ui, meta: &Meta, line: &str) {
+        let (item, detail) = line.split_once(" \u{b7} ").unwrap_or((line, ""));
+        ui.horizontal(|ui| {
+            let id = meta.item_lut.iter().find(|(_, i)| i.e == item).and_then(|(id, _)| id.parse::<u32>().ok());
+            if let Some(id) = id {
+                let tex = self.tex(ui.ctx(), &meta.item_icon(id));
+                icon(ui, tex, 58., 8.);
+                ui.add_space(4.);
+            }
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.;
+                ui.label(RichText::new(item).font(heavy(22.)));
+                // the part to act on stands out
+                let now = detail.contains("buy now");
+                ui.label(RichText::new(detail).font(semi(14.)).color(if now { GOOD } else { DIM }));
+            });
+        });
     }
 
     /// What friends in the party are choosing from, and what they took.
@@ -297,48 +326,107 @@ impl App {
         }
     }
 
-    /// Each closed offer with its cards: click the one you really took.
-    fn correct_picks(&mut self, ui: &mut Ui, meta: &Meta, health: &ScanHealth) {
-        if health.offers.is_empty() {
-            return;
-        }
-        section(ui, "Your picks");
-        if health.offers.iter().any(|o| o.picked.is_none()) {
-            ui.colored_label(WARN, "Click the card you took where none is marked. Later advice depends on it.");
-        }
-        for (index, offer) in health.offers.iter().enumerate() {
-            let send = |id| {
-                let _ = self.tx.send(Msg::Ui(UiCmd::Correct { start: health.start, index, id }));
-            };
-            let missing = offer.picked.filter(|id| !offer.choices.iter().any(|c| c.0 == *id));
-            let ids: Vec<(u32, String)> = offer.choices.iter().cloned().chain(missing.map(|id| (id, String::new()))).collect();
-            let round = if offer.round == 0 { "Bonus".into() } else { format!("Round {}", offer.round) };
-            ui.push_id(index, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(round).font(semi(13.5)).color(if offer.picked.is_none() { WARN } else { DIM }));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.menu_button("Something else", |ui| {
-                            search_box(ui, &mut self.lab.correction, "Find the card you took", 240.);
-                            let q = norm(&self.lab.correction);
-                            ScrollArea::vertical().max_height(260.).show(ui, |ui| {
-                                for row in self.aug_rows.iter().filter(|r| r.key.contains(&q)) {
-                                    if ui.button(&row.name).clicked() {
-                                        send(row.id);
-                                        ui.close_menu();
-                                    }
+    /// A place for each round: what you took, what's next, and what still needs an answer. Click one
+    /// to correct it.
+    fn picks(&mut self, ui: &mut Ui, meta: &Meta, g: &GameState, health: &ScanHealth, open: bool) {
+        let offers = &health.offers;
+        // rounds in order, then any extra offers; each with which offer it was
+        let rounds = self.cfg.augment_levels.len().max(1) as u32;
+        let mut slots: Vec<(u32, Option<usize>)> = (1..=rounds).map(|n| (n, offers.iter().rposition(|o| o.round == n))).collect();
+        slots.extend(offers.iter().enumerate().filter(|(_, o)| o.round == 0 || o.round > rounds).map(|(i, _)| (0, Some(i))));
+        let unanswered = offers.iter().position(|o| o.picked.is_none());
+        section_with(ui, "Your picks", |ui| {
+            if let Some(i) = unanswered {
+                let which = if offers[i].round == 0 { "The bonus pick".into() } else { format!("Your round {} pick", offers[i].round) };
+                ui.colored_label(WARN, format!("{which} wasn't seen. Click the card you took."))
+                    .on_hover_text("Picks are recorded from your click on a card. This one was missed, and later advice depends on it.");
+            }
+        });
+        let mut chosen = self.fixing.filter(|f| f.0 == health.start && f.1 < offers.len()).map(|f| f.1);
+        split(ui, 10., &vec![1.; slots.len()], |cols| {
+            for (ui, (n, offer)) in cols.iter_mut().zip(&slots) {
+                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 64.), if offer.is_some() { Sense::click() } else { Sense::hover() });
+                let round = if *n == 0 { "Bonus".to_string() } else { format!("Round {n}") };
+                let at = offer.map(|i| (i, &offers[i]));
+                let (x, w) = (r.left() + 62., r.width() - 74.);
+                let lines = |a: &str, ink: Color32, b: &str, under: Color32| {
+                    clipped_text(ui, pos2(x, r.top() + 12.), a, semi(14.), ink, w);
+                    clipped_text(ui, pos2(x, r.top() + 33.), b, reg(12.5), under, w);
+                };
+                let selected = at.is_some_and(|(i, _)| chosen == Some(i));
+                let art = Rect::from_center_size(pos2(r.left() + 33., r.center().y), vec2(42., 42.));
+                match at.and_then(|(i, o)| Some((i, o, o.picked?))) {
+                    Some((_, o, id)) => {
+                        let rarity = meta.augs.get(&id.to_string()).and_then(|a| RARITIES.iter().position(|x| x.0 == a.rarity));
+                        card_frame(ui, r.shrink(1.), 9., rarity, if selected || resp.hovered() { CARD_HI } else { CARD }, if selected { 2.5 } else { 1.5 });
+                        if let Some(tex) = self.images.get(ui.ctx(), &meta.aug_icon(id).unwrap_or_default()) {
+                            paint_icon(ui, art, Some(tex), 0.);
+                        }
+                        let place = o.choices.iter().find(|c| c.0 == id).map(|c| c.1.as_str()).filter(|p| !p.is_empty());
+                        lines(&history::augment_name(Some(meta), id), TEXT, &place.map_or(round.clone(), |p| format!("{round}, {}", place_in_words(p))), DIM);
+                    }
+                    None => {
+                        let asking = at.is_some();
+                        let next = !asking && *n == g.round;
+                        card_frame(ui, r.shrink(1.), 9., None, if resp.hovered() && asking { CARD_HI } else { FIELD }, 1.);
+                        let mark = if asking { "?".into() } else { n.to_string() };
+                        text_at(ui, art.center(), Align2::CENTER_CENTER, &mark, heavy(24.), if asking { WARN } else if next { ACCENT } else { FAINT });
+                        let level = self.cfg.augment_levels.get((*n as usize).saturating_sub(1)).copied().unwrap_or(0);
+                        let (a, ink, b) = match () {
+                            _ if asking => ("Which one was it?", WARN, round),
+                            _ if next && open => ("Choosing now", ACCENT, round),
+                            _ if next && g.level >= level => ("Next", TEXT, round),
+                            _ if *n < g.round => ("Not seen", DIM, round),
+                            _ => ("To come", DIM, format!("At level {level}")),
+                        };
+                        lines(a, ink, &b, FAINT);
+                    }
+                }
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, at.is_some(), format!("Pick {n}")));
+                if let Some((i, _)) = at {
+                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Click if that's not what you took").clicked() {
+                        chosen = if selected { None } else { Some(i) };
+                    }
+                }
+            }
+        });
+        self.fixing = chosen.map(|i| (health.start, i));
+        let Some(index) = chosen.or(unanswered) else { return };
+        let offer = &offers[index];
+        let mut answer = None;
+        let missing = offer.picked.filter(|id| !offer.choices.iter().any(|c| c.0 == *id));
+        let ids: Vec<(u32, String)> = offer.choices.iter().cloned().chain(missing.map(|id| (id, String::new()))).collect();
+        ui.add_space(2.);
+        ui.push_id(("correct", index), |ui| {
+            ui.horizontal(|ui| {
+                let round = if offer.round == 0 { "the bonus offer".into() } else { format!("round {}", offer.round) };
+                ui.label(RichText::new(format!("What you took in {round}")).font(semi(13.5)).color(if offer.picked.is_none() { WARN } else { DIM }));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.menu_button("Something else", |ui| {
+                        search_box(ui, &mut self.lab.correction, "Find the card you took", 240.);
+                        let q = norm(&self.lab.correction);
+                        ScrollArea::vertical().max_height(260.).show(ui, |ui| {
+                            for row in self.aug_rows.iter().filter(|r| r.key.contains(&q)) {
+                                if ui.button(&row.name).clicked() {
+                                    answer = Some(row.id);
+                                    ui.close_menu();
                                 }
-                            });
+                            }
                         });
                     });
                 });
-                split(ui, 8., &vec![1.; ids.len().max(3)], |cols| {
-                    for (ui, (id, label)) in cols.iter_mut().zip(&ids) {
-                        if pick_tile(ui, &mut self.images, Some(meta), *id, offer.picked == Some(*id), label) {
-                            send(*id);
-                        }
-                    }
-                });
             });
+            split(ui, 10., &vec![1.; ids.len().max(3)], |cols| {
+                for (ui, (id, label)) in cols.iter_mut().zip(&ids) {
+                    if pick_tile(ui, &mut self.images, Some(meta), *id, offer.picked == Some(*id), label) {
+                        answer = Some(*id);
+                    }
+                }
+            });
+        });
+        if let Some(id) = answer {
+            let _ = self.tx.send(Msg::Ui(UiCmd::Correct { start: health.start, index, id }));
+            self.fixing = None;
         }
     }
 
@@ -531,9 +619,62 @@ impl App {
     }
 }
 
+/// "Q → W → E · Lv 11 option R" with its keys drawn as keys.
+fn skill_line(ui: &mut Ui, title: &str, line: &str) {
+    let (order, rest) = match line.find([',', '\u{b7}']) {
+        Some(i) => (&line[..i], line[i..].trim_start_matches([',', '\u{b7}', ' '])),
+        None => (line, ""),
+    };
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.), Sense::hover());
+    let mut x = r.left();
+    for (i, key) in order.split('\u{2192}').map(str::trim).filter(|k| !k.is_empty()).enumerate() {
+        if i > 0 {
+            text_at(ui, pos2(x + 8., r.center().y), Align2::CENTER_CENTER, "\u{e76c}", symbol(8.), FAINT);
+            x += 16.;
+        }
+        x += paint_key(ui, pos2(x, r.center().y), key, 14.);
+    }
+    let better = title != "Skills";
+    let text = match (better, rest.strip_prefix("Lv ")) {
+        (true, _) => format!("Wins more, {rest}"),
+        (_, Some(now)) => format!("At level {}", now.replace(" option ", " take ")),
+        _ => rest.to_string(),
+    };
+    let text = if text.is_empty() { "Max in this order".into() } else { text };
+    clipped_text(ui, pos2(x + 14., r.center().y - 9.5), &text, semi(13.5), if better { GOOD } else { TEXT }, r.right() - x - 14.);
+}
+
+/// The short titles that fit on the in-game panel, with room to say it properly.
+fn in_plain_words(title: &str) -> String {
+    match title.split_once(" \u{b7} ") {
+        Some(("Possible", what)) => format!("Would go well together, {}", what.to_lowercase()),
+        Some(("Pair", what)) => format!("You have this pair, {}", what.to_lowercase()),
+        Some((a, b)) => format!("{a}: {b}"),
+        None => title.to_string(),
+    }
+}
+
+/// A card's place as it's saved, "A 12/71", the way it's written everywhere else.
+fn place_in_words(saved: &str) -> String {
+    let parts = saved.split_once(' ').and_then(|(tier, rank)| Some((tier, rank.split_once('/')?)));
+    match parts.and_then(|(tier, (n, of))| Some((tier, n.parse().ok()?, of))) {
+        Some((tier, n, of)) => format!("{tier}, {} of {of}", ordinal(n)),
+        None => saved.into(),
+    }
+}
+
+#[test]
+fn panel_titles_read_as_words() {
+    assert_eq!(place_in_words("A 12/71"), "A, 12th of 71");
+    assert_eq!((place_in_words("S+"), place_in_words("")), ("S+".into(), String::new()));
+    assert_eq!(in_plain_words("Possible \u{b7} +12.4 pts"), "Would go well together, +12.4 pts");
+    assert_eq!(in_plain_words("Pair \u{b7} On-hit"), "You have this pair, on-hit");
+    assert_eq!(in_plain_words("Popular but below average"), "Popular but below average");
+}
+
 /// A small framed card in a pick history; the taken one is lit in its rarity's colour.
 pub(super) fn pick_tile(ui: &mut Ui, images: &mut Images, meta: Option<&Meta>, id: u32, taken: bool, sub: &str) -> bool {
-    tile(ui, images, meta, id, taken, sub, "You took this one")
+    tile(ui, images, meta, id, taken, &place_in_words(sub), "You took this one")
 }
 
 fn party_tile(ui: &mut Ui, images: &mut Images, meta: &Meta, id: u32, taken: bool, sub: &str) -> bool {

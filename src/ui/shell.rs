@@ -1,6 +1,8 @@
-//! What surrounds every page: the top bar, Back, search everything (Ctrl+K) and toasts.
+//! What surrounds every page: the top bar, Back, search everything (Ctrl+K), the list of shortcuts (?)
+//! and toasts.
 use super::*;
 use std::time::Instant;
+use widgets::slide;
 
 /// Somewhere Back can return to.
 pub(super) type Place = (Tab, Option<u32>);
@@ -9,7 +11,15 @@ pub(super) type Place = (Tab, Option<u32>);
 pub(super) struct Shell {
     back: Vec<Place>,
     here: Option<Place>,
+    /// The page last drawn, down to its sub-page.
+    page: Option<(Place, usize)>,
+    /// Champions and augments opened lately, newest first.
+    recent: Vec<Hit>,
     pub(super) finder: Option<Finder>,
+    /// A setting to go to.
+    pub(super) setting: Option<usize>,
+    /// The list of shortcuts is open.
+    pub(super) keys: bool,
     toast: Option<(String, Instant)>,
 }
 
@@ -24,7 +34,39 @@ pub(super) enum Hit {
     Champion(u32),
     Augment(u32),
     Page(Tab, usize),
+    /// One of `settings::FIND`.
+    Setting(usize),
+    Do(Act),
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Act {
+    Matches,
+    Statistics,
+    Cards,
+    Updates,
+    Keys,
+}
+
+/// Things to do from anywhere, with other words for them.
+const ACTS: [(&str, &str, Act); 5] = [
+    ("Get new matches from League", "refresh sync history challenges update", Act::Matches),
+    ("Refresh statistics", "update data reload patch", Act::Statistics),
+    ("Read the cards again", "rescan scan offer", Act::Cards),
+    ("Check for app updates", "version new", Act::Updates),
+    ("Show all shortcuts", "keys hotkeys help keyboard", Act::Keys),
+];
+
+/// The tabs of the top bar, in the order of Ctrl+1 to Ctrl+7.
+const TABS: [(Tab, &str); 7] = [
+    (Tab::ChampSelect, "Home"),
+    (Tab::Champions, "Champions"),
+    (Tab::Augments, "Augments"),
+    (Tab::History, "History"),
+    (Tab::Challenges, "Challenges"),
+    (Tab::Lab, "Lab"),
+    (Tab::Changes, "Patch"),
+];
 
 /// Every page, with the words people might look for it by. The number is the sub-page.
 const PAGES: [(&str, &str, Tab, usize); 13] = [
@@ -43,6 +85,9 @@ const PAGES: [(&str, &str, Tab, usize); 13] = [
     ("Settings", "shortcuts hotkeys updates overlay badges", Tab::Settings, 0),
 ];
 
+/// Results that fit in the smallest window.
+const ROWS: usize = 9;
+
 /// How well `query` (already normalised) matches a name; lower is better.
 fn closeness(query: &str, name: &str) -> Option<u8> {
     let key = norm(name);
@@ -58,6 +103,11 @@ fn closeness(query: &str, name: &str) -> Option<u8> {
         return Some(2);
     }
     key.contains(query).then_some(3)
+}
+
+/// The same, also for the other words something goes by.
+pub(super) fn fits(query: &str, name: &str, words: &str) -> Option<u8> {
+    closeness(query, name).or_else(|| words.split(' ').any(|w| w.starts_with(query)).then_some(4))
 }
 
 impl App {
@@ -78,6 +128,31 @@ impl App {
 
     fn place(&self) -> Place {
         (self.tab, self.selected.filter(|_| self.tab == Tab::Champions))
+    }
+
+    /// Before a page is drawn: whether it's another one than last time.
+    pub(super) fn note_page(&mut self, ctx: &egui::Context) {
+        let sub = match self.tab {
+            Tab::History => self.results.page(),
+            Tab::Settings => self.settings_page,
+            Tab::Lab => self.lab.collection as usize,
+            _ => 0,
+        };
+        let page = Some((self.place(), sub));
+        if self.shell.page != page {
+            self.shell.page = page;
+            open_page(ctx);
+        }
+        let opened = match self.tab {
+            Tab::Champions => self.selected.map(Hit::Champion),
+            Tab::Augments => self.aug_selected.map(Hit::Augment),
+            _ => None,
+        };
+        if let Some(hit) = opened.filter(|h| self.shell.recent.first() != Some(h)) {
+            self.shell.recent.retain(|h| *h != hit);
+            self.shell.recent.insert(0, hit);
+            self.shell.recent.truncate(12);
+        }
     }
 
     fn go_back(&mut self) {
@@ -101,7 +176,18 @@ impl App {
         if ctx.input_mut(|i| i.consume_shortcut(&alt_left)) || mouse {
             self.go_back();
         }
+        use egui::Key::{Escape, Num1, Num2, Num3, Num4, Num5, Num6, Num7, Questionmark};
+        for (n, key) in [Num1, Num2, Num3, Num4, Num5, Num6, Num7].into_iter().enumerate() {
+            if ctx.input_mut(|i| i.consume_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::CTRL, key))) {
+                self.open_tab(TABS[n].0);
+            }
+        }
         let typing = ctx.memory(|m| m.focused().is_some() || m.any_popup_open());
+        if self.shell.keys && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Escape) || i.consume_key(egui::Modifiers::NONE, Questionmark)) {
+            self.shell.keys = false;
+        } else if !typing && self.shell.finder.is_none() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Questionmark)) {
+            self.shell.keys = true;
+        }
         if !typing && self.shell.finder.is_none() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Slash)) {
             self.shell.finder = Some(Default::default());
         }
@@ -110,6 +196,16 @@ impl App {
                 self.selected = None;
             }
         }
+    }
+
+    /// As a click on the tab: Champions goes back to the list from one of them.
+    fn open_tab(&mut self, tab: Tab) {
+        if self.tab == tab && tab == Tab::Champions {
+            self.selected = None;
+        }
+        self.tab = tab;
+        self.shell.finder = None;
+        self.shell.keys = false;
     }
 
     /// After the page is drawn: remember where we've been, then paint what floats on top.
@@ -124,6 +220,7 @@ impl App {
         if let Some(meta) = meta {
             self.finder(ctx, meta);
         }
+        self.shortcuts(ctx);
         for text in [std::mem::take(&mut self.lab.notice), std::mem::take(&mut self.results.notice)] {
             if !text.is_empty() {
                 self.notify(text);
@@ -155,7 +252,9 @@ impl App {
         };
         let logo = texture(ctx, &mut self.logo, "mark", include_bytes!("../../assets/app.png"));
         let hand = egui::CursorIcon::PointingHand;
-        egui::TopBottomPanel::top("top").exact_height(56.).show_separator_line(false).frame(egui::Frame::none().fill(PANEL)).show(ctx, |ui| {
+        // the art behind the page goes on under it, darker
+        let glass = Color32::from_rgba_unmultiplied(BG.r(), BG.g(), BG.b(), 165);
+        egui::TopBottomPanel::top("top").exact_height(58.).show_separator_line(false).frame(egui::Frame::none().fill(glass)).show(ctx, |ui| {
             let r = ui.max_rect();
             let y = r.center().y;
             let wide = r.width() >= 1180.;
@@ -176,37 +275,28 @@ impl App {
             }
 
             let mut left = r.left() + 94.;
-            for (tab, label) in [
-                (Tab::ChampSelect, if live { "Live" } else { "Home" }),
-                (Tab::Champions, "Champions"),
-                (Tab::Augments, "Augments"),
-                (Tab::History, "History"),
-                (Tab::Challenges, "Challenges"),
-                (Tab::Lab, "Lab"),
-                (Tab::Changes, "Patch"),
-            ] {
+            let mut chosen = None;
+            for (n, (tab, label)) in TABS.into_iter().enumerate() {
+                let label = if live && tab == Tab::ChampSelect { "Live" } else { label };
                 let on = self.tab == tab;
                 let font = semi(if wide { 14.5 } else { 14. });
                 let w = ui.painter().layout_no_wrap(label.into(), font.clone(), TEXT).size().x + if wide { 28. } else { 20. };
                 let area = Rect::from_center_size(pos2(left + w / 2., y), vec2(w, CONTROL));
                 let resp = ui.interact(area, ui.id().with(("nav", tab as usize)), Sense::click()).on_hover_cursor(hand);
                 resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, label));
-                if on {
-                    ui.painter().rect_filled(area, 7., CARD_HI);
-                }
                 if resp.has_focus() {
                     ui.painter().rect_stroke(area, 7., Stroke::new(1.0_f32, ACCENT));
                 }
-                let ink = if on { ACCENT } else if resp.hovered() { TEXT } else { DIM };
-                text_at(ui, area.center(), Align2::CENTER_CENTER, label, font, ink);
-                if live && tab == Tab::ChampSelect && !on {
-                    ui.painter().circle_filled(area.right_top() + vec2(-6., 7.), 3., GOOD);
+                if on {
+                    chosen = Some(area.shrink2(vec2(if wide { 14. } else { 10. }, 0.)));
                 }
-                if resp.clicked() {
-                    if on && tab == Tab::Champions {
-                        self.selected = None;
-                    }
-                    self.tab = tab;
+                let ink = if on || resp.hovered() { TEXT } else { DIM };
+                text_at(ui, area.center(), Align2::CENTER_CENTER, label, font, ink);
+                if live && tab == Tab::ChampSelect {
+                    ui.painter().circle_filled(area.right_top() + vec2(-5., 7.), 3., GOOD);
+                }
+                if resp.on_hover_text(format!("Ctrl+{}", n + 1)).clicked() {
+                    self.open_tab(tab);
                 }
                 left += w + 2.;
             }
@@ -214,12 +304,13 @@ impl App {
             let on = self.tab == Tab::Settings;
             let gear = Rect::from_center_size(pos2(r.right() - 34., y), vec2(34., 32.));
             let resp = ui.interact(gear, ui.id().with("settings"), Sense::click()).on_hover_text("Settings").on_hover_cursor(hand);
-            if on || resp.hovered() || resp.has_focus() {
-                ui.painter().rect_filled(gear, 7., CARD_HI);
-            }
-            text_at(ui, gear.center(), Align2::CENTER_CENTER, "\u{e713}", symbol(17.), if on { ACCENT } else { DIM });
+            text_at(ui, gear.center(), Align2::CENTER_CENTER, "\u{e713}", symbol(17.), if on || resp.hovered() || resp.has_focus() { TEXT } else { DIM });
             if resp.clicked() {
                 self.tab = Tab::Settings;
+            }
+            if let Some(c) = chosen.or(on.then(|| gear.shrink2(vec2(6., 0.)))) {
+                let (x, w) = slide(ui, ui.id().with("tab"), c.left() - r.left(), c.width());
+                ui.painter().rect_filled(Rect::from_min_size(pos2(r.left() + x, r.bottom() - 3.), vec2(w, 3.)), 1.5, ACCENT);
             }
 
             let bounds = text_at(ui, pos2(gear.left() - 12., y), Align2::RIGHT_CENTER, status, semi(12.5), DIM);
@@ -260,7 +351,7 @@ impl App {
                 if w > 150. {
                     text_at(ui, pos2(find.right() - 11., y), Align2::RIGHT_CENTER, "Ctrl K", semi(12.), FAINT);
                 }
-                if resp.on_hover_text("Find a champion, augment or page").clicked() {
+                if resp.on_hover_text("Find a champion, augment, page or setting").clicked() {
                     self.shell.finder = Some(Default::default());
                 }
             }
@@ -270,19 +361,29 @@ impl App {
     fn hits(&self, query: &str) -> Vec<Hit> {
         let q = norm(query);
         if q.is_empty() {
-            // where you might want to go first: your last champion, then the pages
+            // where you might want to go first: where you've just been, then the pages
             let last = self.shared.read().unwrap().last_champ.or(self.history_records.first().map(|g| g.champion));
-            return last.map(Hit::Champion).into_iter().chain(PAGES.iter().map(|p| Hit::Page(p.2, p.3))).take(9).collect();
+            let mut out: Vec<Hit> = vec![];
+            for hit in self.shell.recent.iter().take(4).copied().chain(last.map(Hit::Champion)).chain(PAGES.iter().map(|p| Hit::Page(p.2, p.3))) {
+                if !out.contains(&hit) {
+                    out.push(hit);
+                }
+            }
+            out.truncate(ROWS);
+            return out;
         }
         let mut found: Vec<(u8, u8, &str, Hit)> = vec![];
         found.extend(self.champ_rows.iter().filter_map(|r| Some((closeness(&q, &r.name)?, 0, r.name.as_str(), Hit::Champion(r.cid)))));
         found.extend(self.aug_rows.iter().filter_map(|r| Some((closeness(&q, &r.name)?, 1, r.name.as_str(), Hit::Augment(r.id)))));
         found.extend(PAGES.iter().filter_map(|(name, words, tab, sub)| {
-            let score = closeness(&q, name).or_else(|| words.split(' ').any(|w| w.starts_with(&q)).then_some(4))?;
-            Some((score, 2, *name, Hit::Page(*tab, *sub)))
+            Some((fits(&q, name, words)?, 2, *name, Hit::Page(*tab, *sub)))
         }));
+        found.extend(ACTS.iter().filter_map(|(name, words, act)| {
+            Some((fits(&q, name, words)?, 3, *name, Hit::Do(*act)))
+        }));
+        found.extend(settings::FIND.iter().enumerate().filter_map(|(i, (name, words, _))| Some((fits(&q, name, words)?, 4, *name, Hit::Setting(i)))));
         found.sort_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
-        found.into_iter().map(|f| f.3).take(9).collect()
+        found.into_iter().map(|f| f.3).take(ROWS).collect()
     }
 
     pub(super) fn open_hit(&mut self, hit: Hit) {
@@ -296,6 +397,31 @@ impl App {
                     Tab::Lab => self.lab.show(sub),
                     Tab::History => self.results.show(sub),
                     _ => {}
+                }
+            }
+            Hit::Setting(i) => {
+                (self.tab, self.settings_page) = (Tab::Settings, settings::FIND[i].2);
+                self.shell.setting = Some(i);
+            }
+            Hit::Do(act) => {
+                let ask = |cmd| {
+                    let _ = self.tx.send(Msg::Ui(cmd));
+                };
+                match act {
+                    Act::Matches => {
+                        ask(UiCmd::SyncHistory);
+                        self.notify("Asking League for new matches");
+                    }
+                    Act::Statistics => self.refresh_statistics(),
+                    Act::Cards => {
+                        ask(UiCmd::Rescan);
+                        self.notify("Reading the cards again");
+                    }
+                    Act::Updates => {
+                        ask(UiCmd::CheckUpdates);
+                        (self.tab, self.settings_page) = (Tab::Settings, settings::UPDATES);
+                    }
+                    Act::Keys => self.shell.keys = true,
                 }
             }
         }
@@ -327,7 +453,7 @@ impl App {
             egui::Frame::none().fill(PANEL).rounding(12.).stroke(Stroke::new(1.0_f32, BORDER)).inner_margin(Margin::same(10.)).show(ui, |ui| {
                 ui.set_width(width);
                 let before = finder.query.clone();
-                search_box(ui, &mut finder.query, "Champion, augment or page", width).request_focus();
+                search_box(ui, &mut finder.query, "Champion, augment, page or setting", width).request_focus();
                 if before != finder.query {
                     finder.at = 0;
                     ui.ctx().request_repaint();
@@ -357,6 +483,15 @@ impl App {
                             let rarity = row.map(|r| r.rarity);
                             aug_token(ui, art, tex, rarity);
                             (crate::combos::name(meta, id), rarity.map_or("Augment", |i| RARITIES[i].1), row.map(|r| r.rating))
+                        }
+                        Hit::Do(act) => {
+                            text_at(ui, art.center(), Align2::CENTER_CENTER, "\u{e945}", symbol(16.), FAINT);
+                            (ACTS.iter().find(|a| a.2 == act).map_or("", |a| a.0).to_string(), "Action", None)
+                        }
+                        Hit::Setting(i) => {
+                            let (name, _, page) = settings::FIND[i];
+                            text_at(ui, art.center(), Align2::CENTER_CENTER, settings::icon_of(page), symbol(16.), FAINT);
+                            (name.to_string(), "Setting", None)
                         }
                         Hit::Page(tab, sub) => {
                             text_at(ui, art.center(), Align2::CENTER_CENTER, "\u{e8a5}", symbol(16.), FAINT);
@@ -389,6 +524,56 @@ impl App {
         } else if !esc && !back.inner {
             self.shell.finder = Some(finder);
         }
+    }
+
+    /// Every key that does something, over the page.
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        if !self.shell.keys {
+            return;
+        }
+        let screen = ctx.screen_rect();
+        let away = egui::Area::new("keys-back".into()).order(egui::Order::Middle).fixed_pos(screen.min).show(ctx, |ui| {
+            let (r, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+            ui.painter().rect_filled(r, 0., Color32::from_black_alpha(150));
+            resp.clicked()
+        });
+        let c = &self.cfg;
+        let here = [
+            ("Ctrl K", "Search"),
+            ("Ctrl 1", "Home, and up to Ctrl 7 for the other tabs"),
+            ("Alt \u{2190}", "Back"),
+            ("\u{2191} \u{2193}", "Go through matches or augments"),
+            ("1 2 3", "Choose a card in Practice, then Enter"),
+            ("?", "This list"),
+        ];
+        let anywhere = [
+            (c.companion_hotkey.as_str(), "Open or close this window"),
+            (c.panel_hotkey.as_str(), "In-game panel"),
+            (c.rescan_hotkey.as_str(), "Read the cards again"),
+            (c.capture_hotkey.as_str(), "Take a screenshot"),
+        ];
+        let mut settings = false;
+        egui::Area::new("keys".into()).order(egui::Order::Foreground).anchor(Align2::CENTER_CENTER, vec2(0., 0.)).show(ctx, |ui| {
+            egui::Frame::none().fill(PANEL).rounding(12.).stroke(Stroke::new(1.0_f32, BORDER)).inner_margin(Margin::same(24.)).show(ui, |ui| {
+                ui.set_width(460.);
+                ui.label(RichText::new("Shortcuts").font(heavy(24.)));
+                for (name, list) in [("In this window", &here[..]), ("Anywhere, also during a match", &anywhere[..])] {
+                    ui.add_space(10.);
+                    ui.label(RichText::new(name).font(semi(13.5)).color(DIM));
+                    for (key, what) in list {
+                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.), Sense::hover());
+                        paint_key(ui, r.left_center(), key, 13.);
+                        clipped_text(ui, pos2(r.left() + 130., r.center().y - 10.), what, reg(14.), TEXT, r.width() - 130.);
+                    }
+                }
+                ui.add_space(8.);
+                settings = link(ui, "Change the ones that work anywhere").clicked();
+            });
+        });
+        if settings {
+            (self.tab, self.settings_page) = (Tab::Settings, settings::SHORTCUTS);
+        }
+        self.shell.keys = !(away.inner || settings);
     }
 
     /// Opens search with something typed (used by previews and tests).

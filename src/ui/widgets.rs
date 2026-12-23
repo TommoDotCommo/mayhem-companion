@@ -3,6 +3,7 @@
 //! Colour carries one meaning each: ACCENT = clickable or selected, GOOD/BAD = better or worse,
 //! tier and rarity colours only on tiers and rarities. Pink is the logo and S+.
 //! Augments always sit in the game's cut-corner card frame; nothing else has cut corners.
+//! What moves does so because of something you did: a page opening, a choice changing.
 
 use crate::model::{Tier, RARITIES};
 use egui::{
@@ -87,7 +88,11 @@ pub fn setup(ctx: &egui::Context) {
     fonts.families.insert(FontFamily::Name("icons".into()), icons);
     ctx.set_fonts(fonts);
 
+    let still = !animations_wanted();
     ctx.style_mut(|s| {
+        if still {
+            s.animation_time = 0.;
+        }
         s.text_styles.insert(TextStyle::Body, reg(14.0));
         s.text_styles.insert(TextStyle::Button, semi(14.0));
         s.text_styles.insert(TextStyle::Small, reg(12.0));
@@ -135,6 +140,77 @@ pub fn setup(ctx: &egui::Context) {
     });
 }
 
+// ------------------------------------------------------------------ motion
+
+/// Windows has a switch for this, under Accessibility.
+fn animations_wanted() -> bool {
+    #[cfg(windows)]
+    {
+        use windows::Win32::{Foundation::BOOL, UI::WindowsAndMessaging::*};
+        let mut on = BOOL(1);
+        let at = Some(&mut on as *mut BOOL as *mut _);
+        return unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, at, Default::default()) }.is_err() || on.as_bool();
+    }
+    #[cfg(not(windows))]
+    true
+}
+
+/// How long something may take: `secs`, or no time at all with animations turned off.
+pub fn pace(ctx: &egui::Context, secs: f32) -> f32 {
+    if ctx.style().animation_time > 0. { secs } else { 0. }
+}
+
+fn opened_id() -> egui::Id {
+    egui::Id::new("page-opened")
+}
+/// A page was just opened.
+pub fn open_page(ctx: &egui::Context) {
+    let now = ctx.input(|i| i.time);
+    ctx.data_mut(|d| d.insert_temp(opened_id(), now));
+}
+/// 0 to 1 over the first `secs` of a page, quick at first.
+pub fn opening(ctx: &egui::Context, secs: f32) -> f32 {
+    let secs = pace(ctx, secs) as f64;
+    let since = ctx.data(|d| d.get_temp::<f64>(opened_id())).unwrap_or(f64::MIN);
+    let age = ctx.input(|i| i.time) - since;
+    if age >= secs {
+        return 1.;
+    }
+    ctx.request_repaint();
+    egui::emath::easing::cubic_out((age / secs) as f32)
+}
+
+fn scrolled_id() -> egui::Id {
+    egui::Id::new("page-scrolled")
+}
+/// How far down this frame's page is.
+pub fn scrolled(ctx: &egui::Context) -> f32 {
+    ctx.data(|d| d.get_temp(scrolled_id())).unwrap_or(0.)
+}
+pub fn set_scrolled(ctx: &egui::Context, by: f32) {
+    ctx.data_mut(|d| d.insert_temp(scrolled_id(), by));
+}
+
+fn words_id() -> egui::Id {
+    egui::Id::new("page-words")
+}
+/// Where this page's words begin, so the art behind it stays to the right of them.
+pub fn words(ctx: &egui::Context) -> f32 {
+    ctx.data(|d| d.get_temp(words_id())).unwrap_or(0.)
+}
+pub fn set_words(ctx: &egui::Context, x: f32) {
+    ctx.data_mut(|d| d.insert_temp(words_id(), x));
+}
+
+/// Where the mark of the chosen one of a few belongs; it slides there. `left` counts from the control's own edge.
+pub fn slide(ui: &Ui, id: egui::Id, left: f32, width: f32) -> (f32, f32) {
+    let secs = pace(ui.ctx(), 0.16);
+    let to = |key: &str, v: f32| ui.ctx().animate_value_with_time(id.with(key), v, secs);
+    (to("left", left), to("width", width))
+}
+
+// ------------------------------------------------------------------ pieces
+
 /// A coloured rounded label, painted at `pos` (left-centre). Returns its width.
 pub fn paint_pill(ui: &Ui, pos: egui::Pos2, text: &str, font: FontId, bg: Color32, fg: Color32) -> f32 {
     let galley = ui.painter().layout_no_wrap(text.to_string(), font, fg);
@@ -180,16 +256,16 @@ pub fn icon(ui: &mut Ui, tex: Option<egui::TextureId>, size: f32, rounding: f32)
 
 /// A heading inside a page.
 pub fn section(ui: &mut Ui, title: &str) {
-    ui.add_space(16.0);
-    ui.label(RichText::new(title).font(heavy(18.0)).color(TEXT));
+    ui.add_space(20.0);
+    ui.label(RichText::new(title).font(heavy(19.0)).color(TEXT));
     ui.add_space(2.0);
 }
 
 /// A heading with something at the right-hand end of the same line.
 pub fn section_with(ui: &mut Ui, title: &str, right: impl FnOnce(&mut Ui)) {
-    ui.add_space(16.0);
+    ui.add_space(20.0);
     ui.horizontal(|ui| {
-        ui.label(RichText::new(title).font(heavy(18.0)).color(TEXT));
+        ui.label(RichText::new(title).font(heavy(19.0)).color(TEXT));
         ui.with_layout(Layout::right_to_left(Align::Center), right);
     });
     ui.add_space(2.0);
@@ -259,7 +335,11 @@ pub fn wr_color(delta: f64) -> Color32 {
 /// A full-width vertical page scroller. The bar sits at the window edge, and a fade at the bottom
 /// shows when there's more below.
 pub fn page_scroll(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
-    let out = egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).show(ui, add);
+    let out = egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).show(ui, |ui| {
+        add(ui);
+        ui.add_space(22.);
+    });
+    set_scrolled(ui.ctx(), out.state.offset.y);
     let r = out.inner_rect;
     let hidden = out.content_size.y - out.state.offset.y - r.height();
     if hidden > 1.0 {
@@ -284,8 +364,71 @@ pub fn symbol(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("icons".into()))
 }
 
-pub fn page_frame() -> egui::Frame {
-    egui::Frame::none().fill(BG).inner_margin(egui::Margin::symmetric(26., 22.))
+/// What's left of the window beside any side panels. See-through, for the art behind it.
+pub fn page(ctx: &egui::Context, add: impl FnOnce(&mut Ui)) {
+    // down to the window's edge: what's there scrolls or ends sooner
+    let margin = egui::Margin { left: 26., right: 26., top: 20., bottom: 0. };
+    egui::CentralPanel::default().frame(egui::Frame::none().inner_margin(margin)).show(ctx, |ui| {
+        set_words(ctx, ui.max_rect().left());
+        ui.set_opacity(opening(ctx, 0.16));
+        add(ui)
+    });
+}
+
+/// A soft dark glow for words that may lie on bright art. Can't be seen anywhere else.
+pub fn shade(r: Rect) -> Shape {
+    let glow = egui::Shadow { offset: vec2(0., 0.), blur: 22., spread: 5., color: BG.gamma_multiply(0.62) };
+    glow.as_shape(r, 10.).into()
+}
+
+/// The name of a page.
+pub fn title(ui: &mut Ui, text: &str) -> Response {
+    ui.label(RichText::new(text).font(heavy(30.)).color(TEXT))
+}
+
+/// Numbers side by side, each with what it is underneath: value, its colour, what it is, and more on hover.
+pub fn figures(ui: &mut Ui, list: &[(String, Color32, String, String)]) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(30., 10.);
+        for (value, ink, what, more) in list {
+            let value = ui.painter().layout_no_wrap(value.clone(), heavy(25.), *ink);
+            let what = ui.painter().layout_no_wrap(what.clone(), reg(13.), DIM);
+            let (r, resp) = ui.allocate_exact_size(vec2(value.size().x.max(what.size().x), 50.), Sense::hover());
+            ui.painter().add(shade(r));
+            ui.painter().galley(r.min, value, *ink);
+            ui.painter().galley(pos2(r.left(), r.bottom() - what.size().y), what, DIM);
+            if !more.is_empty() {
+                resp.on_hover_text(more);
+            }
+        }
+    });
+}
+
+/// A key as it looks on a keyboard. Returns its width.
+pub fn paint_key(ui: &Ui, pos: Pos2, text: &str, size: f32) -> f32 {
+    let galley = ui.painter().layout_no_wrap(text.to_string(), semi(size), TEXT);
+    let r = Rect::from_min_size(pos2(pos.x, pos.y - size * 0.95), vec2((galley.size().x + size).max(size * 1.9), size * 1.9));
+    ui.painter().rect_filled(r.translate(vec2(0., 2.)), 5., BORDER);
+    ui.painter().rect_filled(r, 5., CARD_HI);
+    ui.painter().galley(r.center() - galley.size() / 2., galley, TEXT);
+    r.width()
+}
+
+/// Grey shapes where something is about to be: rows of `height`, the last one shorter.
+pub fn skeleton(ui: &mut Ui, rows: usize, height: f32) {
+    // breathing slowly enough to redraw a few times a second only
+    let t = if pace(ui.ctx(), 1.) > 0. {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+        (ui.input(|i| i.time) * 2.6).sin() as f32 * 0.5 + 0.5
+    } else {
+        0.5
+    };
+    let ink = PANEL.lerp_to_gamma(CARD_HI, 0.25 + 0.4 * t);
+    for i in 0..rows {
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+        let r = if i + 1 == rows && rows > 1 { r.with_max_x(r.left() + r.width() * 0.62) } else { r };
+        ui.painter().rect_filled(r, 9., ink);
+    }
 }
 
 pub fn empty_state(ui: &mut Ui, glyph: &str, title: &str, detail: &str) {
@@ -301,7 +444,7 @@ pub fn empty_state(ui: &mut Ui, glyph: &str, title: &str, detail: &str) {
 /// A compact page heading that keeps the data refresh action in view.
 pub fn data_heading(ui: &mut Ui, title: &str, status: &str) -> bool {
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(title).font(heavy(26.)).color(TEXT));
+        self::title(ui, title);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let refresh = ui.button("Refresh").clicked();
             ui.add(egui::Label::new(egui::RichText::new(status).font(reg(13.)).color(DIM)).truncate()).on_hover_text(status);
@@ -402,6 +545,11 @@ pub fn segmented<T: PartialEq + Clone>(ui: &mut Ui, value: &mut T, options: &[(T
         options.iter().map(|(_, l)| ui.painter().layout_no_wrap(l.to_string(), font.clone(), TEXT).size().x + 24.).collect();
     let (r, _) = ui.allocate_exact_size(vec2(widths.iter().sum::<f32>() + 6., CONTROL), Sense::hover());
     ui.painter().rect_filled(r, 7., FIELD);
+    if let Some(at) = options.iter().position(|o| o.0 == *value) {
+        let id = ui.id().with(("segments", options[0].1, options.len()));
+        let (left, w) = slide(ui, id, widths[..at].iter().sum(), widths[at]);
+        ui.painter().rect_filled(Rect::from_min_size(r.min + vec2(3. + left, 3.), vec2(w, r.height() - 6.)), 5., CARD_HI);
+    }
     let mut x = r.left() + 3.;
     let mut changed = false;
     for (i, ((option, label), w)) in options.iter().zip(widths).enumerate() {
@@ -410,9 +558,6 @@ pub fn segmented<T: PartialEq + Clone>(ui: &mut Ui, value: &mut T, options: &[(T
         let resp = ui.interact(cell, ui.id().with(("segment", *label, i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let on = *value == *option;
         resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, on, *label));
-        if on {
-            ui.painter().rect_filled(cell, 5., CARD_HI);
-        }
         if resp.has_focus() {
             ui.painter().rect_stroke(cell, 5., Stroke::new(1.0_f32, ACCENT));
         }
@@ -531,7 +676,8 @@ pub fn confidence(ui: &Ui, right_bottom: Pos2, sure: u8, ink: Color32) {
 pub fn progress_bar(ui: &Ui, r: Rect, frac: f64, color: Color32) {
     let round = Rounding::same(r.height() / 2.);
     ui.painter().rect_filled(r, round, CARD_HI);
-    let fill = Rect::from_min_size(r.min, vec2(r.width() * frac.clamp(0., 1.) as f32, r.height()));
+    let grown = opening(ui.ctx(), 0.4);
+    let fill = Rect::from_min_size(r.min, vec2(r.width() * frac.clamp(0., 1.) as f32 * grown, r.height()));
     if fill.width() > 0.5 {
         ui.painter().rect_filled(fill, round, color);
     }

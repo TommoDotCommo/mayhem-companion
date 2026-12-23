@@ -190,6 +190,9 @@ fn pictures_for_the_readme() {
     let card = |name: &str| meta.augs.iter().find(|a| a.1.name_en == name).unwrap_or_else(|| panic!("{name}")).0.parse().unwrap();
     let cards: [u32; 3] = ["Giant Slayer", "Eureka", "Mad Scientist"].map(card);
     let shot = |name: &str, set: &dyn Fn(&mut App)| {
+        if !wanted(name) {
+            return;
+        }
         let mut w = Window::new(USUAL, true, SIZE);
         set(&mut w.app);
         w.settle();
@@ -210,5 +213,36 @@ fn pictures_for_the_readme() {
         let cs = s.champ_select.as_mut().unwrap();
         (cs.my_champ, cs.bench, cs.teammates, cs.trades) = (HER, vec![99, 145, 54, 63, 111], vec![222, 89, 25, 157], vec![]);
     });
-    offer(&meta, &cards, &out.join("offer.png"));
+    // not in the README, but worth a look with real pictures
+    shot("champions", &|a| a.tab = Tab::Champions);
+    shot("table", &|a| (a.tab, a.cfg.champion_table) = (Tab::Champions, true));
+    shot("loading", &|a| {
+        playing(a, &cards);
+        let mut s = a.shared.write().unwrap();
+        (s.board, s.game) = (None, None);
+        s.cards.clear();
+        s.scan_health.offers.clear();
+    });
+    shot("waiting", &|a| {
+        playing(a, &cards);
+        a.shared.write().unwrap().cards.clear();
+    });
+    shot("practice", &|a| history(a, 2));
+    shot("patch", &|a| a.tab = Tab::Changes);
+    shot("goals", &|a| a.tab = Tab::Challenges);
+    shot("planner", &|a| {
+        a.lab.plan = crate::config::Plan { champion: HER, augments: cards.to_vec(), items: vec![6655, 3020, 4645], ..Default::default() };
+        lab(a, lab::PLANNER);
+    });
+    shot("collection", &|a| lab(a, lab::COLLECTION));
+    shot("settings", &|a| settings(a, 9));
+    shot("settings, search", &|a| {
+        settings(a, 1);
+        a.settings_query = "timer".into();
+    });
+    shot("search", &|a| search(a, "mi"));
+    shot("keys", &|a| a.shell.keys = true);
+    if wanted("offer") {
+        offer(&meta, &cards, &out.join("offer.png"));
+    }
 }

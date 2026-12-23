@@ -80,6 +80,6 @@ Measured at 2560×1440:
 | Checking a changed screen without reading it | 0.16 ms (GDI: 7 ms) |
 | Checking an unchanged screen | 0.004 ms |
 | Memory, service | about 65 MB in a match |
-| Memory, companion window | about 100 MB while open |
+| Memory, companion window | about 100 MB while open, plus up to 15 MB for champion artwork |
 
 The tray menu shows the service's memory and average CPU use since it started.

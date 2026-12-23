@@ -12,6 +12,8 @@ pub(super) struct Practice {
     /// Champion for the next made-up offer, while its data loads.
     next_champion: Option<u32>,
     right: usize,
+    /// Right answers in a row.
+    streak: usize,
     total: usize,
     pub(super) dice: Option<Dice>,
 }
@@ -74,31 +76,42 @@ impl App {
                         self.practice.next_champion = None;
                     }
                 }
-                None => {
-                    ui.spinner();
-                }
+                None => skeleton(ui, 4, 60.),
             }
             return;
         };
         let answer = self.practice.answer;
+        let art = self.behind(meta, q.champion, 0.7);
         ui.horizontal(|ui| {
-            let image = meta.champs.get(&q.champion.to_string()).map(|c| c.image.clone()).unwrap_or_default();
-            let tex = self.tex(ui.ctx(), &image);
-            icon(ui, tex, 56., 8.);
-            ui.add_space(4.);
+            if !art {
+                let image = meta.champs.get(&q.champion.to_string()).map(|c| c.image.clone()).unwrap_or_default();
+                let tex = self.tex(ui.ctx(), &image);
+                icon(ui, tex, 74., 9.);
+                ui.add_space(6.);
+            }
             ui.vertical(|ui| {
-                let build = if q.build.is_empty() { String::new() } else { format!(" with {}", crate::builds::name(&q.build)) };
-                ui.label(RichText::new(format!("{}{build}, round {}", meta.champ_name(q.champion), q.round)).font(heavy(24.)));
+                ui.spacing_mut().item_spacing.y = 3.;
+                ui.label(RichText::new(meta.champ_name(q.champion)).font(heavy(40.)));
+                let build = if q.build.is_empty() { String::new() } else { format!(", {} build", crate::builds::name(&q.build)) };
+                ui.label(RichText::new(format!("Round {}{build}. Which card wins most here?", q.round)).font(semi(16.)));
                 let source = if q.took.is_some() { "This offer is from one of your games." } else { "A made-up offer with this patch's numbers." };
-                ui.colored_label(DIM, format!("{source} Which card wins most here?"));
+                ui.colored_label(DIM, source);
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if self.practice.total > 0 {
-                    ui.label(RichText::new(format!("{} of {} right", self.practice.right, self.practice.total)).font(heavy(20.)));
+                let p = &self.practice;
+                if p.total > 0 {
+                    ui.vertical(|ui| {
+                        ui.with_layout(Layout::top_down(Align::Max), |ui| {
+                            ui.label(RichText::new(format!("{} of {} right", p.right, p.total)).font(heavy(22.)));
+                            if p.streak > 1 {
+                                ui.label(RichText::new(format!("{} in a row", p.streak)).font(semi(14.)).color(GOOD));
+                            }
+                        });
+                    });
                 }
             });
         });
-        ui.add_space(12.);
+        ui.add_space(14.);
         let best = q.best();
         // 1, 2 and 3 pick a card; Enter goes on
         let key = ui.input(|i| {
@@ -107,7 +120,7 @@ impl App {
         let next = ui.input(|i| i.key_pressed(egui::Key::Enter)) && ui.memory(|m| m.focused().is_none());
         let mut chosen = key.filter(|_| answer.is_none());
         split(ui, 16., &vec![1.; q.cards.len()], |cols| {
-            for (ui, (id, (rank, of))) in cols.iter_mut().zip(&q.cards) {
+            for (i, (ui, (id, (rank, of)))) in cols.iter_mut().zip(&q.cards).enumerate() {
                 let Some(info) = meta.augs.get(&id.to_string()) else {
                     ui.label(format!("Augment #{id}"));
                     continue;
@@ -124,6 +137,9 @@ impl App {
                 let art = Rect::from_center_size(pos2(r.center().x, inner.top() + 36.), vec2(72., 72.));
                 if let Some(tex) = self.images.get(ui.ctx(), &meta.aug_icon(*id).unwrap_or_default()) {
                     paint_icon(ui, art, Some(tex), 0.);
+                }
+                if answer.is_none() {
+                    paint_key(ui, r.min + vec2(18., 28.), &(i + 1).to_string(), 13.);
                 }
                 let ink = if faded { DIM } else { TEXT };
                 let center = |ui: &Ui, y: f32, text: String, font: egui::FontId, color: Color32, rows: usize| {
@@ -151,6 +167,7 @@ impl App {
             self.practice.answer = Some(id);
             self.practice.total += 1;
             self.practice.right += usize::from(id == best);
+            self.practice.streak = if id == best { self.practice.streak + 1 } else { 0 };
         }
         ui.add_space(12.);
         if let Some(a) = answer {

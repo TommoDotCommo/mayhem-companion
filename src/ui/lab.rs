@@ -18,7 +18,7 @@ pub(super) struct Lab {
     pub category: usize,
     code: String,
     pub notice: String,
-    collection: bool,
+    pub collection: bool,
     book_filter: String,
     missing: bool,
     pub period: usize,
@@ -48,32 +48,37 @@ fn rarity_of(meta: &Meta, id: u32) -> Option<usize> {
     meta.augs.get(&id.to_string()).and_then(|a| RARITIES.iter().position(|r| r.0 == a.rarity))
 }
 
-/// A slot of the build being planned; click a filled one to take it out.
+/// A slot of the build being planned: a click takes out what's in it, or shows what could go there.
 fn slot(ui: &mut Ui, size: f32, tex: Option<egui::TextureId>, name: Option<&str>, augment: Option<Option<usize>>) -> bool {
-    let (r, resp) = ui.allocate_exact_size(vec2(size, size), if name.is_some() { Sense::click() } else { Sense::hover() });
+    let (r, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
+    let ink = if resp.hovered() { ACCENT } else { BORDER };
     match (name, augment) {
         (Some(_), Some(rarity)) => aug_token(ui, r, tex, rarity),
         (Some(_), None) => paint_icon(ui, r, tex, 7.),
         (None, Some(_)) => card_frame(ui, r.shrink(1.), size * 0.18, None, FIELD, 1.),
         (None, None) => {
-            ui.painter().rect(r.shrink(0.5), 7., FIELD, Stroke::new(1.0_f32, BORDER));
+            ui.painter().rect(r.shrink(0.5), 7., FIELD, Stroke::new(1.0_f32, ink));
         }
     }
-    let Some(name) = name else { return false };
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let Some(name) = name else {
+        text_at(ui, r.center(), Align2::CENTER_CENTER, "\u{e710}", symbol(13.), if resp.hovered() { ACCENT } else { FAINT });
+        return resp.on_hover_text(if augment.is_some() { "Choose an augment" } else { "Choose an item" }).clicked();
+    };
     if resp.hovered() {
         ui.painter().rect_filled(r, 7., Color32::from_black_alpha(150));
         text_at(ui, r.center(), Align2::CENTER_CENTER, "\u{e711}", symbol(14.), TEXT);
     }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("{name}\nClick to remove")).clicked()
+    resp.on_hover_text(format!("{name}\nClick to remove")).clicked()
 }
 
 impl App {
     pub(super) fn tab_lab(&mut self, ctx: &egui::Context, meta: &Meta) {
         self.load_history(true);
         let before = (self.cfg.plans.clone(), self.cfg.augment_goal.clone());
-        egui::CentralPanel::default().frame(page_frame()).show(ctx, |ui| {
+        page(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Lab").font(heavy(26.)));
+                title(ui, "Lab");
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     segmented(ui, &mut self.lab.collection, &[(false, "Planner"), (true, "Collection")]);
                 });
@@ -255,8 +260,10 @@ impl App {
             cols[0].set_height(h);
             self.catalogue(&mut cols[0], meta);
             let ui = &mut cols[1];
+            let art = self.behind(meta, self.lab.plan.champion, 0.7);
+            set_words(ui.ctx(), ui.max_rect().left());
             page_scroll(ui, "plan", |ui| {
-                self.plan(ui, meta);
+                self.plan(ui, meta, art);
                 self.odds(ui, meta);
                 self.proven(ui, meta);
                 ui.add_space(16.);
@@ -354,7 +361,7 @@ impl App {
         Some((self.ratings_for(meta, &detail, cid, build), name))
     }
 
-    fn plan(&mut self, ui: &mut Ui, meta: &Meta) {
+    fn plan(&mut self, ui: &mut Ui, meta: &Meta, art: bool) {
         let dd = self.data.items_cached();
         if dd.is_none() {
             self.data.load_async("items".into(), |d| d.items().map(|_| ()), repaint);
@@ -370,11 +377,12 @@ impl App {
         let p = &mut lab.plan;
         let empty = p.items.is_empty() && p.augments.is_empty();
         ui.horizontal(|ui| {
-            if let Some(c) = meta.champs.get(&p.champion.to_string()) {
-                icon(ui, self.images.get(ui.ctx(), &c.image), 52., 8.);
+            if let Some(c) = meta.champs.get(&p.champion.to_string()).filter(|_| !art) {
+                icon(ui, self.images.get(ui.ctx(), &c.image), 66., 9.);
+                ui.add_space(4.);
             }
             ui.vertical(|ui| {
-                ui.label(RichText::new(if p.champion == 0 { "Any champion" } else { meta.champ_name(p.champion) }).font(heavy(22.)));
+                ui.label(RichText::new(if p.champion == 0 { "Any champion" } else { meta.champ_name(p.champion) }).font(heavy(34.)));
                 ui.horizontal(|ui| {
                     let label = if p.role.is_empty() { "Any role" } else { &p.role }.to_string();
                     dropdown(ui, "role", &label, 122., |ui| {
@@ -399,7 +407,10 @@ impl App {
                 let id = p.items.get(i).copied();
                 let tex = id.and_then(|id| self.images.get(ui.ctx(), &meta.item_icon(id)));
                 if slot(ui, 48., tex, id.map(|id| meta.item_name(id)).as_deref(), None) {
-                    p.items.remove(i);
+                    match id {
+                        Some(_) => drop(p.items.remove(i)),
+                        None => lab.category = 1,
+                    }
                 }
             }
         });
@@ -426,34 +437,44 @@ impl App {
                 p.augments = self.cfg.augment_goal.clone();
             }
         });
-        ui.horizontal(|ui| {
-            for i in 0..4 {
-                let id = p.augments.get(i).copied();
-                let tex = id.and_then(|id| self.images.get(ui.ctx(), &meta.aug_icon(id).unwrap_or_default()));
-                if slot(ui, 56., tex, id.map(|id| combos::name(meta, id)).as_deref(), Some(id.and_then(|id| rarity_of(meta, id)))) {
-                    p.augments.remove(i);
-                }
-            }
-        });
-        for &id in &p.augments {
+        for id in p.augments.clone() {
             let Some(a) = meta.augs.get(&id.to_string()) else { continue };
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(&a.name_en).font(semi(14.)));
-                ui.colored_label(DIM, meta.kinds(a).join(", "));
-                if let Some((ratings, build)) = &rated {
-                    if let Some(r) = ratings.get(&id).filter(|r| !r.global) {
-                        let with = if build.is_empty() { String::new() } else { format!(" with {build}") };
-                        ui.colored_label(wr_color(r.overall.delta), pct(r.overall.wr));
-                        ui.colored_label(DIM, format!("win rate{with}, {}", in_games(r.overall.games)));
-                    } else if detail.as_ref().is_some_and(|d| !d.pool.is_empty()) {
-                        ui.colored_label(WARN, "no games on this champion");
+            let notes = in_words(&crate::advisor::interactions(meta, kit.as_deref(), p.champion, &p.augments, id, &p.items));
+            ui.horizontal(|ui| {
+                let tex = self.images.get(ui.ctx(), &meta.aug_icon(id).unwrap_or_default());
+                if slot(ui, 48., tex, Some(&a.name_en), Some(rarity_of(meta, id))) {
+                    p.augments.retain(|x| *x != id);
+                }
+                ui.add_space(4.);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 3.;
+                    ui.spacing_mut().interact_size.y = 20.;
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&a.name_en).font(semi(15.)));
+                        let Some((ratings, build)) = &rated else { return };
+                        if let Some(r) = ratings.get(&id).filter(|r| !r.global) {
+                            let with = if build.is_empty() { String::new() } else { format!(" with {build}") };
+                            ui.label(RichText::new(pct(r.overall.wr)).font(semi(15.)).color(wr_color(r.overall.delta)));
+                            ui.add(egui::Label::new(RichText::new(format!("win rate{with}, {}", in_games(r.overall.games))).color(DIM)).truncate());
+                        } else if detail.as_ref().is_some_and(|d| !d.pool.is_empty()) {
+                            ui.colored_label(WARN, "no games on this champion");
+                        }
+                    });
+                    ui.label(RichText::new(meta.kinds(a).join(", ")).font(reg(13.)).color(DIM));
+                    if !notes.is_empty() {
+                        ui.label(RichText::new(notes).font(reg(13.)).color(DIM)).on_hover_text("Possible links. Check the exact trigger in game.");
+                    }
+                });
+            });
+        }
+        if p.augments.len() < 4 {
+            ui.horizontal(|ui| {
+                for i in p.augments.len()..4 {
+                    if ui.push_id(i, |ui| slot(ui, 48., None, None, Some(None))).inner {
+                        lab.category = 2;
                     }
                 }
             });
-            let notes = in_words(&crate::advisor::interactions(meta, kit.as_deref(), p.champion, &p.augments, id, &p.items));
-            if !notes.is_empty() {
-                ui.label(RichText::new(notes).font(reg(13.)).color(DIM)).on_hover_text("Possible links. Check the exact trigger in game.");
-            }
         }
         for (k, v) in combos::tracker(meta, kit.as_deref(), &p.augments, &[], &[], detail.as_ref().map(|d| d.pool.as_slice()).unwrap_or_default()) {
             let (state, kind) = k.split_once(" · ").unwrap_or((&k, ""));

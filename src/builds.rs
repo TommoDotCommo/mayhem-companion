@@ -673,6 +673,13 @@ impl Builds {
         }
     }
 
+    /// The order most people max abilities in, and one that wins more: its order, share of matches,
+    /// gain, and whether the builds it's played with could be why.
+    pub fn orders(&self) -> Option<(&str, Option<(&str, f64, String, bool)>)> {
+        let better = self.better.as_ref().map(|b| (b.order.as_str(), b.share, points_of(b.gain), b.build));
+        Some((self.skills.as_str(), better)).filter(|o| !o.0.is_empty())
+    }
+
     /// Which ability to max, with the one to take now if the game says how far each is, and the
     /// order that wins more as long as there's time for it.
     pub fn skill_lines(&self, level: u32, abilities: &serde_json::Value) -> Vec<(&'static str, String)> {

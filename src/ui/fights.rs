@@ -147,20 +147,15 @@ pub(super) fn habits(ui: &mut Ui, h: &Habits) {
         return;
     }
     let share = |n: usize| format!("{:.0}%", n as f64 / h.deaths as f64 * 100.);
-    split(ui, 10., &[1.; 4], |cols| {
-        for (ui, (label, value, hint)) in cols.iter_mut().zip([
-            ("First to die", share(h.first), "Your team lost others after you in the same fight."),
-            ("Outnumbered", share(h.outnumbered), "Fewer of your team than of theirs were alive just before."),
-            ("Gone in 3 seconds", share(h.sudden), "From 70% health or more to dead within about three seconds."),
-            ("Gold unspent", crate::facts::thousands(h.gold as u64), "What you were carrying when you died, on average."),
-        ]) {
-            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 70.), Sense::hover());
-            ui.painter().rect_filled(r, 10., PANEL);
-            clipped_text(ui, r.min + vec2(14., 11.), label, reg(13.), DIM, r.width() - 24.);
-            clipped_text(ui, r.min + vec2(14., 32.), &value, heavy(20.), TEXT, r.width() - 24.);
-            resp.on_hover_text(hint);
-        }
-    });
+    figures(
+        ui,
+        &[
+            (share(h.first), TEXT, "first to die".into(), "Your team lost others after you in the same fight.".into()),
+            (share(h.outnumbered), TEXT, "outnumbered".into(), "Fewer of your team than of theirs were alive just before.".into()),
+            (share(h.sudden), TEXT, "gone in 3 seconds".into(), "From 70% health or more to dead within about three seconds.".into()),
+            (crate::facts::thousands(h.gold as u64), TEXT, "gold unspent".into(), "What you were carrying when you died, on average.".into()),
+        ],
+    );
     let ((a, an), (b, bn)) = (h.died_first, h.other);
     if an >= 5 && bn >= 5 {
         ui.label(format!("Your team won {a} of {an} bigger fights when you died first, and {b} of the other {bn}."))

@@ -276,11 +276,11 @@ fn dial(ui: &Ui, center: egui::Pos2, frac: Option<f64>, ink: Color32) {
     let radius = 36.;
     ui.painter().circle_stroke(center, radius, Stroke::new(6_f32, CARD_HI));
     if let Some(frac) = frac {
-        let progress = frac.clamp(0., 1.);
+        let (progress, grown) = (frac.clamp(0., 1.), opening(ui.ctx(), 0.4));
         if progress > 0. {
             let arc = (0..=96)
                 .map(|i| {
-                    let angle = std::f32::consts::TAU * (progress as f32 * i as f32 / 96. - 0.25);
+                    let angle = std::f32::consts::TAU * (progress as f32 * grown * i as f32 / 96. - 0.25);
                     center + egui::Vec2::angled(angle) * radius
                 })
                 .collect();
@@ -671,7 +671,7 @@ impl App {
     pub(super) fn tab_challenges(&mut self, ctx: &egui::Context, meta: Option<&Meta>) {
         let client = self.shared.read().unwrap().client;
         self.load_challenges();
-        egui::CentralPanel::default().frame(page_frame()).show(ctx, |ui| {
+        page(ctx, |ui| {
             let status = self
                 .challenges
                 .as_ref()

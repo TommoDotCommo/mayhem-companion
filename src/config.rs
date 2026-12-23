@@ -144,6 +144,10 @@ pub struct Config {
     /// Serve the page streamers add to OBS.
     pub stream: bool,
     pub stream_port: u16,
+    /// Splash art behind the pages of the window.
+    pub champion_art: bool,
+    /// The champion list as a table instead of tiles.
+    pub champion_table: bool,
 }
 
 impl Default for Config {
@@ -229,6 +233,8 @@ impl Default for Config {
             voice_speed: 1,
             stream: false,
             stream_port: 4717,
+            champion_art: true,
+            champion_table: false,
         }
     }
 }

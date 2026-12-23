@@ -10,12 +10,15 @@ pub fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64
 }
 
+/// How long after a game the session is over.
+pub const BREAK_MS: u64 = 90 * 60_000;
+
 /// Games are ordered newest first. A gap of 90 minutes after the last game ends a session.
 pub fn session(games: &[MatchRecord], now: u64) -> &[MatchRecord] {
     let mut edge = now;
     let mut n = 0;
     for g in games {
-        if g.created_ms == 0 || edge.saturating_sub(g.created_ms.saturating_add(g.duration_secs.saturating_mul(1000))) > 5_400_000 {
+        if g.created_ms == 0 || edge.saturating_sub(g.created_ms.saturating_add(g.duration_secs.saturating_mul(1000))) > BREAK_MS {
             break;
         }
         edge = g.created_ms;

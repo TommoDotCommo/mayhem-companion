@@ -24,13 +24,13 @@ impl App {
                     ScrollArea::vertical().id_salt(("aug_side", id)).auto_shrink([false, false]).show(ui, |ui| self.augment_side(ui, meta, id));
                 }
             });
-        egui::CentralPanel::default().frame(page_frame()).show(ctx, |ui| self.augment_wall(ui, meta));
+        page(ctx, |ui| self.augment_wall(ui, meta));
     }
 
     fn augment_wall(&mut self, ui: &mut Ui, meta: &Meta) {
         let mut enter = false;
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Augments").font(heavy(26.)));
+            title(ui, "Augments");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 self.sample_filter(ui);
                 let w = ui.available_width().clamp(120., 230.);
@@ -82,14 +82,46 @@ impl App {
             self.aug_selected = Some(self.aug_rows[rows[0]].id);
         }
         page_scroll(ui, "augment-wall", |ui| {
+            const TILE: [f32; 3] = [178., 54., 6.];
             let tiers: Vec<Tier> = self.aug_rows.iter().map(|r| r.rating.tier).collect();
-            for group in rows.chunk_by(|a, b| tiers[*a] == tiers[*b]) {
+            let groups: Vec<&[usize]> = rows.chunk_by(|a, b| tiers[*a] == tiers[*b]).collect();
+            let across = champions::fit(ui.available_width() - champions::SHELF, TILE[0], TILE[2]).0;
+            let moved = self.walk_augments(ui, &groups, across);
+            for group in groups {
                 let tier = tiers[group[0]];
-                shelf(ui, tier, group.len(), |ui| tiles(ui, group, 178., 54., 6., |ui, r, i| self.aug_tile(ui, r, *i)));
+                if let Some(at) = group.iter().position(|i| moved && Some(self.aug_rows[*i].id) == self.aug_selected) {
+                    let top = ui.cursor().min + vec2(0., (at / across) as f32 * (TILE[1] + TILE[2]));
+                    ui.scroll_to_rect(Rect::from_min_size(top, vec2(10., TILE[1])).expand(20.), None);
+                }
+                shelf(ui, tier, group.len(), |ui| tiles(ui, group, TILE[0], TILE[1], TILE[2], |ui, r, i| self.aug_tile(ui, r, *i)));
             }
             ui.colored_label(FAINT, "Tiers compare win rates across all champions with 50%.");
             ui.add_space(10.);
         });
+    }
+
+    /// Arrow keys go from tile to tile. Returns true when they did.
+    fn walk_augments(&mut self, ui: &Ui, groups: &[&[usize]], across: usize) -> bool {
+        use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp};
+        if ui.memory(|m| m.focused().is_some()) {
+            return false;
+        }
+        let Some(key) = ui.input(|i| [ArrowLeft, ArrowRight, ArrowUp, ArrowDown].into_iter().find(|k| i.key_pressed(*k))) else { return false };
+        let lines: Vec<&[usize]> = groups.iter().flat_map(|g| g.chunks(across)).collect();
+        let here = lines.iter().enumerate().find_map(|(y, l)| Some((y, l.iter().position(|i| Some(self.aug_rows[*i].id) == self.aug_selected)?)));
+        let (y, x) = here.unwrap_or_default();
+        let (y, x) = match key {
+            _ if here.is_none() => (0, 0),
+            ArrowLeft if x > 0 => (y, x - 1),
+            ArrowLeft if y > 0 => (y - 1, usize::MAX),
+            ArrowRight if x + 1 < lines[y].len() => (y, x + 1),
+            ArrowRight if y + 1 < lines.len() => (y + 1, 0),
+            ArrowUp if y > 0 => (y - 1, x),
+            ArrowDown if y + 1 < lines.len() => (y + 1, x),
+            _ => (y, x),
+        };
+        self.aug_selected = Some(self.aug_rows[lines[y][x.min(lines[y].len() - 1)]].id);
+        true
     }
 
     fn aug_tile(&mut self, ui: &mut Ui, r: Rect, index: usize) {
@@ -113,7 +145,7 @@ impl App {
         if let Some(n) = self.cfg.augment_stars.get(&id) {
             text_at(ui, pos2(wr.right() + 8., y + 9.), Align2::LEFT_CENTER, &"★".repeat(*n as usize), reg(11.), DIM);
         }
-        if resp.clicked() {
+        if resp.on_hover_text(clean_desc(&row.desc)).clicked() {
             self.aug_selected = Some(id);
         }
     }
@@ -235,10 +267,8 @@ impl App {
         }
         let Some(list) = self.best_on(meta, id) else {
             ui.add_space(12.);
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.colored_label(DIM, "Loading champions");
-            });
+            section(ui, "Best on");
+            skeleton(ui, 3, 90.);
             return;
         };
         if list.is_empty() {

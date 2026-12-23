@@ -1,6 +1,7 @@
 //! Companion window (egui, GPU-rendered, repaints only on input or new data).
 
 mod augments;
+mod backdrop;
 mod challenges;
 mod champions;
 mod dashboard;
@@ -52,6 +53,7 @@ enum ChampSort {
     Tier,
     Name,
     Games,
+    Yours,
 }
 
 struct ChampRow {
@@ -81,6 +83,7 @@ pub struct App {
     images: Images,
     logo: Option<egui::TextureHandle>,
     bridge: Option<egui::TextureHandle>,
+    back: backdrop::Backdrop,
     tab: Tab,
     shell: shell::Shell,
     search: String,
@@ -110,6 +113,7 @@ pub struct App {
     /// The window starts hidden; first frame puts it where it was last time, then shows it.
     placed: bool,
     settings_page: usize,
+    settings_query: String,
     /// Where the page for OBS sits: right side, top edge, size.
     stream_look: (bool, bool, f32),
     history_records: Vec<crate::history::MatchRecord>,
@@ -124,6 +128,8 @@ pub struct App {
     goals: challenges::Goals,
     tracked_challenge: Option<u64>,
     preview_champ: Option<u32>,
+    /// The offer whose pick is being corrected, and when its match started.
+    fixing: Option<(f64, usize)>,
 
     history_group: crate::history::Group,
     challenges: Option<crate::challenges::Snapshot>,
@@ -144,6 +150,7 @@ impl App {
             images: Images::new(),
             logo: None,
             bridge: None,
+            back: Default::default(),
             tab: Tab::ChampSelect,
             shell: Default::default(),
             search: String::new(),
@@ -167,7 +174,8 @@ impl App {
             best_for_aug: HashMap::new(),
             pending_open: None,
             placed: false,
-            settings_page: 0,
+            settings_page: settings::WINDOW,
+            settings_query: String::new(),
             stream_look: (false, false, 1.),
             history_records: vec![],
             history_key: (String::new(), u64::MAX),
@@ -181,6 +189,7 @@ impl App {
             goals: Default::default(),
             tracked_challenge: None,
             preview_champ: None,
+            fixing: None,
 
             history_group: crate::history::Group::Champion,
             challenges: None,
@@ -345,16 +354,25 @@ impl eframe::App for App {
 impl App {
     /// One frame, whatever it's drawn on.
     fn draw(&mut self, ctx: &egui::Context) {
+        let behind = ctx.layer_painter(egui::LayerId::background()).add(egui::Shape::Noop);
+        set_scrolled(ctx, 0.);
+        self.draw_page(ctx);
+        self.paint_backdrop(ctx, behind);
+    }
+
+    fn draw_page(&mut self, ctx: &egui::Context) {
         self.shell_keys(ctx);
         let cached = self.data.meta_cached();
         if cached.is_none() {
             self.top_bar(ctx, None);
+            self.note_page(ctx);
             match self.tab {
                 Tab::History => self.tab_history(ctx, None),
                 Tab::Challenges => self.tab_challenges(ctx, None),
                 Tab::Settings => self.tab_settings(ctx),
                 _ => {
-                    egui::CentralPanel::default().frame(page_frame()).show(ctx, |ui| {
+                    self.behind_bridge(0.9);
+                    page(ctx, |ui| {
                         ui.add_space(ui.available_height() * 0.3);
                         ui.vertical_centered(|ui| {
                             if let Some(err) = self.data.load_error("meta") {
@@ -393,6 +411,7 @@ impl App {
             self.tab = Tab::ChampSelect;
         }
         self.top_bar(ctx, Some(&meta));
+        self.note_page(ctx);
         match self.tab {
             Tab::ChampSelect => self.tab_champ_select(ctx, &meta),
             Tab::Champions => self.tab_champions(ctx, &meta),
