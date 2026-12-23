@@ -866,7 +866,9 @@ impl Overlay {
             let wr_t = p.text(&wr, u * 1.1, DWRITE_FONT_WEIGHT_SEMI_BOLD);
             let sub = match (b.round, b.global) {
                 (_, true) => "all champions".to_string(),
+                (Some(r), _) if !b.build.is_empty() => format!("round {r}, {}", b.build),
                 (Some(r), _) => format!("round {r} win rate"),
+                (None, _) if !b.build.is_empty() => format!("with {}", b.build),
                 (None, _) => "win rate".to_string(),
             };
             let sub = if shard { "estimate".into() } else { sub };

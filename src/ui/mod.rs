@@ -19,6 +19,7 @@ mod teams;
 mod tests;
 mod widgets;
 
+use crate::builds::Builds;
 use crate::config::Config;
 use crate::data::Data;
 use crate::engine::Msg;
@@ -87,6 +88,8 @@ pub struct App {
     sort: ChampSort,
     /// Champion and which of its build styles is showing.
     build_style: (u32, usize),
+    /// The build the champion page's augments are for, and what that was chosen by.
+    aug_build: ((u32, usize, Option<usize>), Option<usize>),
     selected: Option<u32>,
     round: Option<u32>,
     /// Champion page: show every augment instead of the top few per rarity.
@@ -100,7 +103,8 @@ pub struct App {
     meta_key: usize,
     champ_rows: Vec<ChampRow>,
     aug_rows: Vec<AugRow>,
-    ratings: HashMap<u32, Arc<HashMap<u32, AugRating>>>,
+    /// By champion, build and which results they're from.
+    ratings: HashMap<(u32, Option<usize>, usize), Arc<HashMap<u32, AugRating>>>,
     best_for_aug: HashMap<u32, Vec<(u32, Rating)>>,
     pending_open: Option<(String, String)>,
     /// The window starts hidden; first frame puts it where it was last time, then shows it.
@@ -146,6 +150,7 @@ impl App {
             role: None,
             sort: ChampSort::Tier,
             build_style: (0, 0),
+            aug_build: Default::default(),
             selected: None,
             round: None,
             all_augs: false,
@@ -263,8 +268,25 @@ impl App {
         self.aug_rows.sort_by(|a, b| b.rating.delta.total_cmp(&a.rating.delta));
     }
 
-    fn ratings_for(&mut self, meta: &Meta, detail: &ChampDetail, cid: u32) -> Arc<HashMap<u32, AugRating>> {
-        self.ratings.entry(cid).or_insert_with(|| Arc::new(champ_ratings(meta, detail, cid, &self.cfg))).clone()
+    /// What each augment does on each of a champion's builds, once it's here.
+    fn kit(&self, cid: u32) -> Option<Arc<Builds>> {
+        if !self.cfg.aramkit || cid == 0 {
+            return None;
+        }
+        let kit = self.data.builds_cached(cid);
+        if kit.is_none() {
+            self.data.load_async(format!("builds{cid}"), move |d| d.builds(cid).map(drop), repaint);
+        }
+        kit
+    }
+
+    /// Every card for a champion on one of its builds, or None = on all of them together.
+    fn ratings_for(&mut self, meta: &Meta, detail: &ChampDetail, cid: u32, build: Option<usize>) -> Arc<HashMap<u32, AugRating>> {
+        let kit = self.kit(cid);
+        let build = build.filter(|b| kit.as_ref().is_some_and(|k| *b < k.list.len()));
+        let key = (cid, build, kit.as_ref().map_or(0, |k| Arc::as_ptr(k) as usize));
+        let odds = build.zip(kit.as_ref()).map(|(b, k)| crate::builds::one(b, k.list.len())).unwrap_or_default();
+        self.ratings.entry(key).or_insert_with(|| Arc::new(crate::builds::ratings(meta, detail, cid, kit.as_deref(), &odds, &self.cfg))).clone()
     }
 
     fn tex(&mut self, ctx: &egui::Context, url: &str) -> Option<egui::TextureId> {

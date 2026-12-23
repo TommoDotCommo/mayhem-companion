@@ -2,6 +2,7 @@
 //! and feeding the card scanner, overlay and companion UI.
 
 use crate::advisor;
+use crate::builds::{Builds, Playing, Why};
 use crate::config::Config;
 use crate::data::Data;
 use crate::lcu::{Lcu, LcuEvent};
@@ -22,6 +23,8 @@ use std::time::{Duration, Instant};
 pub enum Msg {
     Lcu(LcuEvent),
     Ui(UiCmd),
+    /// A champion's builds have loaded.
+    Builds,
 }
 
 use crate::item_sets::{make_item_sets, merge_item_sets, remove_tool_files};
@@ -42,6 +45,12 @@ pub struct Engine {
     spells: (u32, u32),
     game_champ: Option<u32>,
     expected_items: Vec<u32>,
+    /// To hear about background loads.
+    pub me: Option<std::sync::mpsc::Sender<Msg>>,
+    /// The core of the build that was imported, and for which champion.
+    planned: Option<(u32, Vec<u32>)>,
+    /// The build to expect before the first item, once worked out, and how sure that is.
+    lean: Option<(Option<(usize, f64)>, Why)>,
     build: Option<BuildProfile>,
     level: u32,
     game_seen: bool,
@@ -105,6 +114,9 @@ impl Engine {
             spells: (0, 0),
             game_champ: None,
             expected_items: vec![],
+            me: None,
+            planned: None,
+            lean: None,
             build: None,
             level: 0,
             game_seen: false,
@@ -152,6 +164,7 @@ impl Engine {
                     world::note(Entry::Ui(serde_json::to_value(&c).unwrap_or_default()));
                     self.on_ui(c)
                 }
+                Ok(Msg::Builds) => self.show_build(),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
@@ -521,18 +534,154 @@ impl Engine {
         }
         let ratings = Arc::new(champ_ratings(&meta, &detail, cid, &self.cfg));
         self.expected_items = detail.clusters.groups.first().map(|g| g.core.iter().map(|i| i.id).collect()).unwrap_or_default();
+        if let Some(g) = prefer_cluster.and_then(|i| detail.clusters.groups.get(i)) {
+            self.planned = Some((cid, g.core.iter().map(|i| i.id).collect()));
+        }
+        self.lean = None;
         {
             let mut c = self.scan.lock().unwrap();
+            (c.kit, c.playing) = (None, None);
             c.meta = Some(meta.clone());
             c.champion = cid;
-            c.ratings = ratings.clone();
+            c.ratings = ratings;
             c.stars = self.cfg.augment_stars.clone();
             c.goal = self.cfg.augment_goal.clone();
         }
-        self.overlay.send(OverlayCmd::Panel(Some(self.panel(&meta, &detail, &ratings, cid))));
+        self.load_builds(cid);
+        self.follow_build(&[]);
+        self.overlay.send(OverlayCmd::Panel(Some(self.panel(&meta, &detail, cid))));
         if import {
             self.import(&meta, &detail, cid, prefer_cluster);
         }
+    }
+
+    /// Results for each of a champion's builds: at once in a replay, else in the background.
+    fn load_builds(&self, cid: u32) {
+        if !self.cfg.aramkit {
+            return;
+        }
+        let keep = move || {
+            for name in [crate::data::VERSIONS.into(), crate::data::builds_file(cid)] {
+                world::keep_file(&format!("cache/{name}"));
+            }
+        };
+        if self.data.builds_cached(cid).is_some() {
+            keep();
+        } else if clock::simulated() {
+            if let Err(e) = self.data.builds(cid) {
+                log::info!("builds: {e}");
+            }
+        } else {
+            let load = move |d: &Data| d.builds(cid).map(|_| keep());
+            let me = self.me.clone();
+            self.data.load_async(format!("builds{cid}"), load, move || {
+                me.map(|tx| tx.send(Msg::Builds));
+            });
+        }
+    }
+
+    /// The build to expect before there are items to go by.
+    fn expected_build(&self, kit: &Builds, cid: u32) -> (Option<(usize, f64)>, Why) {
+        let planned = self.planned.as_ref().filter(|p| p.0 == cid).and_then(|p| kit.guess(&p.1)).filter(|g| g.1 > 0);
+        if let Some((at, _)) = planned {
+            return (Some((at, 0.9)), Why::Imported);
+        }
+        if let Some(at) = kit.usual(self.cfg.plans.iter().filter(|p| p.champion == cid).map(|p| p.items.as_slice()), 1) {
+            return (Some((at, 0.8)), Why::Preset);
+        }
+        // the recording gets the answer, not your matches
+        let file = "cache/usual-build.json";
+        let path = crate::config::data_dir().join(file);
+        let usual = if clock::simulated() {
+            let saved = std::fs::read(path).ok().and_then(|b| serde_json::from_slice::<(u32, String)>(&b).ok());
+            saved.filter(|s| s.0 == cid).and_then(|s| kit.find(&s.1))
+        } else {
+            let dir = crate::config::data_dir().join("history");
+            let games = crate::history::last_account(&dir).and_then(|a| crate::history::load(&dir, &a).ok()).unwrap_or_default();
+            let at = kit.usual(games.iter().filter(|g| g.champion == cid).take(10).map(|g| g.items.as_slice()), 2);
+            let key = at.map_or("", |i| kit.list[i].key.as_str());
+            let _ = std::fs::write(path, json!((cid, key)).to_string());
+            world::keep_file(file);
+            at
+        };
+        usual.map_or((None, Why::Common), |at| (Some((at, 0.8)), Why::Usual))
+    }
+
+    /// Work out which build is being played and rate the cards for it. True if anything changed.
+    fn follow_build(&mut self, items: &[u32]) -> bool {
+        let (cid, had, was, chosen) = {
+            let c = self.scan.lock().unwrap();
+            (c.champion, c.kit.clone(), c.playing.clone(), c.journal.build.clone())
+        };
+        if cid == 0 {
+            return false;
+        }
+        // what's in use stays if the cache is emptied during a match
+        let kit = self.data.builds_cached(cid).or(had.clone()).filter(|_| self.cfg.aramkit);
+        let same = match (&kit, &had) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        if !same {
+            self.lean = None;
+        }
+        let playing = kit.as_ref().filter(|k| !k.list.is_empty()).map(|k| {
+            let (lean, why) = self.lean.unwrap_or_else(|| self.expected_build(k, cid));
+            self.lean = Some((lean, why));
+            k.playing(k.find(&chosen).map(|i| (i, 1.)).or(lean), why, items, self.data.items_cached().as_deref())
+        });
+        if same && playing == was {
+            return false;
+        }
+        let at = playing.as_ref().map(|p| p.at);
+        let odds = |p: &Option<Playing>| p.as_ref().map(|p| p.odds.clone()).unwrap_or_default();
+        if !same || odds(&playing) != odds(&was) {
+            let (Ok(meta), Ok(detail)) = (self.data.meta(), self.data.champ(cid)) else { return false };
+            let ratings = Arc::new(crate::builds::ratings(&meta, &detail, cid, kit.as_deref(), &odds(&playing), &self.cfg));
+            let ours = |g: &&Cluster| self.fits(kit.as_deref(), at, g) > 0;
+            if let Some(g) = detail.clusters.groups.iter().filter(ours).max_by_key(|g| self.fits(kit.as_deref(), at, g)) {
+                self.expected_items = g.core.iter().map(|i| i.id).collect();
+            }
+            if let Some(p) = playing.as_ref().filter(|p| was.as_ref().is_none_or(|w| w.name != p.name)) {
+                log::info!("rating cards for {}: {} {:?}", p.name, p.reason(), p.odds);
+                world::did("build", &format!("{}, {}", p.name, p.reason()), None);
+            }
+            self.scan.lock().unwrap().ratings = ratings;
+        }
+        let mut c = self.scan.lock().unwrap();
+        (c.kit, c.playing) = (kit, playing);
+        c.wake();
+        true
+    }
+
+    /// How well a page of items goes with the build being played: 2 = the very one that was imported.
+    fn fits(&self, kit: Option<&Builds>, at: Option<usize>, g: &Cluster) -> usize {
+        let core: Vec<u32> = g.core.iter().map(|i| i.id).collect();
+        let Some(guess) = kit.and_then(|k| k.guess(&core)).filter(|x| x.1 > 0) else { return 0 };
+        usize::from(at == Some(guess.0)) * (1 + usize::from(self.planned.as_ref().is_some_and(|p| p.1 == core)))
+    }
+
+    /// After a load or a choice in the window. During a match the next reading shows it.
+    fn show_build(&mut self) {
+        let owned = self.scan.lock().unwrap().owned.clone();
+        if !self.follow_build(&owned) {
+            return;
+        }
+        if self.in_game() {
+            self.next_live = clock::now();
+            return;
+        }
+        let (cid, playing) = {
+            let c = self.scan.lock().unwrap();
+            (c.champion, c.playing.clone())
+        };
+        if let (Some(meta), Some(detail)) = (self.data.meta_cached(), self.data.champ_cached(cid)) {
+            self.overlay.send(OverlayCmd::Panel(Some(self.panel(&meta, &detail, cid))));
+        }
+        if let Some(g) = self.shared.write().unwrap().game.as_mut() {
+            g.playing = playing;
+        }
+        repaint();
     }
 
     /// Read cards in the language League is set to, once its names are here.
@@ -637,18 +786,19 @@ impl Engine {
         self.status(format!("{} imported{build}: {}", meta.champ_name(cid), notes.join(", ")));
     }
 
-    fn panel(&self, meta: &Meta, detail: &ChampDetail, ratings: &HashMap<u32, AugRating>, cid: u32) -> PanelContent {
+    fn panel(&self, meta: &Meta, detail: &ChampDetail, cid: u32) -> PanelContent {
+        let (ratings, kit, playing) = {
+            let c = self.scan.lock().unwrap();
+            (c.ratings.clone(), c.kit.is_some(), c.playing.clone())
+        };
         let info = meta.champs.get(&cid.to_string()).cloned().unwrap_or_default();
         let rows = self.cfg.panel_rows;
         let cols = RARITIES
             .iter()
             .map(|(key, title, rgb)| {
-                let mut list: Vec<(u32, Rating)> = detail
-                    .top
-                    .get(*key)
-                    .map(|l| l.iter().filter_map(|a| ratings.get(&a.id).map(|r| (a.id, r.overall))).collect())
-                    .unwrap_or_default();
-                list.sort_by(|a, b| b.1.delta.total_cmp(&a.1.delta));
+                let mut list: Vec<(u32, Rating)> =
+                    known_cards(meta, detail, &ratings, key, kit).into_iter().filter_map(|id| Some((id, ratings.get(&id)?.overall))).collect();
+                list.sort_by(|a, b| b.1.delta.total_cmp(&a.1.delta).then(a.0.cmp(&b.0)));
                 let name = |id: u32| meta.augs.get(&id.to_string()).map(|a| a.name_en.clone()).unwrap_or_default();
                 PanelCol {
                     title: title.to_string(),
@@ -674,11 +824,12 @@ impl Engine {
             lead: None,
             title: info.name_en.clone(),
             subtitle: format!(
-                "Mayhem {} · {} tier · {:.1}% WR · {:.0}k games",
+                "Mayhem {} · {} tier · {:.1}% WR · {:.0}k games{}",
                 meta.patch_prefix,
                 rating.tier.label(),
                 info.wr * 100.0,
-                info.g / 1000.0
+                info.g / 1000.0,
+                playing.map(|p| format!(" · augments for {}", p.name)).unwrap_or_default()
             ),
             cols,
             builds,
@@ -747,7 +898,6 @@ impl Engine {
             UiCmd::ReloadSettings => {
                 let was_auto = self.cfg.auto_update_app;
                 let previous = std::mem::replace(&mut self.cfg, Config::load());
-                let enable_reference = !previous.aramkit;
                 let reimport = previous.import_item_set != self.cfg.import_item_set
                     || previous.combined_item_sets != self.cfg.combined_item_sets
                     || previous.replace_tool_builds != self.cfg.replace_tool_builds
@@ -763,12 +913,11 @@ impl Engine {
                 }
                 self.scan.lock().unwrap().goal = self.cfg.augment_goal.clone();
                 self.scan.lock().unwrap().stars = self.cfg.augment_stars.clone();
-                if !self.cfg.aramkit {
-                    self.scan.lock().unwrap().reference = Default::default();
-                } else if enable_reference {
-                    if let Some(cid) = self.game_champ {
-                        self.start_reference(cid);
-                    }
+                let champion = self.scan.lock().unwrap().champion;
+                if champion > 0 {
+                    self.lean = None; // presets may have changed
+                    self.load_builds(champion);
+                    self.show_build();
                 }
                 crate::diagnostics::ENABLED.store(self.cfg.save_diagnostics, Ordering::Relaxed);
                 world::ENABLED.store(self.cfg.record_games, Ordering::Relaxed);
@@ -794,6 +943,15 @@ impl Engine {
                     }
                 }
                 self.status("Settings saved");
+                return;
+            }
+            UiCmd::PickBuild(key) => {
+                {
+                    let mut c = self.scan.lock().unwrap();
+                    c.journal.build = key;
+                    c.save_picks();
+                }
+                self.show_build();
                 return;
             }
             UiCmd::SyncHistory => {
@@ -860,6 +1018,7 @@ impl Engine {
             UiCmd::Resume
             | UiCmd::Sleep { .. }
             | UiCmd::Correct { .. }
+            | UiCmd::PickBuild(_)
             | UiCmd::Rescan
             | UiCmd::ReloadSettings
             | UiCmd::CheckUpdates
@@ -890,7 +1049,7 @@ impl Engine {
             c.ratings = Default::default();
             c.journal = Default::default();
             c.review_path = None;
-            c.reference = Default::default();
+            (c.kit, c.playing) = (None, None);
             c.enemy = Default::default();
             c.owned.clear();
             c.champion = 0;
@@ -900,6 +1059,8 @@ impl Engine {
         world::finish();
         self.relics.lock().unwrap().active = false;
         self.game_champ = None;
+        self.planned = None;
+        self.lean = None;
         self.build = None;
         self.level = 0;
         self.game_seen = false;
@@ -935,32 +1096,6 @@ impl Engine {
         let ScanHealth { language, missing, .. } = std::mem::take(&mut s.scan_health);
         s.scan_health = ScanHealth { language, missing, ..Default::default() };
         s.cards.clear();
-    }
-
-    fn start_reference(&self, cid: u32) {
-        if !self.cfg.aramkit {
-            return;
-        }
-        let Some(meta) = self.data.meta_cached() else { return };
-        let data = self.data.clone();
-        let ctl = self.scan.clone();
-        let start = ctl.lock().unwrap().journal.start;
-        let load = move || {
-            let Some(info) = meta.champs.get(&cid.to_string()) else { return };
-            let reference = data.reference(cid, info, &meta.patch_prefix);
-            world::keep_file(&format!("cache/aramkit-{cid}.html"));
-            if let Some(reference) = reference {
-                let mut c = ctl.lock().unwrap();
-                if c.journal.start == start && Config::load().aramkit {
-                    c.reference = reference;
-                }
-            }
-        };
-        if clock::simulated() {
-            load(); // in step with the replay
-        } else {
-            std::thread::spawn(load);
-        }
     }
 
     fn leave_squad(&mut self) {
@@ -1088,8 +1223,11 @@ impl Engine {
             self.game_champ = Some(cid);
             self.shared.write().unwrap().last_champ = Some(cid);
             self.on_my_champ(cid, false, None);
-            self.start_reference(cid);
         }
+        if self.scan.lock().unwrap().kit.is_none() && !clock::simulated() {
+            self.load_builds(self.game_champ.unwrap_or(0)); // tries again now and then
+        }
+        self.follow_build(&items);
 
         self.read_board(&v, &me);
         let mode = if dead || game_time < 150.0 { ScanMode::Fast } else { ScanMode::Slow };
@@ -1175,11 +1313,11 @@ impl Engine {
                 }
             }
             let enemy = advisor::opposition(m, &dd, &enemies);
-            let (reference, build) = {
+            let (kit, playing, build) = {
                 let mut c = self.scan.lock().unwrap();
                 c.owned = items.clone();
                 c.enemy = enemy.clone();
-                (c.reference.clone(), c.build.clone())
+                (c.kit.clone(), c.playing.clone(), c.build.clone())
             };
             if let Some(line) = self.shared.read().unwrap().board.as_ref().and_then(|b| b.line(m)) {
                 advice.push((ITEMS.into(), line));
@@ -1192,7 +1330,10 @@ impl Engine {
             }
             if let Some(detail) = self.data.champ_cached(cid) {
                 let taken: Vec<_> = journal.picked().collect();
-                let paths = advisor::paths(&detail, m, &dd, &items, &taken);
+                let at = playing.as_ref().map(|p| p.at);
+                let sure = playing.as_ref().is_some_and(|p| p.why == Why::Chosen);
+                let lean = |g: &Cluster| self.fits(kit.as_deref(), at, g) * if sure { 40 } else { 5 };
+                let paths = advisor::paths(&detail, m, &dd, &items, &taken, lean);
                 if let Some(best) = paths.first() {
                     let g = best.group;
                     advice.push(("Core progress".into(), best.summary()));
@@ -1258,8 +1399,8 @@ impl Engine {
             }
             // Champions with non-standard ranks or transformations only get the priority list.
             let abilities = if matches!(cid, 60 | 76 | 126 | 77 | 43 | 523 | 350) { &Value::Null } else { &active["abilities"] };
-            if let Some(line) = reference.skill_line(level, abilities) {
-                advice.push(("ARAMKit skills".into(), line));
+            if let Some(line) = kit.and_then(|k| k.skill_line(level, abilities)) {
+                advice.push(("Skills".into(), line));
             }
         }
         {
@@ -1284,6 +1425,7 @@ impl Engine {
                 _ => vec![],
             },
             build_expected: profile.as_ref().map(|p| p.1).unwrap_or(true),
+            playing: self.scan.lock().unwrap().playing.clone(),
         };
         {
             let changed = self.shared.read().unwrap().game.as_ref() != Some(&new_state);
@@ -1297,8 +1439,7 @@ impl Engine {
             if changed {
                 if let (Some(m), Some(cid)) = (&meta, self.game_champ) {
                     if let Some(d) = self.data.champ_cached(cid) {
-                        let ratings = self.scan.lock().unwrap().ratings.clone();
-                        let mut panel = self.panel(m, &d, &ratings, cid);
+                        let mut panel = self.panel(m, &d, cid);
                         panel.lead = new_state.advice.iter().find(|(title, _)| title == NEXT_BUY).cloned();
                         if new_state.advice.iter().any(|(title, _)| title.starts_with("Fit ·")) {
                             panel.builds.clear();
@@ -1456,6 +1597,17 @@ impl Engine {
 
     // ------------------------------------------------------------------ demo
 
+    /// The demo only follows the build picked in the window.
+    pub fn demo_run(mut self, rx: Receiver<Msg>) {
+        for m in rx {
+            match m {
+                Msg::Builds => self.show_build(),
+                Msg::Ui(c @ UiCmd::PickBuild(_)) => self.on_ui(c),
+                _ => {}
+            }
+        }
+    }
+
     pub fn demo(&mut self, champ: &str, round: u32) -> Result<(), String> {
         let meta = self.data.meta()?;
         let cid = meta.find_champ(champ).ok_or_else(|| format!("unknown champion {champ}"))?;
@@ -1504,6 +1656,7 @@ impl Engine {
             dead: true,
             build: build.labels(&meta),
             build_expected: true,
+            playing: self.scan.lock().unwrap().playing.clone(),
             ..Default::default()
         });
         self.overlay.send(OverlayCmd::PanelVisible(Some(true)));
@@ -1535,6 +1688,16 @@ impl Engine {
         repaint();
         Ok(())
     }
+}
+
+/// The cards of a rarity to list for a champion: with results for each build there's enough on
+/// every card, else only the ones seen often.
+pub fn known_cards(meta: &Meta, detail: &ChampDetail, ratings: &HashMap<u32, AugRating>, rarity: &str, kit: bool) -> Vec<u32> {
+    if !kit {
+        return detail.top.get(rarity).into_iter().flatten().map(|a| a.id).collect();
+    }
+    let fits = |id: &u32| !crate::draft::bonus(*id) && meta.augs.get(&id.to_string()).is_some_and(|a| a.rarity == rarity);
+    ratings.iter().filter(|(id, r)| !r.global && fits(id)).map(|(id, _)| *id).collect()
 }
 
 fn import_item_sets(lcu: &Lcu, new_sets: &[Value], cid: u32, replace_tools: bool) -> bool {

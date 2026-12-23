@@ -42,6 +42,8 @@ pub struct Game {
     pub deaths: Vec<(usize, f64, f64)>,
     /// Turrets and inhibitors: when, whose, and which.
     pub fallen: Vec<(f64, bool, &'static str)>,
+    /// What you buy and when, instead of what everyone buys.
+    pub buys: Vec<(f64, u32)>,
     /// When the game has nothing to say, though it runs on.
     pub gaps: Vec<(f64, f64)>,
     pub from: f64,
@@ -59,6 +61,7 @@ impl Default for Game {
             red: false,
             deaths: vec![],
             fallen: vec![],
+            buys: vec![],
             gaps: vec![],
             from: 0.,
             to: 300.,
@@ -82,7 +85,11 @@ impl Game {
             let champion = if i < 5 { self.ours[i] } else { self.theirs[i - 5] };
             let back = self.deaths.iter().filter(|d| d.0 == i && t >= d.1).map(|d| d.1 + d.2 - t).find(|left| *left > 0.);
             let owned = ((t / 150.) as usize + usize::from(i == 6)).min(stats::BUILD.len());
-            let items: Vec<_> = stats::BUILD[..owned].iter().map(|id| json!({"itemID": id, "count": 1})).collect();
+            let mut items = stats::BUILD[..owned].to_vec();
+            if i == 0 && !self.buys.is_empty() {
+                items = self.buys.iter().filter(|b| b.0 <= t).map(|b| b.1).collect();
+            }
+            let items: Vec<_> = items.iter().map(|id| json!({"itemID": id, "count": 1})).collect();
             json!({"riotId": format!("Player {}#0", i + 1), "riotIdGameName": format!("Player {}", i + 1), "summonerName": format!("Player {}#0", i + 1),
                 "rawChampionName": format!("game_character_displayname_{}", stats::alias(champion)), "team": team(i < 5),
                 "isDead": back.is_some(), "respawnTimer": back.unwrap_or(0.), "level": level, "items": items,

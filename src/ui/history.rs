@@ -514,6 +514,7 @@ fn offers(ui: &mut Ui, images: &mut Images, game: &MatchRecord, meta: Option<&Me
             ui.horizontal(|ui| {
                 ui.set_min_height(20.);
                 let round = if offer.round == 0 { "Bonus".into() } else { format!("Round {}", offer.round) };
+                let round = if offer.build.is_empty() { round } else { format!("{round}, {}", crate::builds::name(&offer.build)) };
                 ui.label(RichText::new(round).font(semi(13.5)).color(DIM));
                 match crate::draft::score(offer) {
                     Some(s) if s.behind == 0 => ui.colored_label(GOOD, "You took the strongest card"),

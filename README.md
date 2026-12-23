@@ -2,9 +2,9 @@
 
 # Mayhem Companion
 
-Know which card to take in **ARAM: Mayhem**. When your augment cards come up, each one gets its tier, win rate and rank for your champion, and a plain answer: take it, reroll it or skip it.
+Know which card to take in **ARAM: Mayhem**. When your augment cards come up, each one gets its tier, win rate and rank for your champion and the build you're playing, and a plain answer: take it, reroll it or skip it.
 
-![Three augment cards with a badge above each. Two say Reroll, the third says Best so far, 56.1% win rate, 4th of 72.](docs/pictures/badges.webp)
+![Three augment cards with a badge above each. The first says Best so far, 52.4% win rate for round 3 with an AP build, 6th of 72. The others say Reroll.](docs/pictures/badges.webp)
 
 ## Get it
 
@@ -82,7 +82,7 @@ Change them under **Settings → Shortcuts**. [All keys](docs/guide.md#keys)
 ## Credits
 
 - Augment, champion and build statistics: [ARAMMeta](https://arammeta.com) ([source, MIT](https://github.com/Lanternko/ARAM-Mayhem-Database)), from about 800k Mayhem games a patch.
-- Skill order, a second set of augment win rates and the rarity odds: [ARAMKit](https://aramkit.com/en-US).
+- Augment results for each build, the skill order and the rarity odds: [ARAMKit](https://aramkit.com/en-US).
 - Items and images: Riot's [Data Dragon](https://developer.riotgames.com/docs/lol#data-dragon).
 - Balance changes: the [League of Legends Wiki](https://wiki.leagueoflegends.com/en-us/ARAM:_Mayhem), [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/).
 - Card names in other languages: [CommunityDragon](https://communitydragon.org).

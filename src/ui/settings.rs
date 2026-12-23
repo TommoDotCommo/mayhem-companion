@@ -142,8 +142,8 @@ impl App {
         }
         let panel = format!("Open the {} panel when you die", c.panel_hotkey);
         changed |= toggle(ui, &panel, "Closes when you respawn, and stays out of the way of augment cards.", &mut c.panel_on_death);
-        let kit = "Loads ARAMKit's public page for your champion. Only shown when it's for the same patch.";
-        changed |= toggle(ui, "Skill order and win rates from ARAMKit", kit, &mut c.aramkit);
+        let kit = "Ranks augments by ARAMKit's results for the build you're playing, and shows which ability to max. Off: every build counts together.";
+        changed |= toggle(ui, "Rate augments for your build", kit, &mut c.aramkit);
         section(ui, "On screen while you play");
         let calls = "Shows when one side has at least two more players alive, for long enough to use it.";
         changed |= toggle(ui, "Say when to push or back off", calls, &mut c.hud_calls);

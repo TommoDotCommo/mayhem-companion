@@ -40,6 +40,7 @@ mod ui;
 mod updates;
 mod clock;
 mod prior;
+mod builds;
 mod fights;
 mod squad;
 mod replay;
@@ -154,13 +155,14 @@ fn run_service(cfg: Config, data: Arc<data::Data>, args: &[String]) {
     let _ = runtime::COMMANDS.set(tx.clone());
     ipc::serve(shared.clone(), tx.clone());
     let mut engine = engine::Engine::new(cfg.clone(), data.clone(), shared.clone(), scan.clone(), relics, overlay.clone());
+    engine.me = Some(tx.clone());
     if args.first().map(String::as_str) == Some("--demo") {
         let champ = args.get(1).cloned().unwrap_or_else(|| "Annie".into());
         let round = args.get(2).and_then(|r| r.parse().ok()).unwrap_or(1);
         if let Err(e) = engine.demo(&champ, round) {
             log::error!("demo: {e}");
         }
-        std::thread::spawn(move || for _ in rx {});
+        std::thread::spawn(move || engine.demo_run(rx));
     } else {
         lcu::spawn(cfg.league_dir.clone(), tx);
         std::thread::Builder::new()
@@ -237,7 +239,8 @@ fn scan_once(cfg: &Config, data: &Arc<data::Data>, champ: &str) {
         let meta = data.meta()?;
         let cid = meta.find_champ(champ).ok_or("unknown champion")?;
         let detail = data.champ(cid)?;
-        let ratings = Arc::new(model::champ_ratings(&meta, &detail, cid, cfg));
+        let kit = data.builds(cid).inspect_err(|e| log::warn!("builds: {e}")).ok();
+        let ratings = Arc::new(builds::ratings(&meta, &detail, cid, kit.as_deref(), &[], cfg));
         let mut scanner = scan::Scanner::new(cfg)?;
         let t = std::time::Instant::now();
         let mut lines = 0;
@@ -341,7 +344,7 @@ fn find_minimap_in(path: &str) {
 }
 
 /// Debug: draw the real overlay onto a screenshot without showing any window.
-/// `--render <in.png> <out.png> <Champion> [round] [minimap_x minimap_y size] [strip] [loading]`
+/// `--render <in.png> <out.png> <Champion> [round] [minimap_x minimap_y size] [build=crit] [strip] [loading]`
 /// Cards are found with the real OCR + matcher; relic timers use demo times.
 fn render_debug(cfg: &Config, data: &Arc<data::Data>, args: &[String]) {
     let run = || -> Result<(), String> {
@@ -357,7 +360,14 @@ fn render_debug(cfg: &Config, data: &Arc<data::Data>, args: &[String]) {
         let cid = meta.find_champ(champ).ok_or("unknown champion")?;
         let detail = data.champ(cid)?;
         let mut ctl = state::ScanCtl::default();
-        ctl.ratings = Arc::new(model::champ_ratings(&meta, &detail, cid, cfg));
+        ctl.champion = cid;
+        ctl.kit = data.builds(cid).inspect_err(|e| log::warn!("builds: {e}")).ok();
+        ctl.playing = ctl.kit.as_ref().map(|kit| {
+            let asked = args.iter().find_map(|a| a.strip_prefix("build=")).and_then(|b| kit.find(b));
+            kit.playing(asked.map(|b| (b, 1.)), builds::Why::Common, &[], None)
+        });
+        let odds = ctl.playing.as_ref().map_or(&[][..], |p| &p.odds);
+        ctl.ratings = Arc::new(builds::ratings(&meta, &detail, cid, ctl.kit.as_deref(), odds, cfg));
         ctl.max_round = 4;
         ctl.journal.picks = round.saturating_sub(1);
         let items = data.items()?;

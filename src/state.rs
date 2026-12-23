@@ -32,6 +32,9 @@ pub struct Badge {
     pub kinds: Vec<String>,
     #[serde(default)]
     pub verdict: Option<crate::draft::Verdict>,
+    /// The build it's rated for, by name. Empty: all of them together.
+    #[serde(default)]
+    pub build: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -61,8 +64,10 @@ pub struct ScanCtl {
     pub enemy: crate::advisor::Opposition,
     pub goal: Vec<u32>,
     pub stars: HashMap<u32, u8>,
-    pub reference: crate::advisor::Reference,
-
+    /// Results for each of the champion's builds, and the one being played.
+    pub kit: Option<Arc<crate::builds::Builds>>,
+    pub playing: Option<crate::builds::Playing>,
+    /// What the items add up to, for stat shards.
     pub build: BuildProfile,
     pub error: Option<String>,
     pub rescan: bool,
@@ -207,6 +212,9 @@ pub struct GameState {
     pub builds: Vec<(u32, Vec<u32>)>,
     #[serde(default)]
     pub advice: Vec<(String, String)>,
+    /// The build the cards are rated for.
+    #[serde(default)]
+    pub playing: Option<crate::builds::Playing>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -299,6 +307,8 @@ pub enum UiCmd {
     RefreshData,
     SyncHistory,
     ImportBuild { champ: u32, cluster: usize },
+    /// Rate cards for this build (`Build::key`); empty = work it out from here on.
+    PickBuild(String),
     SwapBench(u32),
     Trade { id: i64, act: TradeAct },
     Reroll,

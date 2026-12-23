@@ -38,9 +38,26 @@ impl App {
             self.data.load_async(format!("champ{cid}"), move |d| d.champ(cid).map(|_| ()), repaint);
             return None;
         };
-        let ratings = self.ratings_for(meta, &detail, cid);
+        let kit = self.kit(cid);
+        if kit.is_none() && self.cfg.aramkit && self.data.load_error(&format!("builds{cid}")).is_none() {
+            return None;
+        }
+        // one of the builds people play, the common ones more often
+        let dice = self.practice.dice.as_mut()?;
+        let build = kit.as_ref().and_then(|k| {
+            let mut left = dice.next();
+            let real = || k.list.iter().enumerate().filter(|(_, b)| b.share >= 0.05);
+            left *= real().map(|(_, b)| b.share).sum::<f64>();
+            let hit = real().find(|(_, b)| {
+                left -= b.share;
+                left <= 0.
+            });
+            hit.map(|(i, _)| i)
+        });
+        let ratings = self.ratings_for(meta, &detail, cid, build);
         self.practice.next_champion = None;
-        draft::made_up(meta, &ratings, cid, self.practice.dice.as_mut()?)
+        let build = build.zip(kit).map(|(i, k)| k.list[i].key.clone()).unwrap_or_default();
+        Some(Question { build, ..draft::made_up(meta, &ratings, cid, self.practice.dice.as_mut()?)? })
     }
 
     pub(super) fn practice(&mut self, ui: &mut Ui, meta: &Meta) {
@@ -70,7 +87,8 @@ impl App {
             icon(ui, tex, 56., 8.);
             ui.add_space(4.);
             ui.vertical(|ui| {
-                ui.label(RichText::new(format!("{}, round {}", meta.champ_name(q.champion), q.round)).font(heavy(24.)));
+                let build = if q.build.is_empty() { String::new() } else { format!(" with {}", crate::builds::name(&q.build)) };
+                ui.label(RichText::new(format!("{}{build}, round {}", meta.champ_name(q.champion), q.round)).font(heavy(24.)));
                 let source = if q.took.is_some() { "This offer is from one of your games." } else { "A made-up offer with this patch's numbers." };
                 ui.colored_label(DIM, format!("{source} Which card wins most here?"));
             });
@@ -151,7 +169,7 @@ impl App {
                 ui.label(RichText::new(text).font(semi(15.)).color(color));
             });
         } else {
-            ui.colored_label(FAINT, "Click a card or press 1, 2 or 3. Your build and pairs can still make another card the better pick in a real game.");
+            ui.colored_label(FAINT, "Click a card or press 1, 2 or 3. Your pairs can still make another card the better pick in a real game.");
         }
     }
 }

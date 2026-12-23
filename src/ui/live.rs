@@ -64,6 +64,22 @@ impl App {
         });
     }
 
+    /// The build cards are rated for: worked out, or your choice.
+    fn pick_build(&self, ui: &mut Ui, p: &crate::builds::Playing) {
+        let mut key = if p.why == crate::builds::Why::Chosen { p.key.clone() } else { String::new() };
+        let was = key.clone();
+        dropdown(ui, "playing", &format!("{} build", crate::builds::title(&p.name)), 168., |ui| {
+            ui.selectable_value(&mut key, String::new(), "Work it out").on_hover_text("From your items, or the build you imported before you have any");
+            for (k, name, share) in &p.options {
+                ui.selectable_value(&mut key, k.clone(), format!("{}, {:.0}% of players", crate::builds::title(name), share * 100.));
+            }
+        })
+        .on_hover_text(format!("Augments are rated for {}: {}. Click to change it.", p.name, p.reason()));
+        if key != was {
+            let _ = self.tx.send(Msg::Ui(UiCmd::PickBuild(key)));
+        }
+    }
+
     fn status_line(&self, ui: &mut Ui, status: &str) {
         if !status.is_empty() {
             ui.add_space(10.);
@@ -86,9 +102,15 @@ impl App {
                 if ui.button(format!("Rescan ({})", self.cfg.rescan_hotkey)).on_hover_text("Read the cards on screen again").clicked() {
                     let _ = self.tx.send(Msg::Ui(UiCmd::Rescan));
                 }
-                let build = if g.build.is_empty() { "build unknown".to_string() } else { format!("{} build", g.build.join(" + ")) };
-                let build = format!("Level {}, {build}{}", g.level, if g.build_expected && !g.build.is_empty() { " expected" } else { "" });
-                ui.add(egui::Label::new(RichText::new(build).color(DIM)).truncate());
+                let build = match &g.playing {
+                    Some(p) => {
+                        self.pick_build(ui, p);
+                        String::new()
+                    }
+                    None if g.build.is_empty() => ", build unknown".into(),
+                    None => format!(", {} build{}", g.build.join(" + "), if g.build_expected { " expected" } else { "" }),
+                };
+                ui.add(egui::Label::new(RichText::new(format!("Level {}{build}", g.level)).color(DIM)).truncate());
             });
         });
         ui.add_space(6.);

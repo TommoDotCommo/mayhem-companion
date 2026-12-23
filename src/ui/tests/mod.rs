@@ -191,6 +191,7 @@ fn in_game(app: &mut App) {
         rank,
         kinds: vec!["AP".into(), "Cooldown".into()],
         verdict: Some(Verdict { call, why: why.into(), sure }),
+        build: "bruiser".into(),
     };
     let row = |champ, me, level, gold, dead, score| Row { champ, me, level, gold, dead, score };
     let ours = vec![
@@ -208,6 +209,7 @@ fn in_game(app: &mut App) {
         row(2_008, false, 9, 0, None, [0, 0, 0]),
     ];
     let meta = app.data.meta().unwrap();
+    let kit = app.data.builds(ANNIE).unwrap();
     let mut s = app.shared.write().unwrap();
     (s.client, s.mayhem, s.phase, s.last_champ) = (Client::Connected, Some(true), "InProgress".into(), Some(ANNIE));
     let advice = [("Next buy", "Zhonya's Hourglass \u{b7} 3,250 gold, buy now"), ("Popular but below average", "Luden's Echo, Zhonya's Hourglass, Rabadon's Deathcap"), ("Possible pair", "Soul Siphon with Jeweled Gauntlet")];
@@ -220,6 +222,7 @@ fn in_game(app: &mut App) {
         build_expected: true,
         builds: vec![(86, vec![3157, 3020, 6655]), (51, vec![])],
         advice: advice.map(|(a, b)| (a.into(), b.into())).into(),
+        playing: Some(kit.playing(Some((1, 0.9)), crate::builds::Why::Imported, &[3157], None)),
         ..Default::default()
     });
     s.cards = vec![
@@ -305,9 +308,15 @@ fn scenes() -> Vec<Scene> {
             let mut s = a.shared.write().unwrap();
             s.cards.clear();
             s.scan_health.offers.clear();
+            s.game.as_mut().unwrap().playing = None; // results for each build turned off
             (s.squad, s.matchup) = (Default::default(), None);
             let b = s.board.as_mut().unwrap();
             (b.call, b.inhibitors) = (None, vec![]);
+        }),
+        s("in game, build not clear yet", USUAL, |a| {
+            in_game(a);
+            let kit = a.data.builds(ANNIE).unwrap();
+            a.shared.write().unwrap().game.as_mut().unwrap().playing = Some(kit.playing(Some((3, 0.5)), crate::builds::Why::Common, &[], None));
         }),
         s("champions", USUAL, |a| a.tab = Tab::Champions),
         s("champions, none found", USUAL, |a| (a.tab, a.search) = (Tab::Champions, "zzzz".into())),
@@ -315,6 +324,10 @@ fn scenes() -> Vec<Scene> {
         s("champion page, every card", USUAL, |a| {
             a.show_champion(2_080);
             (a.all_augs, a.round) = (true, Some(4));
+        }),
+        s("champion page, no builds", USUAL, |a| {
+            a.cfg.aramkit = false;
+            a.show_champion(ANNIE);
         }),
         s("champion page, few games", ODD, |a| a.show_champion(2_029)),
         s("augments", USUAL, |a| a.tab = Tab::Augments),

@@ -167,7 +167,6 @@ impl App {
             self.data.load_async(key, move |d| d.champ(cid).map(|_| ()), repaint);
             return;
         };
-        let ratings = self.ratings_for(meta, &detail, cid);
         let base = if info.wr > 0. { info.wr } else { 0.5 };
         if ui.available_width() > 1000. {
             split(ui, 18., &[1.7, 1.], |cols| {
@@ -178,15 +177,18 @@ impl App {
             self.builds(ui, meta, &detail, cid, base, import);
             self.essentials(ui, meta, &detail, base, true);
         }
-        self.augments(ui, meta, &detail, &ratings);
+        self.augments(ui, meta, &detail, cid, base);
         ui.add_space(14.);
         ui.horizontal_wrapped(|ui| {
             let slug = norm(&info.alias);
             ui.colored_label(FAINT, "Statistics from");
             ui.hyperlink_to("ARAMMeta", format!("https://arammeta.com/en/champions/{slug}/?ref=mayhem-companion"));
-            ui.colored_label(FAINT, "High-bracket numbers on");
-            let kit = if info.alias == "MonkeyKing" { "wukong".into() } else { slug };
-            ui.hyperlink_to("ARAMKit", format!("https://aramkit.com/en-US/champions/{kit}?dataset=high")).on_hover_text("Opens your browser");
+            if let Some(kit) = self.kit(cid) {
+                ui.colored_label(FAINT, "and");
+                let slug = if info.alias == "MonkeyKing" { "wukong".into() } else { slug };
+                ui.hyperlink_to("ARAMKit", format!("https://aramkit.com/en-US/champions/{slug}"))
+                    .on_hover_text(format!("Augments on each build: {} on patch {}", in_games(kit.games), kit.patch));
+            }
         });
         ui.add_space(16.);
     }
@@ -294,8 +296,18 @@ impl App {
         let best = (0..styles.len())
             .filter(|i| groups[styles[*i].1[0]].g >= 1000.)
             .max_by(|a, b| groups[styles[*a].1[0]].wr.total_cmp(&groups[styles[*b].1[0]].wr));
-        if self.build_style.0 != cid {
-            self.build_style = (cid, best.or(popular).unwrap_or(0));
+        // during a match, open on the build being played and move along with it
+        let kit = self.kit(cid);
+        let of = |style: usize| {
+            let core: Vec<u32> = groups[styles.get(style)?.1[0]].core.iter().map(|i| i.id).collect();
+            kit.as_ref()?.guess(&core).filter(|g| g.1 > 0).map(|g| g.0)
+        };
+        let playing = self.shared.read().unwrap().game.as_ref().filter(|g| g.champ == Some(cid)).and_then(|g| g.playing.as_ref().filter(|p| p.clear()).map(|p| p.at));
+        let moved = playing.is_some() && kit.is_some() && (self.aug_build.0 .0, self.aug_build.0 .2) != (cid, playing);
+        if self.build_style.0 != cid || moved {
+            let ours = (0..styles.len()).filter(|i| moved && of(*i) == playing).max_by(|a, b| share(&styles[*a].1).total_cmp(&share(&styles[*b].1)));
+            let was = Some(self.build_style.1).filter(|_| self.build_style.0 == cid);
+            self.build_style = (cid, ours.or(was).or(best).or(popular).unwrap_or(0));
         }
         self.build_style.1 = self.build_style.1.min(styles.len().saturating_sub(1));
         section(ui, "Builds");
@@ -308,6 +320,9 @@ impl App {
             ui.horizontal_wrapped(|ui| segmented(ui, &mut self.build_style.1, &names));
         }
         let at = self.build_style.1;
+        if kit.is_some() && self.aug_build.0 != (cid, at, playing) {
+            self.aug_build = ((cid, at, playing), if moved { playing } else { of(at) });
+        }
         let (name, idx) = &styles[at];
         let main = &groups[idx[0]];
         let (is_best, is_popular) = (styles.len() > 1 && best == Some(at), styles.len() > 1 && popular == Some(at));
@@ -476,20 +491,31 @@ impl App {
     }
 
     /// The best augments of each rarity; everything else one click away.
-    fn augments(&mut self, ui: &mut Ui, meta: &Meta, detail: &ChampDetail, ratings: &HashMap<u32, AugRating>) {
+    fn augments(&mut self, ui: &mut Ui, meta: &Meta, detail: &ChampDetail, cid: u32, base: f64) {
+        let kit = self.kit(cid);
+        let build = self.aug_build.1.filter(|b| self.aug_build.0 .0 == cid && kit.as_ref().is_some_and(|k| *b < k.list.len()));
         section_with(ui, "Augments", |ui| {
             segmented(ui, &mut self.round, &[(None, "Any round"), (Some(1), "1st"), (Some(2), "2nd"), (Some(3), "3rd"), (Some(4), "4th")]);
+            let Some(kit) = kit.as_ref().filter(|k| !k.list.is_empty()) else { return };
+            let title = |b: Option<usize>| b.map_or("All builds".into(), |i| format!("With {}", crate::builds::name(&kit.list[i].key)));
+            dropdown(ui, "augments-for", &title(build), 150., |ui| {
+                ui.selectable_value(&mut self.aug_build.1, None, title(None));
+                for (i, b) in kit.list.iter().enumerate().filter(|(_, b)| b.share >= 0.01) {
+                    ui.selectable_value(&mut self.aug_build.1, Some(i), title(Some(i)))
+                        .on_hover_text(format!("{:.0}% of players, {} win rate", b.share * 100., pct(base + kit.edge(i))));
+                }
+            })
+            .on_hover_text("Rate the augments for one build. It follows the build you pick above.");
         });
+        let ratings = self.ratings_for(meta, detail, cid, build);
         let lists = RARITIES.map(|(key, ..)| {
-            let mut list: Vec<(u32, Rating)> = detail
-                .top
-                .get(key)
-                .map(|l| l.iter().filter_map(|a| ratings.get(&a.id).map(|r| (a.id, r.at_round(self.round).0))).collect())
-                .unwrap_or_default();
+            let ids = crate::engine::known_cards(meta, detail, &ratings, key, kit.is_some());
+            let mut list: Vec<(u32, Rating)> = ids.into_iter().filter_map(|id| Some((id, ratings.get(&id)?.at_round(self.round).0))).collect();
             list.retain(|(_, r)| r.games >= self.cfg.min_sample as f64);
-            list.sort_by(|a, b| b.1.delta.total_cmp(&a.1.delta));
+            list.sort_by(|a, b| b.1.delta.total_cmp(&a.1.delta).then(a.0.cmp(&b.0)));
             list
         });
+        let kit = kit.as_deref().map(|k| (k, base));
         let total: usize = lists.iter().map(Vec::len).sum();
         if total == 0 {
             ui.colored_label(DIM, "No augments meet the minimum number of games for this round.");
@@ -505,7 +531,7 @@ impl App {
                     ui.label(RichText::new(title).font(heavy(17.)).color(rgb(color)));
                     ui.add_space(4.);
                     for (id, r) in list.iter().take(if all { list.len() } else { 7 }) {
-                        if self.aug_line(ui, meta, *id, i, *r) {
+                        if self.aug_line(ui, meta, *id, i, *r, kit) {
                             open = Some(*id);
                         }
                     }
@@ -513,7 +539,7 @@ impl App {
                         ui.add_space(8.);
                         ui.label(RichText::new("Avoid").font(semi(13.)).color(DIM));
                         for (id, r) in list.iter().rev().take(3) {
-                            if self.aug_line(ui, meta, *id, i, *r) {
+                            if self.aug_line(ui, meta, *id, i, *r, kit) {
                                 open = Some(*id);
                             }
                         }
@@ -530,7 +556,7 @@ impl App {
         }
     }
 
-    fn aug_line(&mut self, ui: &mut Ui, meta: &Meta, id: u32, rarity: usize, r: Rating) -> bool {
+    fn aug_line(&mut self, ui: &mut Ui, meta: &Meta, id: u32, rarity: usize, r: Rating, kit: Option<(&Builds, f64)>) -> bool {
         let Some(info) = meta.augs.get(&id.to_string()) else { return false };
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.), Sense::click());
         if resp.hovered() || resp.has_focus() {
@@ -549,6 +575,14 @@ impl App {
                 ui.label(RichText::new(&info.name_en).font(bold(15.)));
                 ui.label(clean_desc(&info.desc_en));
                 ui.colored_label(DIM, format!("{} adjusted win rate in {}", pct(r.wr), in_games(r.games)));
+                let builds = kit.map(|(k, base)| (k.by_build(id), base)).filter(|(b, _)| b.len() > 1);
+                for (name, gain, own, n) in builds.iter().flat_map(|(b, _)| b) {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("With {name}")).font(semi(13.)));
+                        ui.label(RichText::new(pct(builds.as_ref().map_or(0., |b| b.1) + gain)).font(semi(13.)).color(wr_color(*own)));
+                        ui.colored_label(FAINT, in_games(*n));
+                    });
+                }
             })
             .clicked()
     }

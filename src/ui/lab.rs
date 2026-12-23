@@ -271,10 +271,15 @@ impl App {
         if self.lab.category == 3 {
             return self.presets(ui, meta);
         }
+        let rated = if self.lab.category == 2 { self.plan_ratings(meta) } else { None };
         let lab = &mut self.lab;
         let p = &mut lab.plan;
         let w = ui.available_width();
         search_box(ui, &mut lab.query, "Search this patch", w);
+        if let Some((_, build)) = &rated {
+            let with = if build.is_empty() { String::new() } else { format!(" with {build}") };
+            ui.label(RichText::new(format!("Strongest first for {}{with}", meta.champ_name(p.champion))).font(reg(12.5)).color(DIM));
+        }
         let q = norm(&lab.query);
         let mut list: Vec<(u32, &str, String)> = match lab.category {
             0 => meta.champs.iter().filter_map(|(id, c)| Some((id.parse().ok()?, c.name_en.as_str(), c.tags.join(", ")))).collect(),
@@ -283,6 +288,12 @@ impl App {
         };
         list.retain(|(_, n, _)| norm(n).contains(&q));
         list.sort_by_key(|(_, n, _)| *n);
+        let gain = |id: u32| rated.as_ref().and_then(|(r, _)| r.get(&id)).filter(|r| !r.global).map(|r| r.overall.delta);
+        if rated.is_some() {
+            let last = f64::NEG_INFINITY;
+            list.sort_by(|a, b| gain(b.0).unwrap_or(last).total_cmp(&gain(a.0).unwrap_or(last)));
+            list.iter_mut().for_each(|l| l.2 = gain(l.0).map_or("no games".into(), |g| format!("{:+.1}", (g * 1000.).round() / 10. + 0.)));
+        }
         if list.is_empty() {
             ui.colored_label(DIM, "Nothing by that name in this patch.");
         }
@@ -315,7 +326,7 @@ impl App {
                 }
                 let mark = if on { "\u{e73e}" } else { "" };
                 text_at(ui, pos2(r.right() - 16., y), Align2::CENTER_CENTER, mark, symbol(13.), ACCENT);
-                let d = text_at(ui, pos2(r.right() - 32., y), Align2::RIGHT_CENTER, detail, reg(12.5), DIM);
+                let d = text_at(ui, pos2(r.right() - 32., y), Align2::RIGHT_CENTER, detail, reg(12.5), gain(id).map_or(DIM, wr_color));
                 clipped_text(ui, pos2(art.right() + 10., y - 10.), name, semi(14.), if can { TEXT } else { FAINT }, d.left() - art.right() - 18.);
                 if can && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     if lab.category == 0 {
@@ -333,6 +344,16 @@ impl App {
         });
     }
 
+    /// Every card for the champion and items being planned, and the name of the build they make.
+    fn plan_ratings(&mut self, meta: &Meta) -> Option<(Arc<HashMap<u32, AugRating>>, String)> {
+        let cid = self.lab.plan.champion;
+        let detail = self.data.champ_cached(cid)?;
+        let kit = self.kit(cid);
+        let build = kit.as_ref().and_then(|k| k.guess(&self.lab.plan.items)).filter(|g| g.1 > 0).map(|g| g.0);
+        let name = build.zip(kit).map(|(b, k)| crate::builds::name(&k.list[b].key)).unwrap_or_default();
+        Some((self.ratings_for(meta, &detail, cid, build), name))
+    }
+
     fn plan(&mut self, ui: &mut Ui, meta: &Meta) {
         let dd = self.data.items_cached();
         if dd.is_none() {
@@ -343,6 +364,7 @@ impl App {
             let id = self.lab.plan.champion;
             self.data.load_async(format!("champ{id}"), move |d| d.champ(id).map(|_| ()), repaint);
         }
+        let rated = self.plan_ratings(meta);
         let lab = &mut self.lab;
         let p = &mut lab.plan;
         let empty = p.items.is_empty() && p.augments.is_empty();
@@ -417,10 +439,12 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(&a.name_en).font(semi(14.)));
                 ui.colored_label(DIM, meta.kinds(a).join(", "));
-                if let Some(d) = &detail {
-                    if let Some(stat) = d.pool.iter().find(|s| s.id == id) {
-                        ui.colored_label(DIM, format!("{} in {}", pct(stat.wr), in_games(stat.g)));
-                    } else if !d.pool.is_empty() {
+                if let Some((ratings, build)) = &rated {
+                    if let Some(r) = ratings.get(&id).filter(|r| !r.global) {
+                        let with = if build.is_empty() { String::new() } else { format!(" with {build}") };
+                        ui.colored_label(wr_color(r.overall.delta), pct(r.overall.wr));
+                        ui.colored_label(DIM, format!("win rate{with}, {}", in_games(r.overall.games)));
+                    } else if detail.as_ref().is_some_and(|d| !d.pool.is_empty()) {
                         ui.colored_label(WARN, "no games on this champion");
                     }
                 }
@@ -471,7 +495,7 @@ impl App {
     fn proven(&mut self, ui: &mut Ui, meta: &Meta) {
         let p = &mut self.lab.plan;
         if let (Some(detail), Some(dd)) = (self.data.champ_cached(p.champion), self.data.items_cached()) {
-            let paths = crate::advisor::paths(&detail, meta, &dd, &p.items, &p.augments);
+            let paths = crate::advisor::paths(&detail, meta, &dd, &p.items, &p.augments, |_| 0);
             if !paths.is_empty() {
                 section(ui, "Proven builds to compare");
             }

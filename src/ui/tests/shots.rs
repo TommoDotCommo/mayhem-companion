@@ -21,8 +21,10 @@ fn copy(from: &std::path::Path, to: &std::path::Path) {
 
 fn control(data: &Data, meta: &Meta, champion: u32, round: u32) -> ScanCtl {
     let detail = data.champ(champion).expect("open this champion's page in the app once");
-    let ratings = Arc::new(champ_ratings(meta, &detail, champion, &Config::default()));
-    let mut c = ScanCtl { max_round: 4, champion, ratings, ..Default::default() };
+    let kit = data.builds(champion).expect("and its builds");
+    let playing = kit.playing(None, crate::builds::Why::Common, &[], None);
+    let ratings = Arc::new(crate::builds::ratings(meta, &detail, champion, Some(&kit), &playing.odds, &Config::default()));
+    let mut c = ScanCtl { max_round: 4, champion, ratings, kit: Some(kit), playing: Some(playing), ..Default::default() };
     c.journal.picks = round - 1;
     c
 }
@@ -52,7 +54,8 @@ fn matches(data: &Data, meta: &Meta) -> Vec<MatchRecord> {
                 let took = if dice.next() < 0.8 { best } else { ids[dice.below(3)] };
                 let place = |b: &Badge| b.rank.map_or(b.tier.label().into(), |r| format!("{} {}/{}", b.tier.label(), r.0, r.1));
                 let choices = badges.iter().map(|b| (b.aug_id, place(b))).collect();
-                offers.push(Offer { round, choices, picked: Some(took), recorded: Some(took), rerolled: vec![of[(from + 2) % of.len()].id] });
+                let build = c.playing.as_ref().filter(|p| p.clear()).map_or(String::new(), |p| p.key.clone());
+                offers.push(Offer { round, choices, picked: Some(took), recorded: Some(took), rerolled: vec![of[(from + 2) % of.len()].id], build });
             }
             let build = &detail.clusters.groups[0];
             let mut items: Vec<u32> = build.core.iter().chain(&build.completion).map(|x| x.id).collect();
@@ -104,6 +107,7 @@ fn playing(app: &mut App, cards: &[u32]) {
         round: 3,
         next_up: "Augment 3 is next".into(),
         build: vec!["AP".into()],
+        playing: c.playing.clone(),
         advice: vec![("Next buy".into(), "Liandry's Torment \u{b7} 3,000 gold, buy now".into())],
         ..Default::default()
     });

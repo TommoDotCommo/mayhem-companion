@@ -367,6 +367,8 @@ pub struct Question {
     pub cards: Vec<(u32, (u32, u32))>,
     /// What was taken in the real game; None for a made-up offer.
     pub took: Option<u32>,
+    /// The build the places are for (`Build::key`), if it's known.
+    pub build: String,
 }
 
 impl Question {
@@ -383,7 +385,7 @@ pub fn past_questions(games: &[MatchRecord]) -> Vec<Question> {
         .filter_map(|(g, o)| {
             let s = score(o)?;
             let cards = o.choices.iter().map(|(id, label)| Some((*id, parse_place(label)?))).collect::<Option<Vec<_>>>()?;
-            Some(Question { champion: g.champion, round: o.round, cards, took: Some(s.took) })
+            Some(Question { champion: g.champion, round: o.round, cards, took: Some(s.took), build: o.build.clone() })
         })
         .collect()
 }
@@ -421,7 +423,7 @@ pub fn made_up(meta: &Meta, ratings: &HashMap<u32, AugRating>, champion: u32, di
         let id = ids.swap_remove(dice.below(ids.len()));
         cards.push((id, place(meta, ratings, id, round)?));
     }
-    Some(Question { champion, round, cards, took: None })
+    Some(Question { champion, round, cards, took: None, build: String::new() })
 }
 
 #[cfg(test)]
@@ -568,7 +570,7 @@ mod tests {
         for id in 1..=30 {
             meta.augs.entry(id.to_string()).or_default().rarity = RARITIES[id as usize % 3].0.into();
             let overall = Rating { tier: Tier::B, wr: 0.5, delta: id as f64 / 1000., games: 500. };
-            ratings.insert(id, AugRating { overall, rounds: vec![], global: id > 27, informed: false });
+            ratings.insert(id, AugRating { overall, rounds: vec![], global: id > 27, informed: false, errors: vec![] });
         }
         let mut dice = Dice(7);
         for _ in 0..200 {

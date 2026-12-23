@@ -1,0 +1,693 @@
+//! What each augment does on each of a champion's builds, from ARAMKit's results: tens of millions
+//! of matches a patch. Its files run to ten megabytes a champion, so only this summary is kept.
+//!
+//! The constants were tuned by predicting patch 16.24 from 16.23 on 30 champions. The best of three
+//! cards was missed in 21% of offers without any of this, and in 12% with it before the first item.
+//! Known items bring that to 10%; knowing the build for certain would only make it 9%.
+use crate::config::Config;
+use crate::model::{champ_ratings, AugRating, ChampDetail, DdItem, Meta, Rating, Tier};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+pub const SITE: &str = "https://data.aramkit.com";
+/// Games it takes for a card's result here to count as much as what we expected of it.
+const CARD_GAMES: f64 = 1000.;
+/// The same for one round against all rounds, and for one build against all builds.
+const ROUND_GAMES: f64 = 3000.;
+const BUILD_GAMES: f64 = 1000.;
+/// What stays uncertain however many games there are.
+const DRIFT: f64 = 0.003;
+/// Matches a new patch needs before it's worth more than the finished one before it.
+const ENOUGH: f64 = 3e6;
+
+/// One set of results on the site.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Source {
+    pub path: String,
+    pub patch: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Builds {
+    /// `Source::path`: changes with every new set of results.
+    pub source: String,
+    pub patch: String,
+    pub wr: f64,
+    pub games: f64,
+    /// Which ability to max first, e.g. "EQW".
+    pub skills: String,
+    /// Most played first.
+    pub list: Vec<Build>,
+    cards: HashMap<u32, Card>,
+    /// Average win rate of matches that got to each round.
+    rounds: [f64; 4],
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Build {
+    /// ARAMKit's name for it, e.g. "on_hit".
+    pub key: String,
+    /// Share of this champion's matches.
+    pub share: f64,
+    pub wr: f64,
+    pub games: f64,
+    /// How many of its cores have each item.
+    items: HashMap<u32, f64>,
+}
+
+/// Games, and the gain over the average of the same games.
+type Seen = (f64, f64);
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Card {
+    all: Seen,
+    rounds: [Seen; 4],
+    /// In the order of `Builds::list`.
+    builds: Vec<Seen>,
+}
+
+/// Why the ranks are for this build.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Why {
+    #[default]
+    Common,
+    Usual,
+    Preset,
+    Imported,
+    Items,
+    Chosen,
+}
+
+impl Why {
+    pub fn text(self) -> &'static str {
+        match self {
+            Why::Common => "the most common build",
+            Why::Usual => "what you usually build",
+            Why::Preset => "from your presets",
+            Why::Imported => "the build you imported",
+            Why::Items => "from your items",
+            Why::Chosen => "your choice",
+        }
+    }
+}
+
+/// From here on a build is named as the one being played, not as one of two.
+const LIKELY: f64 = 0.6;
+
+/// The build being played, for the badges and the window.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Playing {
+    /// The likeliest one: its place in `Builds::list`, and its key there.
+    pub at: usize,
+    pub key: String,
+    /// In a sentence: "on-hit", or "tank or bruiser" while it could be either.
+    pub name: String,
+    pub why: Why,
+    /// How likely each build is. Cards are rated for the mix.
+    pub odds: Vec<f64>,
+    /// How many core items are bought.
+    pub bought: usize,
+    /// Key, name and share of every build to choose from.
+    pub options: Vec<(String, String, f64)>,
+}
+
+impl Playing {
+    pub fn clear(&self) -> bool {
+        self.odds.get(self.at).is_some_and(|p| *p >= LIKELY)
+    }
+
+    /// The name, where it says something: not when everybody plays this build, or it isn't clear yet.
+    pub fn tag(&self) -> &str {
+        let real = self.options.iter().filter(|o| o.2 >= 0.05).count();
+        if self.clear() && (self.at > 0 || real > 1) {
+            &self.name
+        } else {
+            ""
+        }
+    }
+
+    pub fn reason(&self) -> &'static str {
+        if self.clear() {
+            self.why.text()
+        } else {
+            "your items will tell"
+        }
+    }
+}
+
+/// A build's name in the middle of a sentence.
+pub fn name(key: &str) -> String {
+    match key {
+        "ap" => "AP".into(),
+        "ad" => "AD".into(),
+        "utility" => "support".into(),
+        "on_hit" => "on-hit".into(),
+        _ => key.replace('_', " "),
+    }
+}
+
+/// And on a button.
+pub fn title(name: &str) -> String {
+    let mut c = name.chars();
+    c.next().map_or(String::new(), |first| first.to_uppercase().chain(c).collect())
+}
+
+fn made_of(dd: &HashMap<String, DdItem>, id: u32, part: u32, deep: u32) -> bool {
+    let from = dd.get(&id.to_string()).into_iter().flat_map(|i| &i.from).filter_map(|f| f.parse::<u32>().ok());
+    from.into_iter().any(|f| f == part || deep > 0 && made_of(dd, f, part, deep - 1))
+}
+
+/// Every card for a champion. `odds`: see `Builds::rate`. Without `kit`: from the smaller sample alone.
+pub fn ratings(meta: &Meta, detail: &ChampDetail, cid: u32, kit: Option<&Builds>, odds: &[f64], cfg: &Config) -> HashMap<u32, AugRating> {
+    let mut out = champ_ratings(meta, detail, cid, cfg);
+    if let Some(kit) = kit {
+        let base = meta.champs.get(&cid.to_string()).map(|c| c.wr).filter(|w| *w > 0.).unwrap_or(0.5);
+        kit.rate(&mut out, meta, base, odds, cfg);
+    }
+    out
+}
+
+/// All the odds on one build.
+pub fn one(build: usize, of: usize) -> Vec<f64> {
+    (0..of).map(|i| if i == build { 1. } else { 0. }).collect()
+}
+
+/// The first of the highest.
+fn likeliest(odds: &[f64]) -> Option<usize> {
+    (0..odds.len()).max_by(|a, b| odds[*a].total_cmp(&odds[*b]).then(b.cmp(a)))
+}
+
+/// Short numbers: a smaller file, and the same after saving as before.
+fn short(x: f64) -> f64 {
+    (x * 1e5).round() / 1e5
+}
+
+/// Some modes sell the same item under a longer number.
+fn plain(id: u32) -> u32 {
+    if id >= 10_000 {
+        id % 10_000
+    } else {
+        id
+    }
+}
+
+// ------------------------------------------------------------------ the site's files
+
+#[derive(Deserialize)]
+struct RawVersions {
+    versions: Vec<RawVersion>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawVersion {
+    version: String,
+    data_path: String,
+    all_matches: f64,
+}
+
+/// The results to use: this patch's, or the newest finished ones while there are too few of them.
+pub fn source(versions: &[u8], patch: &str) -> Result<Source, String> {
+    let raw: RawVersions = serde_json::from_slice(versions).map_err(|e| format!("ARAMKit's list of patches: {e}"))?;
+    let safe = |p: &str| p.starts_with("data/") && !p.contains("..") && p.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c));
+    let all: Vec<_> = raw.versions.into_iter().filter(|v| safe(&v.data_path)).collect();
+    let enough = |v: &&RawVersion| v.all_matches >= ENOUGH;
+    let ours = || all.iter().filter(|v| v.version == patch);
+    let best = ours().find(enough).or_else(|| all.iter().find(enough)).or_else(|| ours().next()).or(all.first());
+    best.map(|v| Source { path: v.data_path.clone(), patch: v.version.clone() }).ok_or_else(|| "ARAMKit lists no patches".into())
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawChampion {
+    champion: RawStats,
+    skills: Vec<RawSkills>,
+    augments: RawAugments,
+    builds: RawBuildLists,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawStats {
+    stats: RawCard,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawSkills {
+    order: String,
+    sample_count: f64,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawAugments {
+    all: Vec<RawCard>,
+    stages: HashMap<String, Vec<RawCard>>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawCard {
+    id: u32,
+    sample_count: f64,
+    win_rate: f64,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawBuildLists {
+    unfiltered: RawBuilds,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawBuilds {
+    augment_id: u32,
+    archetypes: Vec<RawBuild>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawBuild {
+    key: String,
+    sample_count: f64,
+    pick_rate: f64,
+    win_rate: f64,
+    profiles: Vec<RawCore>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawCore {
+    sample_count: f64,
+    item_set: Vec<RawItem>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawItem {
+    id: u32,
+}
+
+#[derive(Deserialize)]
+struct RawByCard {
+    builds: Vec<RawBuilds>,
+}
+
+impl Builds {
+    /// From the site's two files: the champion, and its builds with each augment.
+    pub fn parse(source: &Source, champion: &[u8], by_card: &[u8]) -> Result<Builds, String> {
+        let bad = |e: serde_json::Error| format!("ARAMKit's builds: {e}");
+        let c: RawChampion = serde_json::from_slice(champion).map_err(bad)?;
+        let by_card = serde_json::from_slice::<RawByCard>(by_card).map_err(bad)?.builds;
+        let fair = |games: f64, wr: f64| games > 0. && games.is_finite() && (0.0..=1.0).contains(&wr);
+        let stats = &c.champion.stats;
+        if !fair(stats.sample_count, stats.win_rate) || c.augments.all.is_empty() {
+            return Err("ARAMKit has no results for this champion".into());
+        }
+        let raw = &c.builds.unfiltered.archetypes;
+        let mut list: Vec<Build> = raw
+            .iter()
+            .filter(|b| !b.key.is_empty() && b.sample_count >= 2000. && fair(b.sample_count, b.win_rate))
+            .map(|b| Build { key: b.key.clone(), share: short(b.pick_rate.clamp(0., 1.)), wr: short(b.win_rate), games: b.sample_count, items: HashMap::new() })
+            .collect();
+        list.sort_by(|a, b| b.games.total_cmp(&a.games));
+
+        // each card has its own five most played cores, so together they cover most of what people buy
+        for b in &mut list {
+            let same = |r: &&RawBuild| r.key == b.key;
+            let mut cores = 0.;
+            for core in raw.iter().chain(by_card.iter().flat_map(|c| &c.archetypes)).filter(same).flat_map(|r| &r.profiles) {
+                cores += core.sample_count;
+                for i in &core.item_set {
+                    *b.items.entry(plain(i.id)).or_default() += core.sample_count;
+                }
+            }
+            b.items.values_mut().for_each(|n| *n = short(*n / cores.max(1.)));
+        }
+
+        let mut cards: HashMap<u32, Card> = HashMap::new();
+        for a in c.augments.all.iter().filter(|a| fair(a.sample_count, a.win_rate)) {
+            cards.insert(a.id, Card { all: (a.sample_count, short(a.win_rate - stats.win_rate)), builds: vec![(0., 0.); list.len()], ..Default::default() });
+        }
+        let mut rounds = [short(stats.win_rate); 4];
+        for (i, average) in rounds.iter_mut().enumerate() {
+            let Some(stage) = c.augments.stages.get(&(i + 1).to_string()) else { continue };
+            let known = || stage.iter().filter(|a| fair(a.sample_count, a.win_rate));
+            let games: f64 = known().map(|a| a.sample_count).sum();
+            if games > 0. {
+                *average = short(known().map(|a| a.sample_count * a.win_rate).sum::<f64>() / games);
+            }
+            for a in known() {
+                if let Some(card) = cards.get_mut(&a.id) {
+                    card.rounds[i] = (a.sample_count, short(a.win_rate - *average));
+                }
+            }
+        }
+        for c in &by_card {
+            let Some(card) = cards.get_mut(&c.augment_id) else { continue };
+            for r in c.archetypes.iter().filter(|r| fair(r.sample_count, r.win_rate)) {
+                if let Some(i) = list.iter().position(|b| b.key == r.key) {
+                    card.builds[i] = (r.sample_count, short(r.win_rate - list[i].wr));
+                }
+            }
+        }
+        let skills = c.skills.iter().max_by(|a, b| a.sample_count.total_cmp(&b.sample_count)).map(|s| s.order.replace('>', ""));
+        let skills = skills.filter(|o| o.len() == 3 && ['Q', 'W', 'E'].iter().all(|k| o.contains(*k))).unwrap_or_default();
+        Ok(Builds { source: source.path.clone(), patch: source.patch.clone(), wr: short(stats.win_rate), games: stats.sample_count, skills, list, cards, rounds })
+    }
+
+    // -------------------------------------------------------------- which build
+
+    pub fn find(&self, key: &str) -> Option<usize> {
+        self.list.iter().position(|b| b.key == key)
+    }
+
+    /// How likely each build is with these items, and how many of them are core items. `lean` is the
+    /// build to expect before the first one, and how sure that is; without it, what people play.
+    /// With `recipes`, parts of core items count too, for less.
+    pub fn odds(&self, lean: Option<(usize, f64)>, items: &[u32], recipes: Option<&HashMap<String, DdItem>>) -> (Vec<f64>, usize) {
+        let known = |id: &u32| self.list.iter().any(|b| b.items.contains_key(id));
+        let mut own: Vec<u32> = items.iter().map(|i| plain(*i)).collect();
+        own.sort_unstable();
+        own.dedup();
+        let (core, parts): (Vec<u32>, Vec<u32>) = own.into_iter().partition(known);
+        let within = |part: &u32| -> Vec<u32> {
+            let Some(dd) = recipes else { return vec![] };
+            let mut all: Vec<u32> = self.list.iter().flat_map(|b| b.items.keys().copied()).collect();
+            all.sort_unstable();
+            all.dedup();
+            all.retain(|id| made_of(dd, *id, *part, 3));
+            all
+        };
+        let parts: Vec<Vec<u32>> = parts.iter().map(within).filter(|v| !v.is_empty()).collect();
+        let shares: f64 = self.list.iter().map(|b| b.share).sum::<f64>().max(1e-9);
+        let score = |(i, b): (usize, &Build)| {
+            let common = b.share / shares;
+            let expected = lean.map_or(common, |(at, sure)| (1. - sure) * common + if at == i { sure } else { 0. });
+            let has = |id: &u32| b.items.get(id).copied().unwrap_or(0.);
+            let parts = parts.iter().map(|of| (of.iter().map(has).sum::<f64>().min(1.) + 0.1).ln());
+            (expected + 1e-4).ln() + core.iter().map(|id| (has(id) + 0.01).ln()).chain(parts).sum::<f64>()
+        };
+        let scores: Vec<f64> = self.list.iter().enumerate().map(score).collect();
+        let top = scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let all: f64 = scores.iter().map(|s| (s - top).exp()).sum();
+        // in whole percents: cards are only rated again when it matters
+        (scores.iter().map(|s| ((s - top).exp() / all * 100.).round() / 100.).collect(), core.len())
+    }
+
+    /// The likeliest build for a set of items, and how many of them are core items.
+    pub fn guess(&self, items: &[u32]) -> Option<(usize, usize)> {
+        let (odds, core) = self.odds(None, items, None);
+        Some((likeliest(&odds)?, core))
+    }
+
+    /// The build most of these sets of items belong to, if at least `n` of them agree.
+    pub fn usual<'a>(&self, sets: impl Iterator<Item = &'a [u32]>, n: usize) -> Option<usize> {
+        let mut count = vec![0; self.list.len()];
+        for (i, core) in sets.filter_map(|s| self.guess(s)) {
+            count[i] += usize::from(core >= 2);
+        }
+        let all: usize = count.iter().sum();
+        (0..count.len()).find(|i| count[*i] >= n.max(1) && count[*i] * 5 >= all * 3)
+    }
+
+    /// `why` is what `lean` came from.
+    pub fn playing(&self, lean: Option<(usize, f64)>, why: Why, items: &[u32], recipes: Option<&HashMap<String, DdItem>>) -> Playing {
+        let (mut odds, bought) = self.odds(lean, items, recipes);
+        let mut at = likeliest(&odds).unwrap_or(0);
+        let mut why = if bought > 0 || lean.map_or(0, |l| l.0) != at { Why::Items } else { why };
+        if let Some((chosen, _)) = lean.filter(|l| l.1 >= 1.) {
+            (at, why) = (chosen, Why::Chosen);
+            odds = one(at, self.list.len());
+        }
+        let title = |i: usize| name(&self.list[i].key);
+        let label = match (0..odds.len()).filter(|i| *i != at).max_by(|a, b| odds[*a].total_cmp(&odds[*b])) {
+            Some(second) if odds[at] < LIKELY => format!("{} or {}", title(at), title(second)),
+            _ => title(at),
+        };
+        let options = self.list.iter().enumerate().filter(|(i, b)| b.share >= 0.01 || *i == at).map(|(_, b)| (b.key.clone(), name(&b.key), b.share)).collect();
+        Playing { at, key: self.list[at].key.clone(), name: label, why, odds, bought, options }
+    }
+
+    /// Average win rate of matches where the build is known. They run longer, so it's a little
+    /// under the champion's.
+    fn built(&self) -> f64 {
+        let shares: f64 = self.list.iter().map(|b| b.share).sum();
+        if shares > 0. { self.list.iter().map(|b| b.share * b.wr).sum::<f64>() / shares } else { self.wr }
+    }
+
+    /// How much more a build wins than the others.
+    pub fn edge(&self, build: usize) -> f64 {
+        self.list[build].wr - self.built()
+    }
+
+    // -------------------------------------------------------------- how good a card is
+
+    /// What a build changes about a card, and how uncertain that is.
+    fn effect(&self, card: &Card, build: usize) -> (f64, f64) {
+        let (games, lift) = card.builds[build];
+        ((lift - card.all.1) * games / (games + BUILD_GAMES), crate::draft::error(games, BUILD_GAMES))
+    }
+
+    /// Gain over the champion's average with this card on this build.
+    fn gain(&self, card: &Card, build: usize) -> f64 {
+        self.edge(build) + card.all.1 * card.all.0 / (card.all.0 + CARD_GAMES) + self.effect(card, build).0
+    }
+
+    /// Which of these cards would do clearly better on another build that people really play than
+    /// the best of them does here: its place, the build and the gain there.
+    pub fn better_elsewhere(&self, ids: &[u32], playing: &Playing) -> Vec<(usize, usize, f64)> {
+        let cards: Vec<_> = ids.iter().map(|id| self.cards.get(id)).collect();
+        let mix = |c: &Card| playing.odds.iter().enumerate().map(|(b, p)| p * self.gain(c, b)).sum::<f64>();
+        let here = cards.iter().flatten().map(|c| mix(c)).fold(f64::NEG_INFINITY, f64::max);
+        let other = |c: &Card| {
+            let real = |b: &usize| *b != playing.at && self.list[*b].share >= 0.05 && c.builds[*b].0 >= 3000.;
+            let best = (0..self.list.len()).filter(real).map(|b| (b, self.gain(c, b))).max_by(|a, b| a.1.total_cmp(&b.1));
+            best.filter(|b| here.is_finite() && b.1 >= here + 0.01)
+        };
+        cards.iter().enumerate().filter_map(|(i, c)| c.and_then(other).map(|(b, gain)| (i, b, gain))).collect()
+    }
+
+    /// One card on every build people play: name, gain over the champion's average, gain over the
+    /// build's own, games.
+    pub fn by_build(&self, id: u32) -> Vec<(String, f64, f64, f64)> {
+        let Some(c) = self.cards.get(&id) else { return vec![] };
+        let real = (0..self.list.len()).filter(|b| self.list[*b].share >= 0.03 && c.builds[*b].0 >= 500.);
+        real.map(|b| (name(&self.list[b].key), self.gain(c, b), self.gain(c, b) - self.edge(b), c.builds[b].0)).collect()
+    }
+
+    /// Put these results over ratings from the smaller sample, which fill in where games are few.
+    /// `odds`: how likely each build is, or nothing for all matches together. `base` is the
+    /// champion's win rate as shown elsewhere.
+    pub fn rate(&self, ratings: &mut HashMap<u32, AugRating>, meta: &Meta, base: f64, odds: &[f64], cfg: &Config) {
+        // the two sites count different players: line up their averages first
+        let (mut sum, mut all) = (0., 0.);
+        for (id, c) in &self.cards {
+            if let Some(r) = ratings.get(id).filter(|r| !r.global) {
+                let w = c.all.0.min(r.overall.games);
+                sum += w * (r.overall.delta - c.all.1);
+                all += w;
+            }
+        }
+        let shift = if all > 0. { sum / all } else { 0. };
+        let make = |delta: f64, base: f64, games: f64| Rating { tier: Tier::from_delta(delta, &cfg.tier_cutoffs), wr: base + delta, delta, games };
+        for (_, r) in ratings.iter_mut().filter(|(id, r)| !r.global && !self.cards.contains_key(id)) {
+            for r in std::iter::once(&mut r.overall).chain(&mut r.rounds) {
+                *r = make(r.delta - shift, r.wr - r.delta, r.games);
+            }
+        }
+        let error = |games: f64, lean: f64| crate::draft::error(games, lean);
+        for (id, c) in self.cards.iter().filter(|(id, _)| meta.augs.contains_key(&id.to_string())) {
+            let old = ratings.get(id);
+            let expected = old.map_or(0., |r| r.overall.delta - if r.global { 0. } else { shift });
+            let whole = (c.all.1 * c.all.0 + expected * CARD_GAMES) / (c.all.0 + CARD_GAMES);
+            let doubt = error(c.all.0, CARD_GAMES);
+            let (mut extra, mut extra_doubt, mut base, mut games) = (0., DRIFT, base, None);
+            if !odds.is_empty() {
+                let effects: Vec<_> = (0..odds.len()).map(|b| (odds[b], self.effect(c, b))).collect();
+                extra = effects.iter().map(|(p, e)| p * e.0).sum();
+                // not knowing which build it is counts too
+                let spread = effects.iter().map(|(p, e)| p * (e.0 - extra).powi(2) + (p * e.1).powi(2)).sum::<f64>();
+                extra_doubt = spread.sqrt().hypot(DRIFT);
+                base += odds.iter().enumerate().map(|(b, p)| p * self.edge(b)).sum::<f64>();
+                games = Some(odds.iter().zip(&c.builds).map(|(p, seen)| p * seen.0).sum::<f64>().round());
+            }
+            let mut errors = vec![doubt.hypot(extra_doubt)];
+            let mut rounds = vec![];
+            for (i, (n, lift)) in c.rounds.iter().enumerate() {
+                let effect = old.filter(|r| !r.global).and_then(|r| Some(r.rounds.get(i)?.delta - r.overall.delta)).unwrap_or(0.);
+                let delta = (lift * n + (whole + effect) * ROUND_GAMES) / (n + ROUND_GAMES);
+                rounds.push(make(delta + extra, base + self.rounds[i] - self.wr, games.unwrap_or(*n)));
+                errors.push(error(*n, ROUND_GAMES).hypot(doubt * ROUND_GAMES / (n + ROUND_GAMES)).hypot(extra_doubt));
+            }
+            let overall = make(whole + extra, base, games.unwrap_or(c.all.0));
+            ratings.insert(*id, AugRating { overall, rounds, global: false, informed: true, errors });
+        }
+    }
+
+    /// Which ability to max, and which one to take now if the game says how far each is.
+    pub fn skill_line(&self, level: u32, abilities: &serde_json::Value) -> Option<String> {
+        if self.skills.is_empty() {
+            return None;
+        }
+        let order = self.skills.chars().map(|c| c.to_string()).collect::<Vec<_>>();
+        let mut line = order.join(" → ");
+        let ranks: Option<Vec<_>> = order.iter().map(|k| abilities[k]["abilityLevel"].as_u64()).collect();
+        if let (Some(ranks), Some(r)) = (ranks, abilities["R"]["abilityLevel"].as_u64()) {
+            let spent = ranks.iter().sum::<u64>() + r;
+            let next = (spent + 1).max(level as u64);
+            if next <= 18 && ranks.iter().all(|n| (1..=5).contains(n)) && r <= 3 {
+                let ult = [6, 11, 16].into_iter().filter(|l| *l <= next).count() as u64;
+                let key = if r < ult {
+                    Some("R")
+                } else {
+                    order.iter().zip(ranks).find(|(_, n)| *n < 5 && *n < next.div_ceil(2)).map(|(k, _)| k.as_str())
+                };
+                if let Some(k) = key {
+                    line += &format!("  ·  Lv {next} option {k}")
+                }
+            }
+        }
+        Some(line)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    /// Two builds: AP on 70% of matches with items 1 and 2, crit on 20% with 3 and 4. Card 7 is good
+    /// with crit and bad with AP, card 8 the other way round, card 9 the same on both.
+    fn sample() -> Builds {
+        let core = |ids: &[u32], n: f64| json!({"sampleCount": n, "itemSet": ids.iter().map(|id| json!({"id": id})).collect::<Vec<_>>()});
+        let build = |key: &str, n: f64, wr: f64, cores: Vec<Value>| json!({"key": key, "sampleCount": n, "pickRate": n / 1e6, "winRate": wr, "profiles": cores});
+        let card = |id: u32, wr: f64| json!({"id": id, "sampleCount": 100_000, "winRate": wr});
+        let cards = || vec![card(7, 0.50), card(8, 0.51), card(9, 0.505)];
+        let champion = json!({
+            "champion": {"id": 1, "stats": {"sampleCount": 1_000_000, "winRate": 0.5}},
+            "skills": [{"order": "Q>W>E", "sampleCount": 10}, {"order": "E>Q>W", "sampleCount": 900}],
+            "augments": {"all": cards(), "stages": {"1": cards(), "2": [], "3": cards(), "4": [card(7, 0.52), card(8, 0.52)]}},
+            "builds": {"unfiltered": {"archetypes": [
+                build("crit", 2e5, 0.48, vec![core(&[3, 220_004], 900.), core(&[3, 1], 100.)]),
+                build("ap", 7e5, 0.51, vec![core(&[1, 2], 1000.)]),
+                build("tank", 40., 0.9, vec![core(&[5], 40.)]),
+            ]}},
+        });
+        let with = |id: u32, ap: f64, crit: f64| json!({"augmentId": id, "archetypes": [build("ap", 7e4, ap, vec![core(&[1, 2], 500.)]), build("crit", 2e4, crit, vec![core(&[3, 4], 500.)])]});
+        let by_card = json!({"items": [], "builds": [with(7, 0.49, 0.54), with(8, 0.52, 0.45), with(9, 0.515, 0.485)]});
+        let source = Source { path: "data/x".into(), patch: "1.1".into() };
+        Builds::parse(&source, champion.to_string().as_bytes(), by_card.to_string().as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn picks_the_patch_with_enough_matches() {
+        let list = |new: u32| {
+            json!({"latest": "1.3", "versions": [
+                {"version": "1.3", "dataPath": "data/1.3-a", "allMatches": new},
+                {"version": "1.2", "dataPath": "data/1.2-a", "allMatches": 50_000_000},
+                {"version": "1.1", "dataPath": "data/1.1-a", "allMatches": 40_000_000},
+            ]})
+            .to_string()
+        };
+        let pick = |new: u32, patch: &str| source(list(new).as_bytes(), patch).unwrap().patch;
+        assert_eq!(pick(9_000_000, "1.3"), "1.3");
+        assert_eq!(pick(90_000, "1.3"), "1.2"); // the first day of a patch
+        assert_eq!(pick(9_000_000, "1.2"), "1.2");
+        assert_eq!(pick(9_000_000, "1.4"), "1.3");
+        let odd = br#"{"versions": [{"version": "1.3", "dataPath": "https://elsewhere/x", "allMatches": 9e9}, {"version": "1.2", "dataPath": "data/../../x", "allMatches": 9e9}]}"#;
+        assert!(source(odd, "1.3").is_err() && source(b"<html>", "1.3").is_err());
+    }
+
+    #[test]
+    fn items_tell_which_build_it_is() {
+        let b = sample();
+        assert_eq!(b.list.iter().map(|b| b.key.as_str()).collect::<Vec<_>>(), ["ap", "crit"]); // forty games are no build
+        assert_eq!((b.guess(&[]), b.guess(&[1001, 9999])), (Some((0, 0)), Some((0, 0)))); // boots and such say nothing
+        assert_eq!((b.guess(&[3]), b.guess(&[3, 3, 4]), b.guess(&[1, 2])), (Some((1, 1)), Some((1, 2)), Some((0, 2))));
+        // a part of item 4 alone hints at crit, and bends to a build that was planned
+        let part = |from: &str| DdItem { from: vec![from.into()], ..Default::default() };
+        let dd = HashMap::from([("4".to_string(), part("50")), ("50".into(), part("51"))]);
+        let play = |lean, items: &[u32]| b.playing(lean, Why::Imported, items, Some(&dd));
+        assert_eq!((play(None, &[51]).key.as_str(), play(None, &[52]).key.as_str(), play(None, &[51, 1]).key.as_str()), ("crit", "ap", "ap"));
+        let planned = play(Some((1, 0.9)), &[]);
+        assert_eq!((planned.key.as_str(), planned.why, planned.tag()), ("crit", Why::Imported, "crit"));
+        let changed = play(Some((1, 0.9)), &[1, 2]);
+        assert_eq!((changed.key.as_str(), changed.why, changed.bought), ("ap", Why::Items, 2));
+        let chosen = play(Some((1, 1.)), &[1, 2]);
+        assert_eq!((chosen.key.as_str(), chosen.why, chosen.odds), ("crit", Why::Chosen, vec![0., 1.]));
+        let open = play(Some((1, 0.4)), &[]); // about as likely as the other
+        assert_eq!((open.name.as_str(), open.tag(), open.clear()), ("crit or AP", "", false));
+        let games: [&[u32]; 4] = [&[3, 4], &[3, 4], &[1, 2], &[]];
+        assert_eq!(b.usual(games.into_iter(), 2), Some(1));
+        assert_eq!(b.usual(games.into_iter().take(1), 2), None);
+        assert_eq!(b.usual([&[3u32, 4][..], &[1, 2]].into_iter(), 1), None); // one of each
+        assert_eq!((title(&name("on_hit")).as_str(), title(&name("ap")).as_str(), name("something_new").as_str()), ("On-hit", "AP", "something new"));
+    }
+
+    #[test]
+    fn cards_are_rated_for_the_build() {
+        let b = sample();
+        let mut meta = Meta::default();
+        for id in [7, 8, 9, 10] {
+            meta.augs.entry(id.to_string()).or_default().rarity = "kGold".into();
+        }
+        let cfg = Config::default();
+        let old = |delta: f64| {
+            let r = Rating { tier: Tier::B, wr: 0.53 + delta, delta, games: 500. };
+            AugRating { overall: r, rounds: vec![r; 4], global: false, informed: true, errors: vec![] }
+        };
+        let rate = |odds: &[f64]| {
+            // the smaller sample has everything two points higher, and one card more
+            let mut r = HashMap::from([(7, old(0.02)), (8, old(0.03)), (9, old(0.025)), (10, old(0.02))]);
+            b.rate(&mut r, &meta, 0.53, odds, &cfg);
+            r
+        };
+        let order = |r: &HashMap<u32, AugRating>| {
+            let mut ids = vec![7, 8, 9];
+            ids.sort_by(|a, b| r[b].at_round(Some(1)).0.delta.total_cmp(&r[a].at_round(Some(1)).0.delta));
+            ids
+        };
+        let (any, ap, crit) = (rate(&[]), rate(&[1., 0.]), rate(&[0., 1.]));
+        assert_eq!((order(&any), order(&ap), order(&crit)), (vec![8, 9, 7], vec![8, 9, 7], vec![7, 9, 8]));
+        assert!((crit[&7].overall.delta - 0.057).abs() < 0.002, "{:?}", crit[&7].overall);
+        // shown with the build's own average: crit wins less than the other
+        assert!((crit[&7].overall.wr - (0.53 + b.edge(1) + crit[&7].overall.delta)).abs() < 1e-9 && b.edge(1) < -0.02);
+        // between the two while it isn't known which one it is, and less certain than either
+        let open = rate(&[0.5, 0.5]);
+        assert!((open[&7].overall.delta - (ap[&7].overall.delta + crit[&7].overall.delta) / 2.).abs() < 1e-9);
+        assert!(open[&7].error(None, 300.) > 2. * crit[&7].error(None, 300.));
+        assert_eq!(crit[&7].overall.games, 2e4);
+        // the card only the smaller sample knows is moved along with the rest
+        assert!(any[&10].overall.delta.abs() < 1e-3 && any[&10].overall.wr < 0.532);
+        assert!(any[&7].error(None, 300.) < crit[&7].error(None, 300.) && crit[&7].error(Some(4), 300.) < 0.01);
+        let playing = b.playing(None, Why::Common, &[1, 2], None);
+        // a card that would be worth changing the build for
+        let better = b.better_elsewhere(&[7, 9], &playing);
+        assert_eq!(better.iter().map(|x| (x.0, x.1)).collect::<Vec<_>>(), [(0, 1)]);
+        assert!(b.better_elsewhere(&[8, 9], &playing).is_empty() && b.better_elsewhere(&[1, 2], &playing).is_empty());
+        assert_eq!(b.by_build(7).len(), 2);
+    }
+
+    #[test]
+    fn a_summary_reads_back_and_bad_files_are_refused() {
+        let b = sample();
+        assert_eq!(serde_json::from_slice::<Builds>(&serde_json::to_vec(&b).unwrap()).unwrap(), b);
+        let s = Source::default();
+        for bad in ["<html>", "{}", r#"{"champion": {"stats": {"sampleCount": 10, "winRate": 7}}}"#] {
+            assert!(Builds::parse(&s, bad.as_bytes(), br#"{"builds": []}"#).is_err());
+        }
+    }
+
+    #[test]
+    fn next_ability() {
+        let b = sample();
+        let at = |q: u32, w: u32, e: u32, r: u32| json!({"Q": {"abilityLevel": q}, "W": {"abilityLevel": w}, "E": {"abilityLevel": e}, "R": {"abilityLevel": r}});
+        assert_eq!(b.skill_line(3, &Value::Null).unwrap(), "E → Q → W");
+        assert_eq!(b.skill_line(4, &at(1, 1, 1, 0)).unwrap(), "E → Q → W  ·  Lv 4 option E");
+        assert_eq!(b.skill_line(6, &at(1, 1, 3, 0)).unwrap(), "E → Q → W  ·  Lv 6 option R");
+        assert!(Builds::default().skill_line(3, &Value::Null).is_none());
+    }
+}

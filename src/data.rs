@@ -1,5 +1,6 @@
 //! arammeta.com + Data Dragon downloads with an on-disk cache.
 
+use crate::builds::{self, Builds};
 use crate::config::data_dir;
 use crate::model::{AugStatsFile, ChampDetail, DdItem, DdItemFile, Meta};
 use crate::net;
@@ -9,6 +10,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
+/// Which results ARAMKit has.
+pub const VERSIONS: &str = "aramkit-versions.json";
 /// The summary behind `priors`.
 pub const PRIORS: &str = "augment-priors.json";
 
@@ -23,6 +26,7 @@ pub struct Data {
     priors: RwLock<Option<Arc<Priors>>>,
     balance: RwLock<Option<Arc<crate::balance::Balance>>>,
     rarity: RwLock<Option<Arc<crate::odds::Published>>>,
+    builds: RwLock<HashMap<u32, Arc<Builds>>>,
     names: RwLock<Option<(&'static str, Arc<crate::lang::Names>)>>,
     /// One download of them at a time; the last language that failed, and when.
     names_failed: Mutex<Option<(&'static str, Instant)>>,
@@ -31,6 +35,11 @@ pub struct Data {
     meta_lock: Mutex<()>,
     /// To start background loads.
     me: std::sync::Weak<Data>,
+}
+
+/// The summary behind `builds`.
+pub fn builds_file(cid: u32) -> String {
+    format!("builds_{cid}.json")
 }
 
 fn age(path: &PathBuf) -> Option<Duration> {
@@ -47,6 +56,7 @@ impl Data {
         self.aug_stats.write().unwrap().take();
         self.priors.write().unwrap().take();
         self.balance.write().unwrap().take();
+        self.builds.write().unwrap().clear();
         self.names.write().unwrap().take();
     }
 
@@ -68,6 +78,7 @@ impl Data {
             priors: RwLock::new(None),
             balance: RwLock::new(None),
             rarity: RwLock::new(None),
+            builds: RwLock::new(HashMap::new()),
             names: RwLock::new(None),
             names_failed: Mutex::new(None),
             in_flight: Mutex::new(HashSet::new()),
@@ -125,6 +136,7 @@ impl Data {
         *self.aug_stats.write().unwrap() = None;
         *self.priors.write().unwrap() = None;
         *self.balance.write().unwrap() = None;
+        self.builds.write().unwrap().clear();
         *self.meta.write().unwrap() = Some((meta.clone(), Instant::now()));
         log::info!(
             "data: patch {} ({} champions, {} augments)",
@@ -144,7 +156,9 @@ impl Data {
         std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
         std::fs::rename(tmp, self.dir.join("tier-list.json")).map_err(|e| e.to_string())?;
         let _ = std::fs::remove_file(self.dir.join(PRIORS)); // rebuilt when next needed
+        let _ = std::fs::remove_file(self.dir.join(VERSIONS));
         self.champs.write().unwrap().clear();
+        self.builds.write().unwrap().clear();
         *self.items.write().unwrap() = None;
         *self.aug_stats.write().unwrap() = None;
         *self.priors.write().unwrap() = None;
@@ -212,15 +226,56 @@ impl Data {
         Ok(items)
     }
 
-    /// Only the current champion's public page, once per cache window.
-    pub fn reference(&self, cid: u32, info: &crate::model::ChampInfo, patch: &str) -> Option<crate::advisor::Reference> {
-        let slug = crate::model::norm(if info.alias == "MonkeyKing" { "Wukong" } else { &info.alias });
-        if slug.is_empty() {
-            return None;
+    /// What each augment does on each of a champion's builds. The files are large, so they're boiled
+    /// down when a champion first comes up and again when ARAMKit has new results.
+    pub fn builds(&self, cid: u32) -> Result<Arc<Builds>, String> {
+        if let Some(b) = self.builds_cached(cid) {
+            return Ok(b);
         }
-        let url = format!("https://aramkit.com/en-US/champions/{slug}");
-        let html = self.fetch(&format!("aramkit-{cid}.html"), &url, Some(self.max_age.max(Duration::from_secs(43200)))).ok()?;
-        crate::advisor::Reference::parse(std::str::from_utf8(&html).ok()?, patch)
+        let path = self.dir.join(builds_file(cid));
+        let saved = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Builds>(&b).ok());
+        let new = self.download_builds(cid, saved.as_ref().map(|b| b.source.as_str()));
+        let builds = match (new, saved) {
+            (Ok(Some(new)), _) => {
+                let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+                if serde_json::to_vec(&new).is_ok_and(|bytes| std::fs::write(&tmp, bytes).is_ok()) {
+                    let _ = std::fs::rename(&tmp, &path);
+                }
+                new
+            }
+            (Ok(None), Some(saved)) => saved,
+            (Err(e), Some(saved)) => {
+                log::warn!("{e}; keeping the builds from {}", saved.patch);
+                saved
+            }
+            (Err(e), None) => return Err(e),
+            (Ok(None), None) => return Err("ARAMKit has no results for this champion".into()),
+        };
+        let builds = Arc::new(builds);
+        self.builds.write().unwrap().insert(cid, builds.clone());
+        Ok(builds)
+    }
+
+    /// None: `have` is still the newest.
+    fn download_builds(&self, cid: u32, have: Option<&str>) -> Result<Option<Builds>, String> {
+        let site = if cfg!(test) { &self.base } else { builds::SITE };
+        let half_day = Some(self.max_age.max(Duration::from_secs(12 * 3600)));
+        let versions = self.fetch(VERSIONS, &format!("{site}/data/versions.json"), half_day)?;
+        let source = builds::source(&versions, &self.meta()?.patch_prefix).inspect_err(|_| {
+            let _ = std::fs::remove_file(self.dir.join(VERSIONS)); // not kept for half a day if it's no good
+        })?;
+        if have == Some(source.path.as_str()) {
+            return Ok(None);
+        }
+        let at = Instant::now();
+        let file = |end: &str| net::get_bytes(&format!("{site}/{}/stats/all/champion-details/{cid}{end}.json", source.path));
+        let built = Builds::parse(&source, &file("")?, &file("-single-augments")?)?;
+        log::info!("builds: champion {cid} on {}, {} builds ({} ms)", built.patch, built.list.len(), at.elapsed().as_millis());
+        Ok(Some(built))
+    }
+
+    pub fn builds_cached(&self, cid: u32) -> Option<Arc<Builds>> {
+        self.builds.read().unwrap().get(&cid).cloned()
     }
 
     /// ARAMKit's published rarity odds, or the built-in copy if its page is unreachable or changed.
@@ -419,5 +474,53 @@ mod tests {
         assert_eq!(good_disk, std::fs::read(dir.join("tier-list.json")).unwrap());
         server.join().unwrap();
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Large files are fetched once per set of results, and an old summary beats none.
+    #[test]
+    fn builds_are_boiled_down_once_per_set_of_results() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (asked, results) = (Arc::new(Mutex::new(vec![])), Arc::new(Mutex::new("a")));
+        let (log, now) = (asked.clone(), results.clone());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut request = [0u8; 4096];
+                let n = stream.read(&mut request).unwrap_or(0);
+                let path = String::from_utf8_lossy(&request[..n]).split(' ').nth(1).unwrap_or_default().to_string();
+                let now = *now.lock().unwrap();
+                let card = r#"{"id": 7, "sampleCount": 9000, "winRate": 0.5}"#;
+                let build = r#""archetypes": [{"key": "ap", "sampleCount": 9000, "pickRate": 0.9, "winRate": 0.5, "profiles": []}]"#;
+                let body = match path.as_str() {
+                    "/tier-list.json" => r#"{"patch_prefix": "1.1"}"#.to_string(),
+                    "/data/versions.json" => format!(r#"{{"versions": [{{"version": "1.1", "dataPath": "data/{now}", "allMatches": 9e6}}]}}"#),
+                    "/data/a/stats/all/champion-details/1.json" | "/data/b/stats/all/champion-details/1.json" => format!(
+                        r#"{{"champion": {{"stats": {{"sampleCount": 9000, "winRate": 0.5}}}}, "augments": {{"all": [{card}]}}, "builds": {{"unfiltered": {{{build}}}}}}}"#
+                    ),
+                    p if p.ends_with("/1-single-augments.json") => format!(r#"{{"builds": [{{"augmentId": 7, {build}}}]}}"#),
+                    _ => "<html>not here</html>".into(),
+                };
+                log.lock().unwrap().push(path);
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("mayhem-builds-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let big = || asked.lock().unwrap().iter().filter(|p| p.contains("champion-details")).count();
+        let open = || Data::cached_in(dir.clone(), &url, 12.);
+        let first = open().builds(1).unwrap();
+        assert_eq!((first.source.as_str(), first.list.len(), big()), ("data/a", 1, 2));
+        assert_eq!((open().builds(1).unwrap(), big()), (first.clone(), 2)); // from the summary
+        *results.lock().unwrap() = "b";
+        assert_eq!((open().builds(1).unwrap().source.as_str(), big()), ("data/a", 2)); // looked a moment ago
+        let forget = || std::fs::remove_file(dir.join(VERSIONS)).unwrap();
+        forget();
+        assert_eq!((open().builds(1).unwrap().source.as_str(), big()), ("data/b", 4));
+        *results.lock().unwrap() = "c"; // whose files are broken
+        forget();
+        assert_eq!(open().builds(1).unwrap().source, "data/b");
+        assert!(open().builds(2).is_err());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

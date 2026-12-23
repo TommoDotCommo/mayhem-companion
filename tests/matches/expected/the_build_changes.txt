@@ -1,0 +1,31 @@
+  0:00  build: AP, the most common build
+  0:00  client: PUT /lol-item-sets/v1/item-sets/1/sets
+  0:00  client: PATCH /lol-champ-select/v1/session/my-selection
+  0:04  matchup: 54.7%
+  0:06  panel: closed
+  0:20  build: AP, the most common build
+  0:20  next buy: Luden's Echo
+  0:28  cards: It's Critical A (5/12) Reroll, Quickstep A (3/12) Keep, BEES!!! A (4/12) Reroll
+  0:29  voice: Keep Quickstep, in the middle. Reroll the others.
+  0:44  picked: round 1: It's Critical
+  0:44  cards: none
+  1:50  build: crit, from your items
+  1:50  next buy: The Collector
+  1:55  voice: Both outer relics in ten seconds.
+  2:40  voice: Two relics in ten seconds.
+  2:50  next buy: Infinity Edge
+  4:25  cards: It's Critical D (9/12) Reroll, Quickstep F (12/12) Reroll, BEES!!! D (8/12) Keep
+  4:26  voice: Keep BEES!!!, on the right. Reroll the others.
+  4:32  build: AP, your choice
+  4:32  next buy: Luden's Echo
+  4:32  cards: It's Critical S (5/12) Reroll, Quickstep S+ (3/12) Keep, BEES!!! S+ (4/12) Reroll
+  4:33  voice: Keep Quickstep, in the middle. Reroll the others.
+  4:42  picked: round 2: Quickstep
+  4:42  cards: none
+  8:26  cards: Goliath S (4/12) Reroll, Omni Soul F (11/12) Reroll, Tap Dancer S+ (3/12) Keep
+  8:27  voice: Keep Tap Dancer, on the right. Reroll the others.
+  8:30  build: crit, from your items
+  8:30  cards: Goliath D (9/12) Reroll, Omni Soul S+ (3/12) Keep, Tap Dancer D (8/12) Reroll
+  8:31  voice: Keep Omni Soul, in the middle. Reroll the others.
+  8:38  picked: round 3: Tap Dancer
+  8:38  cards: none

@@ -42,10 +42,19 @@ Each card gets a badge just above it.
 
 - **What to do** comes first: **Take**, **Best so far**, **Reroll**, **Close call** or **Skip**, with the reason underneath. Each card has one reroll and a card you've seen never comes back, so rerolling anything but the best card is free. The best card is only worth rerolling if the average result is better. The app keeps track of the rerolls you've spent and the cards that are gone.
 - **Three bars** show how clearly the best card beats the next one. One bar is close to a coin flip.
-- **Tier and win rate** are for your champion, in the round you're on. Tiers run S+, S, A, B, C, D, F.
-- **Rank** is among every augment of that rarity, for your champion and round. The top 10% are green and the bottom 10% red.
+- **Tier and win rate** are for your champion and build, in the round you're on. Tiers run S+, S, A, B, C, D, F.
+- **Rank** is among every augment of that rarity, for your champion, build and round. The top 10% are green and the bottom 10% red.
 - **What it gives,** such as AP or cooldown. This only describes the card. Matching your items doesn't predict winning, so the badge doesn't judge it.
-- **Notes** point out items a card needs, possible pairs with cards you have, and cards with under 100 games behind them. **Settings → Card badges** has a short, a standard and a detailed badge.
+- **Notes** point out items a card needs, possible pairs with cards you have, cards with under 100 games behind them, and cards that would do clearly better on another build while there's still time to switch. **Settings → Card badges** has a short, a standard and a detailed badge.
+
+**Your build.** The same card can be great on one build and poor on another, so tiers, ranks and rerolls follow yours. The badge names it, as in "round 3, crit".
+
+- Before your first item, the app expects the build you imported. Failing that, it goes by your presets for the champion, then what you've usually built in your last ten matches on it, then what most people build.
+- After that it goes by the items you buy, including the parts of unfinished ones.
+- While two builds are still likely, cards are rated for the mix of both and the badge names no build.
+- To set it yourself, use the list next to **Rescan** in Live. **Work it out** goes back to automatic.
+
+This needs ARAMKit's results. If they can't be reached, or you turn off **Rate augments for your build** in **Settings → In game**, all builds count together.
 
 The bonus offer after a pentakill is recognised and doesn't use up a round. There are no win rates for it, so it gets no verdict.
 
@@ -94,7 +103,7 @@ Fights, offers and the item timeline need the app to be running during the match
 
 ## Champions, augments and patches
 
-**Champion pages** have the balance changes for ARAM and Mayhem, builds with their win rates against the champion's average, the strongest items, and the best and worst augments of each rarity for any round. Your presets for the champion are there too.
+**Champion pages** have the balance changes for ARAM and Mayhem, builds with their win rates against the champion's average, the strongest items, and the best and worst augments of each rarity, for any build and round. Hover an augment to compare builds. Your presets for the champion are there too.
 
 **Augments** is a tier list from S+ to F. Select a card to see which champions it's best and worst on, and what it might pair with. Pairs come from card descriptions and shared mechanics. They don't change win rates and don't promise the two work together.
 
@@ -106,7 +115,7 @@ Fights, offers and the item timeline need the app to be running during the match
 
 ## Lab
 
-**Planner.** Put together a champion or role, up to six items and four augments. You see the cost, the listed stats, each augment's own win rate and possible pairs, with proven builds to compare. Passives and ability scaling aren't counted, and separate win rates can't tell you how a combination does.
+**Planner.** Put together a champion or role, up to six items and four augments. You see the cost, the listed stats, each augment's own win rate with those items and possible pairs, with proven builds to compare. Passives and ability scaling aren't counted, and separate win rates can't tell you how a combination does.
 
 - **Presets** are the builds you've saved, in the list on the left. Click one to open it. **Copy code** gives you a `MAY1-` code to send to a friend, and pasting one above the list opens it.
 - **Track augments** makes the plan's cards your set, so badges, Live and the F8 panel follow them.
@@ -194,4 +203,4 @@ Each release lists the file's SHA-256, so you can check that your download is th
 - **What it reads.** The League client's local interface: champion select, item pages, your matches and your challenges. The game's local interface: level, abilities, gold, visible champions and their items, and the clock. Small parts of your screen: card titles and shard values, the minimap's relics, and the scoreboard's relic timers while Tab is held. It doesn't read game memory, press anything in the match, or show anything about enemies that the game doesn't show you.
 - **Your screen** is read in memory with Windows' own text recognition and sent nowhere. Pictures are only saved if you press **F9** in a match, turn on **Save one whenever badges appear**, or turn on **Record my matches**. The last two are off by default. Screenshots can show names and chat. Recordings rename the players, but the parts of the screen they keep can show names and chat too.
 - **Your matches** stay on your PC and are never uploaded. Accounts are saved under a scrambled key, and other players' names and results aren't kept. Fights keep the others only as a champion and a side.
-- **What it downloads.** Public statistics from arammeta.com, ARAMKit, Data Dragon and the League of Legends Wiki, card names from CommunityDragon, and app updates from GitHub. The request to ARAMKit names your current champion, and you can turn it off under **Settings → In game**.
+- **What it downloads.** Public statistics from arammeta.com, ARAMKit, Data Dragon and the League of Legends Wiki, card names from CommunityDragon, and app updates from GitHub. Requests to ARAMKit show which champion you're playing or looking up. To stop them, turn off **Rate augments for your build** under **Settings → In game**.

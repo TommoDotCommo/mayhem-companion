@@ -12,6 +12,9 @@ pub struct Offer {
     pub rerolled: Vec<u32>,
     #[serde(default)]
     pub recorded: Option<u32>,
+    /// The build the cards were rated for, as in `Build::key`.
+    #[serde(default)]
+    pub build: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -32,6 +35,9 @@ pub struct Journal {
     /// What the draft gave you, before the match.
     #[serde(default)]
     pub chance: Option<f64>,
+    /// The build you chose in Live (`Build::key`); empty = work it out.
+    #[serde(default)]
+    pub build: String,
 }
 
 impl Journal {
@@ -258,6 +264,7 @@ pub fn paths<'a>(
     dd: &HashMap<String, DdItem>,
     items: &[u32],
     picks: &[u32],
+    lean: impl Fn(&Cluster) -> usize,
 ) -> Vec<PathFit<'a>> {
     let mut paths = vec![];
     for g in &detail.clusters.groups {
@@ -266,7 +273,7 @@ pub fn paths<'a>(
             continue;
         }
         let matches = core.iter().filter(|id| items.contains(id)).count();
-        let mut score = 12 * matches;
+        let mut score = 12 * matches + lean(g);
         score += 2 * items.iter().filter(|id| !core.contains(id) && g.options.iter().any(|i| i.id == **id)).count();
         let mut links = vec![];
         for aug in picks.iter().filter_map(|id| meta.augs.get(&id.to_string())) {
@@ -326,61 +333,6 @@ pub fn situational(build: &BuildProfile, enemy: &Opposition, items: &[u32], meta
         add("Maw of Malmortius", "magic")
     }
     options
-}
-
-#[derive(Default, Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct Reference {
-    pub order: String,
-    pub win_rates: HashMap<u32, f64>,
-}
-impl Reference {
-    pub fn parse(html: &str, patch: &str) -> Option<Self> {
-        if patch.is_empty() || !html.contains(&format!("Game version: v{patch}\"")) {
-            return None;
-        }
-        let mut result = Self::default();
-        if let Some((_, tail)) = html.split_once("summary-skill-order\" aria-label=\"") {
-            let order = tail.split('"').next()?.replace("&gt;", "");
-            if order.len() == 3 && ['Q', 'W', 'E'].iter().all(|c| order.contains(*c)) {
-                result.order = order;
-            }
-        }
-        for row in html.split("augment-detail-row-link").skip(1) {
-            let Some((row, _)) = row.split_once("</a>") else { continue };
-            let id = row.split_once("/assets/augment/").and_then(|(_, s)| s.split('-').next()?.parse().ok());
-            let wr = row.split_once("row-stat stat-win\"><strong>").and_then(|(_, s)| s.split_once('%')?.0.parse::<f64>().ok());
-            if let (Some(id), Some(wr)) = (id, wr) {
-                if (0.0..=100.0).contains(&wr) {
-                    result.win_rates.insert(id, wr / 100.);
-                }
-            }
-        }
-        (!result.order.is_empty() || !result.win_rates.is_empty()).then_some(result)
-    }
-    pub fn skill_line(&self, level: u32, abilities: &serde_json::Value) -> Option<String> {
-        if self.order.is_empty() {
-            return None;
-        }
-        let order = self.order.chars().map(|c| c.to_string()).collect::<Vec<_>>();
-        let mut line = order.join(" → ");
-        let ranks: Option<Vec<_>> = order.iter().map(|k| abilities[k]["abilityLevel"].as_u64()).collect();
-        if let (Some(ranks), Some(r)) = (ranks, abilities["R"]["abilityLevel"].as_u64()) {
-            let spent = ranks.iter().sum::<u64>() + r;
-            let next = (spent + 1).max(level as u64);
-            if next <= 18 && ranks.iter().all(|n| (1..=5).contains(n)) && r <= 3 {
-                let ult = [6, 11, 16].into_iter().filter(|l| *l <= next).count() as u64;
-                let key = if r < ult {
-                    Some("R")
-                } else {
-                    order.iter().zip(ranks).find(|(_, n)| *n < 5 && *n < next.div_ceil(2)).map(|(k, _)| k.as_str())
-                };
-                if let Some(k) = key {
-                    line += &format!("  ·  Lv {next} option {k}")
-                }
-            }
-        }
-        Some(line)
-    }
 }
 
 /// Conservative inner card rectangle excludes the reroll button below the body.
@@ -498,21 +450,6 @@ mod tests {
         assert!(!on_card(705., 410., 500., 400., 20.));
     }
     #[test]
-    fn reference_requires_same_patch_and_valid_priority() {
-        let page = r#"Game version: v16.24" summary-skill-order" aria-label="Q&gt;E&gt;W" augment-detail-row-link /assets/augment/1388-x.webp row-stat stat-win"><strong>54.5%</strong></a>"#;
-        let r = Reference::parse(page, "16.24").unwrap();
-        assert_eq!(r.order, "QEW");
-        assert_eq!(r.win_rates[&1388], 0.545);
-        assert!(Reference::parse(page, "16.2").is_none());
-        assert!(Reference::parse("missing", "16.24").is_none());
-        let mut abilities =
-            json!({"Q":{"abilityLevel":3},"W":{"abilityLevel":1},"E":{"abilityLevel":1},"R":{"abilityLevel":0}});
-        assert!(r.skill_line(5, &abilities).unwrap().ends_with("option R"));
-        abilities["R"]["abilityLevel"] = json!(1);
-        assert!(r.skill_line(6, &abilities).unwrap().ends_with("option Q"));
-        assert_eq!(r.skill_line(6, &json!({})).unwrap(), "Q → E → W");
-    }
-    #[test]
     fn resistance_tie_break_and_build_fit() {
         let meta: Meta = serde_json::from_value(json!({"champs":{"1":{"comp":{"magic":80,"phys":20,"sustain":3}}}})).unwrap();
         let dd = serde_json::from_value(json!({"5":{"stats":{"FlatSpellBlockMod":50}}})).unwrap();
@@ -535,7 +472,7 @@ mod tests {
         let dd = serde_json::from_value(json!({"2":{"gold":{"total":2800},"stats":{"FlatMagicDamageMod":90}}})).unwrap();
         let mut j = Journal::default();
         let selected = |items: &[u32], j: &Journal| {
-            paths(&detail, &meta, &dd, items, &j.picked().collect::<Vec<_>>())[0].group.name_en.clone()
+            paths(&detail, &meta, &dd, items, &j.picked().collect::<Vec<_>>(), |_| 0)[0].group.name_en.clone()
         };
         assert_eq!(selected(&[], &j), "AD");
         j.close(Offer { choices: vec![(1, "A".into())], picked: Some(1), ..Default::default() });

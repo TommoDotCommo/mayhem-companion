@@ -1,10 +1,13 @@
 //! Statistics for the made-up matches. Champions, cards and items are real; every number is
 //! invented, and the same on every run.
+use super::{Builds, Source};
 use serde_json::{json, Map, Value};
 
 pub const ANNIE: u32 = 1;
 pub const GAREN: u32 = 86;
 pub const WUKONG: u32 = 62;
+/// The one with results for more than one build.
+pub const KAISA: u32 = 145;
 
 /// Id, name, the game's own name for it, and what it brings: physical, magic, front, poke, healing.
 pub const CHAMPIONS: [(u32, &str, &str, [f64; 5]); 12] = [
@@ -16,7 +19,7 @@ pub const CHAMPIONS: [(u32, &str, &str, [f64; 5]); 12] = [
     (GAREN, "Garen", "Garen", [1500., 30., 2.6, 0., 0.9]),
     (51, "Caitlyn", "Caitlyn", [1900., 60., 0., 2.5, 0.]),
     (44, "Taric", "Taric", [300., 600., 2.7, 0., 2.8]),
-    (145, "Kai'Sa", "Kaisa", [1400., 700., 0., 1.1, 0.]),
+    (KAISA, "Kai'Sa", "Kaisa", [1400., 700., 0., 1.1, 0.]),
     (90, "Malzahar", "Malzahar", [40., 1800., 0., 1.2, 0.]),
     (WUKONG, "Wukong", "MonkeyKing", [1600., 80., 2.2, 0., 0.6]),
     (22, "Ashe", "Ashe", [1500., 80., 0., 2.2, 0.]),
@@ -62,7 +65,7 @@ pub const CARDS: [(u32, &str, &str, &str); 36] = [
     (1105, "kSilver", "Homeguard", "Heimwacht"),
 ];
 
-pub const ITEMS: [(u32, &str, u32, &[&str], &[&str], f64); 12] = [
+pub const ITEMS: [(u32, &str, u32, &[&str], &[&str], f64); 15] = [
     (6655, "Luden's Echo", 2750, &["3802", "1026"], &["SpellDamage", "Mana"], 100.),
     (3020, "Sorcerer's Shoes", 1100, &["1001"], &["Boots", "MagicPenetration"], 0.),
     (4645, "Shadowflame", 3200, &["1058", "1026"], &["SpellDamage"], 110.),
@@ -75,9 +78,14 @@ pub const ITEMS: [(u32, &str, u32, &[&str], &[&str], f64); 12] = [
     (2420, "Seeker's Armguard", 1600, &["1052", "1052"], &["Armor", "SpellDamage"], 40.),
     (1001, "Boots", 300, &[], &["Boots"], 0.),
     (1027, "Sapphire Crystal", 300, &[], &["Mana"], 0.),
+    (6676, "The Collector", 3000, &["3134"], &["Damage", "CriticalStrike"], 0.),
+    (3031, "Infinity Edge", 3500, &[], &["Damage", "CriticalStrike"], 0.),
+    (3134, "Serrated Dirk", 1000, &[], &["Damage"], 0.),
 ];
 /// What everyone buys, in order.
 pub const BUILD: [u32; 5] = [6655, 3020, 4645, 3089, 3157];
+/// Kai'Sa's other build.
+pub const CRIT: [u32; 2] = [6676, 3031];
 
 /// A number from 0 to 1 that only depends on what it's for.
 pub fn made_up(a: u32, b: u32) -> f64 {
@@ -126,10 +134,34 @@ fn champion(id: u32) -> Value {
     };
     let of = |rarity: &str| CARDS.iter().filter(|c| c.1 == rarity).map(|c| stat(c.0)).collect::<Vec<_>>();
     let item = |id: &u32| json!({"id": id});
+    let mut pages = vec![json!({"name_en": "AP burst", "core": BUILD[..1].iter().chain(&BUILD[2..3]).map(item).collect::<Vec<_>>(),
+        "completion": BUILD.iter().map(item).collect::<Vec<_>>(), "g": 9_000, "wr": 0.52})];
+    if id == KAISA {
+        pages.push(json!({"name_en": "Crit", "core": CRIT.iter().map(item).collect::<Vec<_>>(), "g": 3_000, "wr": 0.5}));
+    }
     json!({"top": {"kPrismatic": of("kPrismatic"), "kGold": of("kGold"), "kSilver": of("kSilver")},
-        "spells": {"top": [{"name_en": "Flash + Ghost", "items": [{"id": 4}, {"id": 6}]}]},
-        "itemClusters": {"groups": [{"name_en": "AP burst", "core": BUILD[..1].iter().chain(&BUILD[2..3]).map(item).collect::<Vec<_>>(),
-            "completion": BUILD.iter().map(item).collect::<Vec<_>>(), "g": 9_000, "wr": 0.52}]}})
+        "spells": {"top": [{"name_en": "Flash + Ghost", "items": [{"id": 4}, {"id": 6}]}]}, "itemClusters": {"groups": pages}})
+}
+
+/// Results for each build, boiled down from files like ARAMKit's. Most cards do something else on
+/// one build than on another. `list`: a build's name, share and core.
+pub fn builds(id: u32, cards: &[u32], list: &[(&str, f64, &[u32])]) -> Value {
+    let wr = |card: u32, build: usize| 0.44 + 0.12 * made_up(id + 1000 * (build as u32 + 1), card);
+    let build = |(key, share, items): &(&str, f64, &[u32]), wr: f64, games: f64| {
+        let core: Vec<_> = items.iter().map(|id| json!({"id": id})).collect();
+        json!({"key": key, "sampleCount": games, "pickRate": share, "winRate": wr, "profiles": [{"sampleCount": games, "itemSet": core}]})
+    };
+    let whole = |card: u32| list.iter().enumerate().map(|(i, b)| b.1 * wr(card, i)).sum::<f64>() / list.iter().map(|b| b.1).sum::<f64>();
+    let all = |n: f64| cards.iter().map(|c| json!({"id": c, "sampleCount": n, "winRate": whole(*c)})).collect::<Vec<_>>();
+    let stages: Map<_, _> = (1..=4).map(|n| (n.to_string(), all(50_000.).into())).collect();
+    let main: Vec<_> = list.iter().enumerate().map(|(i, b)| build(b, 0.5 - 0.01 * i as f64, 1e6 * b.1)).collect();
+    let champion = json!({"champion": {"stats": {"sampleCount": 1e6, "winRate": 0.5}}, "skills": [{"order": "Q>E>W", "sampleCount": 1e5}],
+        "augments": {"all": all(200_000.), "stages": stages}, "builds": {"unfiltered": {"archetypes": main}}});
+    let with = |c: u32| json!({"augmentId": c, "archetypes": list.iter().enumerate().map(|(i, b)| build(b, wr(c, i), 1e5 * b.1)).collect::<Vec<_>>()});
+    let by_card = json!({"builds": cards.iter().map(|c| with(*c)).collect::<Vec<_>>()});
+    let source = Source { path: "data/made-up".into(), patch: "1.1".into() };
+    let kit = Builds::parse(&source, champion.to_string().as_bytes(), by_card.to_string().as_bytes()).unwrap();
+    serde_json::to_value(kit).unwrap()
 }
 
 fn item_file() -> Value {
@@ -147,10 +179,13 @@ fn german() -> Value {
 
 /// Everything the app would otherwise download, by its name in the data folder.
 pub fn files() -> Vec<(String, Value)> {
+    let kaisa = builds(KAISA, &CARDS.map(|c| c.0), &[("ap", 0.65, &[BUILD[0], BUILD[2]]), ("crit", 0.25, &CRIT)]);
     let mut out = vec![
         ("cache/tier-list.json".to_string(), tier_list()),
         ("cache/ddragon-items-1.1.1.json".into(), item_file()),
         ("cache/cards-de_de.json".into(), german()),
+        ("cache/aramkit-versions.json".into(), json!({"versions": [{"version": "1.1", "dataPath": "data/made-up", "allMatches": 9e6}]})),
+        (format!("cache/builds_{KAISA}.json"), kaisa),
     ];
     out.extend(CHAMPIONS.iter().map(|c| (format!("cache/champions_{}.json", c.0), champion(c.0))));
     out

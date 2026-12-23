@@ -39,7 +39,7 @@ Save them as WebP in `docs/pictures`.
 | --- | --- |
 | `--demo <Champion> [round]` | a pretend champion select |
 | `--scan <Champion>` | one look at the screen, logged |
-| `--render <in.png> <out.png> <Champion> [round]` | draws the badges onto a screenshot |
+| `--render <in.png> <out.png> <Champion> [round] [build=crit]` | draws the badges onto a screenshot |
 | `--replay <file.rec>` | runs the real app over a recorded match, in a folder of its own and faster than real time, then lists every decision that differs in a `.txt` beside it |
 | `--balance` | logs the balance changes |
 

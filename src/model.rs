@@ -416,6 +416,8 @@ pub struct AugRating {
     pub global: bool,
     /// Rated with help from the other champions (see `prior`).
     pub informed: bool,
+    /// Standard error overall, then of each round, where it's known (see `builds`).
+    pub errors: Vec<f64>,
 }
 
 impl AugRating {
@@ -430,6 +432,9 @@ impl AugRating {
     /// Standard error of that rating; `smoothing` = games it was pulled toward the average with.
     pub fn error(&self, round: Option<u32>, smoothing: f64) -> f64 {
         let (r, at) = self.at_round(round);
+        if let Some(e) = self.errors.get(at.unwrap_or(0) as usize) {
+            return *e;
+        }
         if !self.informed {
             return crate::draft::error(r.games, smoothing);
         }
@@ -455,7 +460,7 @@ pub fn rate(a: &AugStat, base: f64, prior: Option<&(f64, [f64; 4])>, cfg: &Confi
             Some(s) => rating(s.wr - s.lift, (s.lift * s.g + delta * k) / (s.g + k), s.g),
             None => Rating { games: 0.0, ..overall },
         };
-        return AugRating { overall, rounds: a.slots.iter().map(round).collect(), global: false, informed: false };
+        return AugRating { overall, rounds: a.slots.iter().map(round).collect(), global: false, informed: false, errors: vec![] };
     };
     let own = Own::of(a);
     let delta = (own.lift * own.games + expected * OWN_GAMES) / (own.games + OWN_GAMES);
@@ -467,7 +472,7 @@ pub fn rate(a: &AugStat, base: f64, prior: Option<&(f64, [f64; 4])>, cfg: &Confi
             _ => rating(base, toward, 0.),
         }
     });
-    AugRating { overall, rounds: rounds.collect(), global: false, informed: true }
+    AugRating { overall, rounds: rounds.collect(), global: false, informed: true, errors: vec![] }
 }
 
 /// Rate every augment for a champion.
@@ -484,7 +489,7 @@ pub fn champ_ratings(meta: &Meta, detail: &ChampDetail, cid: u32, cfg: &Config) 
             continue;
         }
         let r = global_aug_rating(a, cfg);
-        out.insert(id, AugRating { overall: r, rounds: vec![], global: true, informed: false });
+        out.insert(id, AugRating { overall: r, rounds: vec![], global: true, informed: false, errors: vec![] });
     }
     out
 }

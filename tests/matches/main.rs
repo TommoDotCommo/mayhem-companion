@@ -8,8 +8,10 @@
 mod scene;
 mod stats;
 
+use mayhem_companion::builds::{Builds, Source};
 use mayhem_companion::tape::Entry;
 use scene::{Game, Scene};
+use serde_json::json;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -324,4 +326,27 @@ fn the_window_changes() {
     small.take(258., 0);
     s.add(small, 240.);
     check!(the_window_changes, s, &[(302, 9999)]);
+}
+
+/// Cards follow the build: what most people play, then the items, then a choice made in the window.
+#[test]
+fn the_build_changes() {
+    let ours = [stats::KAISA, 32, 222, 99, 40];
+    let theirs = [stats::GAREN, 51, 44, 22, stats::WUKONG];
+    let buys = vec![(90., 3134), (150., stats::CRIT[0]), (400., stats::CRIT[1])];
+    let game = Game { ours, theirs, buys, to: 640., ..Default::default() };
+    let pick = |key: &str| Entry::Ui(json!({ "PickBuild": key }));
+    let same = ["It's Critical", "Quickstep", "BEES!!!"];
+    let mut s = Scene::new(WQHD);
+    s.start(0., &game, "en_US");
+    s.offer(8., same);
+    s.take(24., 0);
+    s.offer(245., same); // rated again with an item bought, and once more with a choice made
+    s.on(252., pick("ap"));
+    s.take(262., 1);
+    s.offer(486., ["Goliath", "Omni Soul", "Tap Dancer"]);
+    s.on(490., pick(""));
+    s.take(498., 2);
+    s.end(641.);
+    check!(the_build_changes, s, &[(662, 9999)]);
 }

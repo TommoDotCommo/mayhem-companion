@@ -1182,6 +1182,16 @@ pub fn anvil_rarity(hits: &[Hit], mut read: impl FnMut(i32, i32, i32, i32) -> Ve
 pub fn make_badges(hits: &[Hit], meta: &Meta, ctl: &crate::state::ScanCtl) -> Vec<Badge> {
     let round = ctl.round();
     let taken: Vec<_> = ctl.journal.picked().collect();
+    let tag = ctl.playing.as_ref().map(|p| p.tag().to_string()).unwrap_or_default();
+    // cards worth changing the build for, while it's early enough to
+    let mut elsewhere = HashMap::new();
+    if let (Some(kit), Some(p)) = (&ctl.kit, ctl.playing.as_ref().filter(|p| p.bought < 2)) {
+        let ids: Vec<u32> = hits.iter().map(|h| h.id).collect();
+        let base = meta.champs.get(&ctl.champion.to_string()).map_or(kit.wr, |c| c.wr);
+        for (i, build, gain) in kit.better_elsewhere(&ids, p) {
+            elsewhere.insert(ids[i], format!("Stronger with {}, {:.1}%", crate::builds::name(&kit.list[build].key), (base + gain) * 100.));
+        }
+    }
 
     hits.iter()
         .map(|h| {
@@ -1204,6 +1214,7 @@ pub fn make_badges(hits: &[Hit], meta: &Meta, ctl: &crate::state::ScanCtl) -> Ve
                     rank: Some((place as u32, hits.len() as u32)),
                     kinds: vec![],
                     note,
+                    build: String::new(),
                 };
             }
             let info = meta.augs.get(&h.id.to_string());
@@ -1224,11 +1235,11 @@ pub fn make_badges(hits: &[Hit], meta: &Meta, ctl: &crate::state::ScanCtl) -> Ve
                 let next = crate::combos::progress(&ctl.goal, &taken).0 + 1;
                 notes.insert(0, format!("My set → {next}/{}", ctl.goal.len()));
             }
+            if let Some(note) = elsewhere.remove(&h.id) {
+                notes.insert(0, note);
+            }
             if let Some(n) = ctl.stars.get(&h.id) {
                 notes.push(format!("★ {n}/5"));
-            }
-            if let Some(wr) = ctl.reference.win_rates.get(&h.id) {
-                notes.push(format!("ARAMKit all {:.1}%", wr * 100.));
             }
             if rating.is_some() {
                 let min = ctl.settings.as_ref().map_or(100, |cfg| cfg.min_sample.max(100));
@@ -1254,9 +1265,15 @@ pub fn make_badges(hits: &[Hit], meta: &Meta, ctl: &crate::state::ScanCtl) -> Ve
                 global,
                 rank,
                 kinds,
+                build: if rating.is_some() && !global { tag.clone() } else { String::new() },
             }
         })
         .collect()
+}
+
+/// Everything on a badge that can change under the same cards.
+fn shows(b: &Badge) -> impl PartialEq + '_ {
+    (b.tier, b.round, b.rank, (b.wr * 1000.).round() as i64, &b.build, &b.note, &b.kinds, &b.verdict)
 }
 
 /// Say what to do with each card. `used` = cards whose reroll is spent, `gone` = cards rerolled
@@ -1650,8 +1667,8 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, clock: RelicRef, over
                         let s = shared.read().unwrap();
                         s.cards
                             .iter()
-                            .map(|b| (b.tier, b.round, &b.note, &b.kinds, &b.verdict))
-                            .ne(badges.iter().map(|b| (b.tier, b.round, &b.note, &b.kinds, &b.verdict)))
+                            .map(shows)
+                            .ne(badges.iter().map(shows))
                     };
                     if changed {
                         if key != shown {
@@ -1666,17 +1683,18 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, clock: RelicRef, over
                                     offer.rerolled.push(*id);
                                 }
                             }
-                            offer.choices = badges
-                                .iter()
-                                .map(|b| {
-                                    let mut label = b.tier.label().to_owned();
-                                    if let Some((r, total)) = b.rank {
-                                        label += &format!(" {r}/{total}");
-                                    }
-                                    (b.aug_id, label)
-                                })
-                                .collect();
                         }
+                        offer.build = ctl.lock().unwrap().playing.as_ref().filter(|p| p.clear()).map(|p| p.key.clone()).unwrap_or_default();
+                        offer.choices = badges
+                            .iter()
+                            .map(|b| {
+                                let mut label = b.tier.label().to_owned();
+                                if let Some((r, total)) = b.rank {
+                                    label += &format!(" {r}/{total}");
+                                }
+                                (b.aug_id, label)
+                            })
+                            .collect();
                         if crate::diagnostics::enabled() {
                             let champ = shared.read().unwrap().game.as_ref().and_then(|g| g.champ);
                             scanner.diagnostic(if shown.is_empty() { "opened" } else { "changed" }, full, &badges, &ctl, champ);
@@ -1797,7 +1815,7 @@ fn verdicts_skip_seen_cards_shards_and_bonus_screens() {
     for (id, delta) in [(1, 0.01), (2, -0.01), (3, -0.02), (4, 0.05), (5, -0.04), (3170, 0.03), (3171, 0.0)] {
         let a = meta.augs.entry(id.to_string()).or_default();
         (a.name_en, a.rarity) = (format!("Card {id}"), "kGold".into());
-        ratings.insert(id, AugRating { overall: Rating { tier: Tier::B, wr: 0.5, delta, games: 1e6 }, rounds: vec![], global: false, informed: false });
+        ratings.insert(id, AugRating { overall: Rating { tier: Tier::B, wr: 0.5, delta, games: 1e6 }, rounds: vec![], global: false, informed: false, errors: vec![] });
     }
     ctl.ratings = std::sync::Arc::new(ratings);
     let run = |ctl: &crate::state::ScanCtl, ids: &[u32], used: &[bool]| {

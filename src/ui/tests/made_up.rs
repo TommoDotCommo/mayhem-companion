@@ -1,6 +1,7 @@
 //! Data for the window's tests: enough champions and cards to fill every page, and a few accounts,
 //! some of them odd. Names are real where it matters how long they are; every number is invented.
 use crate::advisor::Offer;
+use crate::builds::{Builds, Source};
 use crate::challenges::{Challenge, Snapshot, Title};
 use crate::fights::{Fallen, Kill, Log, Mine, Player, Seen};
 use crate::history::MatchRecord;
@@ -167,7 +168,7 @@ fn matches(n: usize, odd: bool) -> Vec<MatchRecord> {
                 let took = choices[below(50 + round, 3)].0;
                 augments.push(took);
                 let rerolled = (0..below(60 + round, 3)).map(|k| of[at + 1 + k * 2].0).collect();
-                offers.push(Offer { round, choices, picked: (r(70 + round) > 0.1).then_some(took), rerolled, recorded: Some(took) });
+                offers.push(Offer { round, choices, picked: (r(70 + round) > 0.1).then_some(took), rerolled, recorded: Some(took), build: ["ap", "", "on_hit"][i as usize % 3].into() });
             }
             let build: Vec<_> = stats::BUILD.iter().copied().take(2 + below(3, 4)).collect();
             let inventory = (0..=build.len()).map(|k| (60 + 200 * k as u32, build[..k].to_vec())).collect();
@@ -298,9 +299,14 @@ pub fn write(home: &Path) {
     }
     put("cache/tier-list.json", &tier_list());
     let mut all = Map::new();
+    let deck: Vec<u32> = cards().iter().map(|c| c.0).collect();
     for (id, _) in champions() {
         let v = champion(id);
         put(&format!("cache/champions_{id}.json"), &v);
+        // some with several builds, some that everybody plays the same way
+        let list: [(&str, f64, &[u32]); 4] = [("ap", 0.6, &[6655, 4645]), ("bruiser", 0.2, &[3157, 3089]), ("on_hit", 0.08, &[6676, 4645]), ("lethality", 0.02, &[6676])];
+        let few = if id % 4 == 3 { 1 } else { 4 };
+        put(&format!("cache/builds_{id}.json"), &stats::builds(id, &deck, &list[..few]));
         all.insert(id.to_string(), v["top"].clone());
     }
     put("cache/augment-stats.json", &all.into());
