@@ -18,6 +18,7 @@ use std::time::Duration;
 mod look;
 mod made_up;
 mod paint;
+mod shots;
 
 const ANNIE: u32 = 1;
 /// The smallest the window can be, how it opens, and maximised on a big screen; then two with larger text.
@@ -232,7 +233,7 @@ fn in_game(app: &mut App) {
         ],
     };
     let offer = |round, ids: [u32; 3], picked| Offer { round, choices: ids.map(|id| (id, "A 12/71".to_string())).into(), picked, ..Default::default() };
-    s.scan_health = ScanHealth { start: 1., summary: "3 cards".into(), offers: vec![offer(1, [1027, 1048, 4_020], Some(1048)), offer(2, [1029, 1036, 3086], None)], ..Default::default() };
+    s.scan_health = ScanHealth { start: 1., summary: "Windows OCR \u{b7} 2560\u{d7}1440 \u{b7} 3 cards \u{b7} 8 ms".into(), offers: vec![offer(1, [1027, 1048, 4_020], Some(1048)), offer(2, [1029, 1036, 3086], None)], ..Default::default() };
 }
 
 fn loading_screen(app: &mut App) {

@@ -598,7 +598,8 @@ fn report(
     let (label, delta, color) = match dpm.zip(game.prior_dpm(all)) {
         Some((now, (n, avg))) => {
             let title = if n == 1 { "Against your last game".into() } else { format!("Against your last {n}") };
-            (title, format!("{:+.0} a minute", now - avg), if now >= avg { GOOD } else { BAD })
+            let sign = if now >= avg { "+" } else { "\u{2212}" };
+            (title, format!("{sign}{} a minute", crate::facts::thousands((now - avg).abs().round() as u64)), if now >= avg { GOOD } else { BAD })
         }
         None => ("Against your average".into(), "First game".into(), DIM),
     };
@@ -607,7 +608,7 @@ fn report(
     for (frac, title, value, ink) in [
         (0., "K / D / A", format!("{} / {} / {}", game.kills, game.deaths, game.assists), TEXT),
         (0.24, "Damage", crate::facts::thousands(game.damage), TEXT),
-        (0.45, "Damage a minute", dpm.map(|v| format!("{v:.0}")).unwrap_or_else(|| "Unknown".into()), TEXT),
+        (0.45, "Damage a minute", dpm.map(|v| crate::facts::thousands(v.round() as u64)).unwrap_or_else(|| "Unknown".into()), TEXT),
         (0.68, label.as_str(), delta, color),
     ] {
         let at = pos2(r.left() + 14. + r.width() * frac, r.top() + 10.);

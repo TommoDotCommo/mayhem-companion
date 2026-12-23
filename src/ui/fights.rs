@@ -52,12 +52,16 @@ fn timeline(ui: &mut Ui, fights: &[Fight], log: &Log, end: f32) {
     }
 }
 
-fn row(ui: &mut Ui, title: &str, right: (&str, Color32), notes: &[String], tex: Option<Option<egui::TextureId>>) {
+fn row(ui: &mut Ui, title: &str, right: (&str, Color32), notes: &[String], art: Option<(Option<egui::TextureId>, bool)>) {
     egui::Frame::none().fill(PANEL).rounding(9.).inner_margin(Margin::symmetric(14., 10.)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal_top(|ui| {
-            if let Some(tex) = tex {
-                icon(ui, tex, 38., 7.);
+            if let Some((tex, turret)) = art {
+                let tile = icon(ui, tex, 38., 7.).rect;
+                if turret {
+                    // the same mark as on the timeline
+                    ui.painter().rect_filled(Rect::from_center_size(tile.center(), vec2(12., 12.)), 2., BAD);
+                }
                 ui.add_space(4.);
             }
             ui.vertical(|ui| {
@@ -84,7 +88,7 @@ fn death_row(ui: &mut Ui, images: &mut Images, log: &Log, meta: Option<&Meta>, d
     if notes.is_empty() {
         notes.push("The app wasn't running at the time, so there are no details".into());
     }
-    row(ui, &d.title(name), (&clock(d.t), DIM), &notes, Some(tex));
+    row(ui, &d.title(name), (&clock(d.t), DIM), &notes, Some((tex, d.killer.is_none())));
 }
 
 pub(super) fn review(ui: &mut Ui, images: &mut Images, log: &Log, secs: u64, meta: Option<&Meta>) {

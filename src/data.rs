@@ -298,7 +298,7 @@ impl Data {
         priors
     }
 
-    fn build_priors(&self) -> Result<(), String> {
+    pub fn build_priors(&self) -> Result<(), String> {
         let keep = self.aug_stats_cached().is_some(); // else it's only needed for this
         let built = self.aug_stats().map(|s| Arc::new(Priors::build(&s)));
         if !keep {

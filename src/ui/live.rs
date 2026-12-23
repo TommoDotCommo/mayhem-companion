@@ -96,7 +96,8 @@ impl App {
             card(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label("Cards show up here with a verdict as soon as an offer opens.");
-                if !health.summary.is_empty() {
+                // how the reading went is in Troubleshooting; here only what's in the way
+                if !health.summary.is_empty() && !health.summary.contains('\u{b7}') {
                     ui.label(RichText::new(&health.summary).font(reg(12.5)).color(DIM));
                 }
             });
@@ -108,9 +109,6 @@ impl App {
                     self.offer_card(ui, meta, b, height);
                 }
             });
-            if !health.summary.is_empty() {
-                ui.label(RichText::new(&health.summary).font(reg(12.5)).color(FAINT));
-            }
         }
         self.party(ui, meta);
         self.teams(ui, meta, teams.as_ref(), matchup.as_ref());

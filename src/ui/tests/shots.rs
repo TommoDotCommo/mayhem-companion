@@ -1,0 +1,210 @@
+//! The pictures in the README: this PC's cached statistics and icons (only read), and invented
+//! matches. Run it by hand, with `MAYHEM_REAL` as the app's data folder and `MAYHEM_PICTURES`:
+//! `<the test exe> pictures_for_the_readme --ignored`. `offer.png` still needs its badges:
+//! `mayhem-companion --render offer.png out.png "Miss Fortune" 3`.
+use super::*;
+use crate::history::MatchRecord;
+use crate::model::Meta;
+use crate::scan::{judge_badges, make_badges, Hit};
+use crate::state::ScanCtl;
+
+const HER: u32 = 21; // Miss Fortune
+const OFTEN: [u32; 9] = [HER, 99, 54, 222, 89, 63, 145, 25, 111];
+const SIZE: (f32, f32, f32) = (1280., 800., 1.5);
+
+fn copy(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for f in std::fs::read_dir(from).unwrap().flatten().filter(|f| f.path().is_file()) {
+        std::fs::copy(f.path(), to.join(f.file_name())).unwrap();
+    }
+}
+
+fn control(data: &Data, meta: &Meta, champion: u32, round: u32) -> ScanCtl {
+    let detail = data.champ(champion).expect("open this champion's page in the app once");
+    let ratings = Arc::new(champ_ratings(meta, &detail, champion, &Config::default()));
+    let mut c = ScanCtl { max_round: 4, champion, ratings, ..Default::default() };
+    c.journal.picks = round - 1;
+    c
+}
+
+fn offered(meta: &Meta, c: &ScanCtl, cards: &[u32]) -> Vec<Badge> {
+    let hits: Vec<_> = cards.iter().enumerate().map(|(i, id)| Hit { id: *id, x: 400. * i as f32, y: 0., w: 200., h: 20. }).collect();
+    let mut badges = make_badges(&hits, meta, c);
+    judge_badges(&mut badges, meta, c, &[], &[]);
+    badges
+}
+
+fn matches(data: &Data, meta: &Meta) -> Vec<MatchRecord> {
+    let mut dice = Dice(4);
+    let now = crate::collection::now_ms();
+    (0..46u64)
+        .map(|i| {
+            let champion = OFTEN[(dice.below(OFTEN.len()) * dice.below(OFTEN.len())) / OFTEN.len()];
+            let detail = data.champ(champion).unwrap();
+            let mut offers = vec![];
+            for round in 1..=4 {
+                let c = control(data, meta, champion, round);
+                let of = &detail.top[["kPrismatic", "kGold", "kSilver"][dice.below(3)]];
+                let from = dice.below(of.len() / 2);
+                let ids = [0, 1, 2].map(|k| of[(from + k * (3 + dice.below(4))) % of.len()].id);
+                let badges = offered(meta, &c, &ids);
+                let best = badges.iter().min_by_key(|b| b.rank.map_or(99, |r| r.0)).unwrap().aug_id;
+                let took = if dice.next() < 0.8 { best } else { ids[dice.below(3)] };
+                let place = |b: &Badge| b.rank.map_or(b.tier.label().into(), |r| format!("{} {}/{}", b.tier.label(), r.0, r.1));
+                let choices = badges.iter().map(|b| (b.aug_id, place(b))).collect();
+                offers.push(Offer { round, choices, picked: Some(took), recorded: Some(took), rerolled: vec![of[(from + 2) % of.len()].id] });
+            }
+            let build = &detail.clusters.groups[0];
+            let mut items: Vec<u32> = build.core.iter().chain(&build.completion).map(|x| x.id).collect();
+            let mut seen = vec![];
+            items.retain(|x| !seen.contains(x) && { seen.push(*x); true });
+            items.truncate(4 + dice.below(3));
+            let win = dice.next() < 0.6;
+            let minutes = 13. + 9. * dice.next();
+            MatchRecord {
+                game_id: 5_000 - i,
+                champion,
+                patch: meta.patch_prefix.clone(),
+                // a few in a row every evening or so
+                created_ms: now - 2_400_000 - 3_600_000 * (i / 4 * 26 + i % 4),
+                duration_secs: (minutes * 60.) as u64,
+                win,
+                kills: 4 + dice.below(if win { 16 } else { 10 }) as u64,
+                deaths: 4 + dice.below(if win { 6 } else { 10 }) as u64,
+                assists: 12 + dice.below(22) as u64,
+                damage: (minutes * (1_300. + 1_500. * dice.next())) as u64,
+                inventory: (0..=items.len()).map(|k| (70 + 170 * k as u32, items[..k].to_vec())).collect(),
+                suggested_core: build.core.iter().map(|x| x.id).collect(),
+                items,
+                augments: offers.iter().filter_map(|o| o.picked).collect(),
+                goal: vec![],
+                offers,
+                challenge_gains: vec![],
+                chance: Some(0.42 + 0.16 * dice.next()),
+            }
+        })
+        .collect()
+}
+
+fn playing(app: &mut App, cards: &[u32]) {
+    let meta = app.data.meta().unwrap();
+    let mut c = control(&app.data, &meta, HER, 3);
+    let detail = app.data.champ(HER).unwrap();
+    for (round, id) in [(1, detail.top["kSilver"][1].id), (2, detail.top["kGold"][3].id)] {
+        let b = &offered(&meta, &control(&app.data, &meta, HER, round), &[id])[0];
+        let label = b.rank.map_or(String::new(), |r| format!("{} {}/{}", b.tier.label(), r.0, r.1));
+        c.journal.offers.push(Offer { round, choices: vec![(id, label)], picked: Some(id), ..Default::default() });
+    }
+    let row = |champ, me, level, gold, dead, score| Row { champ, me, level, gold, dead, score };
+    let mut s = app.shared.write().unwrap();
+    (s.client, s.mayhem, s.phase, s.last_champ) = (Client::Connected, Some(true), "InProgress".into(), Some(HER));
+    s.game = Some(GameState {
+        champ: Some(HER),
+        level: 12,
+        round: 3,
+        next_up: "Augment 3 is next".into(),
+        build: vec!["AP".into()],
+        advice: vec![("Next buy".into(), "Liandry's Torment \u{b7} 3,000 gold, buy now".into())],
+        ..Default::default()
+    });
+    s.cards = offered(&meta, &c, cards);
+    let ours = vec![
+        row(HER, true, 12, 9_850, None, [11, 5, 14]),
+        row(54, false, 12, 8_700, None, [4, 7, 21]),
+        row(99, false, 11, 8_200, None, [8, 6, 13]),
+        row(222, false, 11, 7_900, Some(6), [9, 7, 9]),
+        row(89, false, 11, 6_350, None, [2, 8, 24]),
+    ];
+    let theirs = vec![
+        row(145, false, 12, 9_100, None, [10, 7, 8]),
+        row(63, false, 12, 8_400, Some(21), [7, 8, 12]),
+        row(157, false, 11, 7_600, Some(18), [8, 9, 5]),
+        row(25, false, 11, 6_800, Some(14), [3, 7, 17]),
+        row(111, false, 11, 6_500, None, [2, 6, 15]),
+    ];
+    let ids = |r: &[Row]| r.iter().map(|r| r.champ).collect::<Vec<_>>();
+    s.matchup = Some(crate::matchup::build(&meta, &ids(&ours), &ids(&theirs), Some(true)));
+    let call = Call { push: true, down: 3, back: 14, target: Some("inhibitor turret".into()) };
+    s.board = Some(Board { rows: [ours, theirs], inhibitors: vec![(false, 151)], call: Some(call) });
+    s.scan_health = ScanHealth { start: 1., summary: "3 cards".into(), offers: c.journal.offers.clone(), ..Default::default() };
+}
+
+/// Three cards over the app's own artwork, laid out like the game's, for the real scanner to read.
+fn offer(meta: &Meta, cards: &[u32], path: &std::path::Path) {
+    let ctx = egui::Context::default();
+    setup(&ctx);
+    let (mut canvas, mut images, mut art, mut time) = (paint::Canvas::default(), Images::new(), None, 0.);
+    let (size, pitch) = (vec2(1_600., 800.), 480.);
+    loop {
+        time += 0.1;
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0., 0.), size)), time: Some(time), ..Default::default() };
+        let out = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
+                let tex = texture(ctx, &mut art, "art", include_bytes!("../../../assets/bridge.png"));
+                let all = ui.max_rect();
+                let part = Rect::from_min_max(pos2(0.33, 0.), pos2(1., 1.));
+                egui::Image::new(egui::load::SizedTexture::new(tex, all.size())).uv(part).paint_at(ui, all);
+                ui.painter().rect_filled(all, 0., Color32::from_black_alpha(120));
+                for (i, id) in cards.iter().enumerate() {
+                    let info = &meta.augs[&id.to_string()];
+                    let r = Rect::from_center_size(pos2(800. + pitch * (i as f32 - 1.), 525.), vec2(pitch * 0.88, 600.));
+                    card_frame(ui, r, 34., RARITIES.iter().position(|x| x.0 == info.rarity), CARD, 4.);
+                    let icon = images.get(ctx, &meta.aug_icon(*id).unwrap_or_default());
+                    paint_icon(ui, Rect::from_center_size(pos2(r.center().x, r.top() + 165.), vec2(150., 150.)), icon, 0.);
+                    text_at(ui, pos2(r.center().x, r.top() + 0.685 * pitch + 14.), Align2::CENTER_CENTER, &info.name_en, heavy(32.), TEXT);
+                }
+            });
+        });
+        canvas.update(&out.textures_delta);
+        if time > 1. && !images.busy() {
+            let shapes = ctx.tessellate(out.shapes, 1.);
+            return canvas.draw(&shapes, size, 1.).save(path).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+#[ignore = "needs the app's own data folder"]
+fn pictures_for_the_readme() {
+    let real = PathBuf::from(std::env::var_os("MAYHEM_REAL").expect("MAYHEM_REAL"));
+    let out = pictures().expect("MAYHEM_PICTURES");
+    for part in ["cache", "img"] {
+        copy(&real.join(part), &home().join(part));
+    }
+    let data = Data::new("http://127.0.0.1:9", 1e6);
+    let meta = data.meta().unwrap();
+    data.build_priors().unwrap(); // or the ranks differ from the ones on the badges
+    let games = matches(&data, &meta);
+    let (dir, key) = (home().join("history"), account(USUAL));
+    crate::history::save(&dir, &key, &games).unwrap();
+    for g in &games {
+        let mut log = made_up::fights(g.game_id);
+        log.players[0].champion = meta.champ_name(g.champion).into();
+        log.save(&crate::fights::Log::file(&dir, &key, g.game_id)).unwrap();
+    }
+    let card = |name: &str| meta.augs.iter().find(|a| a.1.name_en == name).unwrap_or_else(|| panic!("{name}")).0.parse().unwrap();
+    let cards: [u32; 3] = ["Giant Slayer", "Eureka", "Mad Scientist"].map(card);
+    let shot = |name: &str, set: &dyn Fn(&mut App)| {
+        let mut w = Window::new(USUAL, true, SIZE);
+        set(&mut w.app);
+        w.settle();
+        w.picture(&out.join(format!("{name}.png")));
+    };
+    shot("home", &|_| {});
+    shot("live", &|a| playing(a, &cards));
+    shot("champion", &|a| a.show_champion(HER));
+    shot("augments", &|a| a.show_augment(cards[2]));
+    shot("report", &|a| {
+        history(a, 0);
+        a.report_id = Some(4_996);
+    });
+    shot("insights", &|a| history(a, 1));
+    shot("select", &|a| {
+        champ_select(a);
+        let mut s = a.shared.write().unwrap();
+        let cs = s.champ_select.as_mut().unwrap();
+        (cs.my_champ, cs.bench, cs.teammates, cs.trades) = (HER, vec![99, 145, 54, 63, 111], vec![222, 89, 25, 157], vec![]);
+    });
+    offer(&meta, &cards, &out.join("offer.png"));
+}

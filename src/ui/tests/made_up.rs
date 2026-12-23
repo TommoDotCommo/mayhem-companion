@@ -212,7 +212,7 @@ fn matches(n: usize, odd: bool) -> Vec<MatchRecord> {
         .collect()
 }
 
-fn fights(id: u64) -> Log {
+pub fn fights(id: u64) -> Log {
     let names = ["Annie", "Amumu", "Jinx", "Lux", "Janna", "Garen", "Caitlyn", "Taric", "Kai'Sa", "Malzahar"];
     let players = names.iter().enumerate().map(|(i, n)| Player { champion: n.to_string(), ours: i < 5 }).collect();
     let mut log = Log::default();

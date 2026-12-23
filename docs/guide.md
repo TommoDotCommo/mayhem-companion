@@ -1,0 +1,195 @@
+# Guide
+
+Everything Mayhem Companion does, in the order you meet it. New here? Start with the [README](../README.md).
+
+- [Before a match](#before-a-match)
+- [Champion select](#champion-select)
+- [Augment cards](#augment-cards)
+- [During the match](#during-the-match)
+- [After the match](#after-the-match)
+- [Champions, augments and patches](#champions-augments-and-patches)
+- [Challenges](#challenges)
+- [Lab](#lab)
+- [Voice and streaming](#voice-and-streaming)
+- [Keys](#keys)
+- [Settings, updates and files](#settings-updates-and-files)
+- [Sleeping between games](#sleeping-between-games)
+- [Playing on another monitor](#playing-on-another-monitor)
+- [If something looks wrong](#if-something-looks-wrong)
+- [If Windows warns you](#if-windows-warns-you)
+- [Privacy](#privacy)
+
+## Before a match
+
+**Home** shows your last match, recent form, the strongest champions, what moved this patch and your closest challenges. During champion select and play it turns into **Live**.
+
+Press **Ctrl+K** or **/** to find a champion, augment or page. **Alt+Left** or the mouse's back button returns to where you were, and so does **Esc** on a champion page. The window reopens on the same monitor, position and size as last time.
+
+## Champion select
+
+The window opens with your pick, the bench and your team, each with a tier and win rate.
+
+- **The bench is ranked for you.** The number beside each champion is how much better or worse a fit it is than your pick. It weighs champion strength, how well it goes with your team's champions, and your own results and mastery. Hover a champion to see why. The points are in champion win-rate terms. They aren't your chance of winning.
+- **Choose what counts.** Balanced lets you weigh the three yourself. Meta, Team and Personal look at one each. Challenges puts champions with open goals first, and Fun the ones you've starred or saved a preset for.
+- **Swap with one click,** or reroll from there. When a teammate offers a swap, both champions are compared on your own record, with **Accept** and **Decline**. You can also ask for one.
+- **Your builds go into the in-game shop** as `[Mayhem]` pages, placed first. Each starts with what your starting gold buys, then walks through the build item by item, components first. Pick one page per build or all on one page in **Settings**. Pages other tools made for the same champion (Blitz, Porofessor, Mobalytics, U.GG, OP.GG and others) can be replaced, including the loose files some leave in the game's `Config` folder. Your own pages are kept.
+- **Your summoner spells are set,** with Flash on the key you already use.
+- **Champion goals** show which one-per-champion challenges your pick and the bench still have to do. Hover a bench champion to see its progress, or pick one goal to compare across champions. You can turn this off.
+
+## Augment cards
+
+Each card gets a badge just above it.
+
+- **What to do** comes first: **Take**, **Best so far**, **Reroll**, **Close call** or **Skip**, with the reason underneath. Each card has one reroll and a card you've seen never comes back, so rerolling anything but the best card is free. The best card is only worth rerolling if the average result is better. The app keeps track of the rerolls you've spent and the cards that are gone.
+- **Three bars** show how clearly the best card beats the next one. One bar is close to a coin flip.
+- **Tier and win rate** are for your champion, in the round you're on. Tiers run S+, S, A, B, C, D, F.
+- **Rank** is among every augment of that rarity, for your champion and round. The top 10% are green and the bottom 10% red.
+- **What it gives,** such as AP or cooldown. This only describes the card. Matching your items doesn't predict winning, so the badge doesn't judge it.
+- **Notes** point out items a card needs, possible pairs with cards you have, and champions with under 100 games behind them.
+
+The bonus offer after a pentakill is recognised and doesn't use up a round. There are no win rates for it, so it gets no verdict.
+
+**Your picks.** The app watches for your click on a card. If it misses one, the pick stays unknown: click the card you took under **Your picks** in Live, because later advice depends on it. If you start the app halfway through a match, it works out the round from your level.
+
+**Stat anvils.** Shards get a grade from A to C for how well they fit your items, and a rank within the offer. Armour and magic resistance take the enemy team's usual damage into account.
+
+**Stars and sets.** In **Augments**, give a card one to five stars, or pin up to four cards to **My set**. Badges show your stars and how far along the set is.
+
+**Other languages.** Card names are read in the language League is set to: Czech, German, Greek, Spanish, French, Hungarian, Italian, Japanese, Korean, Polish, Portuguese, Romanian, Russian, Turkish, Vietnamese and Chinese. Windows reads them best with that language added. Without it, on drawn titles, about 98–99% of the German, French, Spanish, Italian, Portuguese and Romanian cards were found, 85–93% of the Czech, Hungarian, Polish and Turkish ones and about half of the Vietnamese ones. The others need the language in Windows and haven't been tried yet. The app itself stays in English.
+
+## During the match
+
+**The F8 panel** leads with your next buy, or the dearest part of it you can afford. It opens when you die, closes when you're back and keeps out of the way of cards. It also compares builds, points out items that are popular but below average on your champion, and suggests answers to enemy armour, magic resistance or healing. You can drag and resize it under **Settings → In game**.
+
+**Heal relic timers** sit on the minimap for each relic that's down.
+
+- First spawns come from the game clock: 1:45 for the outer relics, 2:30 for the inner ones.
+- Pickups are read from the minimap: the "+" disappears when the heal lands, and that starts the 90 seconds. If a champion's icon is in the way, the time is worked out from when the icon got there.
+- Holding **Tab** sets all four from the game's own scoreboard.
+- **~** means a timer could be a few seconds out, and **?** that it's too uncertain to count down. Holding Tab makes it exact.
+- Timers turn yellow for the last 10 seconds. **Alt+1–4** marks a relic by hand, and pressing it again within 3 seconds undoes that.
+
+**Push or back off** is a strip at the top of the game. It appears when one side has at least two more players alive for six seconds or more, and names the next structure in the way. It hides while you choose a card or hold the scoreboard. It also counts down until a destroyed inhibitor is back.
+
+**Both teams.** While a match loads you see your chance to win going by the ten champions, each team's kind of damage and what to look out for. The chance comes from ARAMMeta's model. On matches it hadn't seen, its percentages were right to within half a point on average, but it only names the winner 58% of the time and knows nothing about the players. During play, Live compares everyone's items in gold, with levels, scores and respawn times.
+
+**Save someone's build** in Live keeps a copy of a champion's items. You'll find it on that champion's page.
+
+## After the match
+
+**History** imports your Mayhem matches from the League client and keeps them on your PC. It checks the latest 40 when it connects and about once a minute between games, so what you've saved outlasts what League remembers. Filter by patch or result, or search for a champion, item or augment.
+
+**Reports** show one match:
+
+- **Fights** on a timeline, with turrets, inhibitors and your deaths. Kills within 12 seconds of each other count as one fight.
+- **Your costliest deaths,** ranked by what your team lost before you were back, less what it gained. Each says what stood out: dying first, being outnumbered, going from healthy to dead within three seconds, unspent gold, or being behind on items or levels.
+- **Your picks:** each round's cards, the ones you rerolled, what you took, and a draft score, where 100 means you always took the strongest card shown.
+- Damage a minute against up to ten earlier matches on the same champion, final items, and when you bought them.
+
+Fights, offers and the item timeline need the app to be running during the match. Older matches show what League's own history has.
+
+**Insights** adds your matches up: highlights of what goes well and badly for you, your deaths, and your picks over time. **Does the advice work for you?** compares your wins when you mostly took the strongest card with the rest. It gives no answer below 20 matches of each kind, and says when the difference could be luck. All of this describes your games. It can't say what caused a win.
+
+**Practice** shows you offers from your own games, then makes up new ones. Pick the card with the highest win rate and see how you did.
+
+## Champions, augments and patches
+
+**Champion pages** have the balance changes for ARAM and Mayhem, builds with their win rates against the champion's average, the strongest items, and the best and worst augments of each rarity for any round.
+
+**Augments** is a tier list from S+ to F. Select a card to see which champions it's best and worst on, and what it might pair with. Pairs come from card descriptions and shared mechanics. They don't change win rates and don't promise the two work together.
+
+**Patch** compares champions, augments and items with the previous patch. These are changes in results, not a list of what Riot changed.
+
+## Challenges
+
+**Closest** ranks your challenges by progress within the current tier. There are also lists for all ARAM challenges, the ones that need many champions, other modes, and titles. Select an ARAM category to see what counts towards ARAM God. Mayhem matches count towards the ARAM challenges. Progress is read from the League client after each match and about every 10 minutes, and stays visible offline.
+
+## Lab
+
+- **Planner:** put together a champion or role, up to six items and four augments. See the cost, the listed stats, each augment's own win rate and possible pairs, and compare with proven builds. Passives and ability scaling aren't counted, and separate win rates can't tell you how a combination does.
+- **Presets:** builds you've saved. **Copy code** gives you a `MAY1-` code to send to a friend, and **Open code** opens one.
+- **Odds:** your chance of being offered the augments in your plan. It follows the game's rules: three cards of one rarity a round, one reroll for each card, no card twice. Rarity odds come from ARAMKit and depend on the round before. Every card of a rarity is assumed equally likely.
+- **Collection:** which augments and pairs you've had. Two pairs in one match counts as a jackpot, which is only for fun.
+- **Records:** your best match on each champion, for all matches, 7 or 30 days, or one session. A break of more than 90 minutes ends a session.
+
+**Save image** in Collection, Records or a report writes an SVG to `%LOCALAPPDATA%\AramOverlay\cards`.
+
+## Voice and streaming
+
+Both are off until you turn them on in **Settings**.
+
+**Voice callouts** say which card to take, when to push or back off, and when relics, inhibitors or your next item are ready, in one of the voices built into Windows. Choose the topics, voice, volume and speed.
+
+**Page for OBS.** Recordings and streams can't see the badges and panels. This page shows your viewers your champion, picks, draft score and current offer instead. Only your own PC can open it, and it has no player names.
+
+## Keys
+
+| | |
+| --- | --- |
+| **F7** | open or close the window |
+| **F8** | the panel in game |
+| **F9** | save a screenshot for a bug report, in game |
+| **F10** | read the cards again |
+| **Tab** (held) | also sets the relic timers from the scoreboard |
+| **Alt+1–4** | relic taken: blue inner, blue outer, red outer, red inner |
+| **Ctrl+Shift+F8** | quit |
+
+All of these can be changed under **Settings → Shortcuts**. Left-click the tray icon to open the window. Right-click it for **Start with Windows**, pausing and **Quit**.
+
+## Settings, updates and files
+
+Changes save at once and apply straight away. Changing build settings during champion select imports your builds again.
+
+**App updates** are checked at launch and every six hours. The app downloads the latest release from GitHub and checks its SHA-256. The update installs itself while League and the window are closed, when Windows starts the app, or when you press **Update**. The version before is kept as `.previous`. The app needs to be in a folder it can write to.
+
+**Statistics** refresh every 12 hours while the window is open. What's been downloaded keeps working offline.
+
+Both can be turned off under **Settings → Updates and data**.
+
+Everything is in `%LOCALAPPDATA%\AramOverlay`:
+
+| | |
+| --- | --- |
+| `config.json` | your settings, stars, sets and presets |
+| `history` | your matches |
+| `overlay.log` | the log |
+| `updates\install-error.txt` | why an update didn't install |
+| `diagnostics`, `recordings` | screenshots and match recordings, if you've saved any |
+
+## Sleeping between games
+
+Close the window and only the tray icon is left. Hover over it to see what it's doing.
+
+| Tray icon | Status | What happens |
+| --- | --- | --- |
+| Blue moon | Dormant · Waiting for League | Windows wakes the app when League starts. |
+| Blue moon | Dormant · Waiting for Mayhem | League is open. Matches and challenges can still sync. |
+| Pink M | Active · ARAM Mayhem | You're in champion select or a match, and the badges, timers and keys are on. |
+
+Asleep, it lets go of the screen capture, text recognition, overlay windows and game data. **F7** and update checks still work. From the tray menu, **Pause until next game** and **Sleep until I resume** switch it off for longer.
+
+Under **Settings → Performance**, choose how often it looks for cards (Eco, Balanced or Responsive), use Eco on battery, or free unused memory after games.
+
+## Playing on another monitor
+
+The badges, panel and timers follow the League window, wherever it is and whatever its size. **Use it as a live dashboard** in Settings keeps the companion window open on your other monitor during the match and shows the report when it ends. The F8 panel can have a monitor of its own.
+
+## If something looks wrong
+
+- **No badges?** Check that League is in Borderless or Windowed. **Settings → Troubleshooting** then goes through it step by step.
+- **Wrong badges?** Press **F10** while the cards are up.
+- **A wrong pick?** Correct it under **Your picks** in Live.
+- **Reporting a bug?** **F9** in a match saves a screenshot, and **Create ZIP** in Troubleshooting packs them up. They show the whole screen, names and chat included, so look through them first.
+
+## If Windows warns you
+
+The app isn't code-signed yet, so SmartScreen may ask before running it. Defender's machine-learning scanner has also flagged earlier versions as `Trojan:Win32/Bearfoos.A!ml`. That's a false alarm that unsigned apps which capture the screen and register hotkeys often get.
+
+Each release lists the file's SHA-256, so you can check that your download is the one that was published. You can also [build it yourself](building.md). Whether to allow it is up to you. Microsoft takes reports of false alarms [here](https://www.microsoft.com/en-us/wdsi/filesubmission).
+
+## Privacy
+
+- **What it reads.** The League client's local interface: champion select, item pages, your matches and your challenges. The game's local interface: level, abilities, gold, visible champions and their items, and the clock. Small parts of your screen: card titles and shard values, the minimap's relics, and the scoreboard's relic timers while Tab is held. It doesn't read game memory, press anything in the match, or show anything about enemies that the game doesn't show you.
+- **Your screen** is read in memory with Windows' own text recognition and sent nowhere. Pictures are only saved if you press **F9** in a match, turn on **Save one whenever badges appear**, or turn on **Record my matches**. The last two are off by default. Screenshots can show names and chat. Recordings rename the players, but the parts of the screen they keep can show names and chat too.
+- **Your matches** stay on your PC and are never uploaded. Accounts are saved under a scrambled key, and other players' names and results aren't kept. Fights keep the others only as a champion and a side.
+- **What it downloads.** Public statistics from arammeta.com, ARAMKit, Data Dragon and the League of Legends Wiki, card names from CommunityDragon, and app updates from GitHub. The request to ARAMKit names your current champion, and you can turn it off under **Settings → In game**.

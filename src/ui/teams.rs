@@ -117,17 +117,15 @@ impl App {
             ui.painter().rect_filled(art, 6., Color32::from_black_alpha(190));
             text_at(ui, art.center(), Align2::CENTER_CENTER, &s.to_string(), heavy(17.), TEXT);
         }
-        let champ = meta.champ_name(p.champ);
-        let name = if p.me { format!("{champ} (you)") } else { champ.to_string() };
         let ink = if p.dead.is_some() { DIM } else { TEXT };
         let room = 118.;
         let line = |y: f32, text: &str, font: egui::FontId, ink: Color32| {
             let w = ui.painter().layout_no_wrap(text.into(), font.clone(), ink).size().x.min(room);
             clipped_text(ui, pos2(if flip { x(48.) - w } else { x(48.) }, y), text, font, ink, room);
         };
-        line(y - 18., &name, semi(14.), ink);
+        line(y - 18., meta.champ_name(p.champ), semi(14.), ink);
         let [k, d, a] = p.score;
-        line(y + 1., &format!("{k}/{d}/{a}, level {}", p.level), reg(12.5), DIM);
+        line(y + 1., &format!("{}{k}/{d}/{a}, level {}", if p.me { "You, " } else { "" }, p.level), reg(12.5), DIM);
         // the bars of both sides start in the middle of the card
         let inner = r.width() - 8.;
         let far = if flip { Align2::LEFT_CENTER } else { Align2::RIGHT_CENTER };
@@ -138,8 +136,8 @@ impl App {
             ui.painter().rect_filled(Rect::from_two_pos(pos2(x(from), y - 4.), pos2(x(end), y + 4.)), 4., color);
         }
         let tip = match p.dead {
-            Some(s) => format!("{champ}, back in {s} s"),
-            None => champ.to_string(),
+            Some(s) => format!("{}, back in {s} s", meta.champ_name(p.champ)),
+            None => meta.champ_name(p.champ).to_string(),
         };
         resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked()
     }
