@@ -160,6 +160,7 @@ fn a_whole_match() {
     s.minimap(60., 840., &taken);
     s.scoreboard(180., 3, &taken[..2]);
     s.scoreboard(280., 3, &taken[..5]);
+    s.timer(281., 1, "til"); // the reader can take "1:11" for this, and that relic isn't back
     s.end(842.);
     check!(a_whole_match, s, &[(852, 9999)]);
 }

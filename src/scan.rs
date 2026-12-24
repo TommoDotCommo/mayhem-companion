@@ -909,12 +909,18 @@ impl Scanner {
         let garbled = |w: &&Word| parse_clock(&w.text).is_none() && w.text.contains(|c: char| c.is_ascii_digit());
         let beside = |w: &&Word| (w.y - y).abs() < th && (w.x + w.w / 2.0 - mid).abs() < 2.0 * s;
         let mut unplaced = lines.iter().flatten().filter(|w| !own(w)).any(|w| garbled(&w) && beside(&w));
+        let slot = |x: f32| slots.iter().position(|sx| (x - sx).abs() < s * 0.45);
         for t in &row {
-            let (k, d) = slots.iter().enumerate().map(|(k, sx)| (k, (t.0 - sx).abs())).min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
-            if d < s * 0.45 {
-                seen[k] = Some(t.3);
-            } else {
-                unplaced = true;
+            match slot(t.0) {
+                Some(k) => seen[k] = Some(t.3),
+                None => unplaced = true,
+            }
+        }
+        // whatever a slot says, it isn't empty: "1:11" can come out as "til"
+        let mut written = [false; 4];
+        for w in lines.iter().flatten().filter(|w| !own(w) && beside(w)) {
+            if let Some(k) = slot(w.x + w.w / 2.0) {
+                written[k] = true;
             }
         }
         let mut guard = relics.lock().unwrap();
@@ -926,7 +932,7 @@ impl Scanner {
         let mut learned = false;
         for k in 0..4 {
             let Some(secs) = seen[k] else {
-                if !unplaced {
+                if !unplaced && !written[k] {
                     self.tracker.board_blank(k, now, &mut c.ready_at, &mut c.margin);
                 }
                 continue;

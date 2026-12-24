@@ -319,24 +319,32 @@ impl Scene {
     /// The scoreboard is held open and shows how long each relic takes. `taken` as for `minimap`.
     pub fn scoreboard(&mut self, t: f64, seconds: u32, taken: &[(usize, f64)]) {
         self.on(t, Entry::Key(TAB, true));
-        // measured in real matches: 63 apart, around a point right of the middle
-        let place = |s: &Self, i: usize| (s.size.0 / 2 + s.px(20. + 63. * (i as f64 - 1.5)), s.px(18.));
-        let size = (self.px(60.), self.px(34.));
         for k in 0..seconds {
             let now = t + k as f64;
             for i in 0..4 {
                 let ready = taken.iter().filter(|r| r.0 == i && r.1 <= now).map(|r| r.1 + RESPAWN).fold(FIRST_UP[i], f64::max);
                 let left = (ready - now).max(0.) as u32;
                 let text = if left > 0 { format!("{}:{:02}", left / 60, left % 60) } else { String::new() };
-                self.write(now, &text, place(self, i), size, self.px(21.) as f32);
+                self.timer(now, i, &text);
             }
         }
         let end = t + seconds as f64;
         self.on(end, Entry::Key(TAB, false));
         for i in 0..4 {
-            let (cx, cy) = place(self, i);
+            let ((cx, cy), size) = self.timer_place(i);
             self.fill(end, (cx - size.0 / 2, cy - size.1 / 2, size.0, size.1), [0; 3]);
         }
+    }
+
+    /// What it says for one relic, as the text reader sees it.
+    pub fn timer(&mut self, t: f64, relic: usize, text: &str) {
+        let (at, size) = self.timer_place(relic);
+        self.write(t, text, at, size, self.px(21.) as f32);
+    }
+
+    /// Measured in real matches: 63 apart, around a point right of the middle.
+    fn timer_place(&self, relic: usize) -> ((i32, i32), (i32, i32)) {
+        ((self.size.0 / 2 + self.px(20. + 63. * (relic as f64 - 1.5)), self.px(18.)), (self.px(60.), self.px(34.)))
     }
 
     /// What another scene draws from `t` on, for a match that goes on in another resolution.
