@@ -1,9 +1,9 @@
 //! ARAM Mayhem: live augment tier badges in game + a companion app for champ select
 //! and build browsing. One native Windows executable.
 //!
-//!   aram-mayhem.exe                   normal use
-//!   aram-mayhem.exe --demo Yasuo [N]  fake champ select + scan cards on screen as pick N
-//!   aram-mayhem.exe --scan Yasuo      read the screen once, log what it sees, exit
+//!   mayhem-companion.exe                   normal use
+//!   mayhem-companion.exe --demo Yasuo [N]  fake champ select + scan cards on screen as pick N
+//!   mayhem-companion.exe --scan Yasuo      read the screen once, log what it sees, exit
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 

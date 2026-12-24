@@ -52,10 +52,11 @@ fn matches(data: &Data, meta: &Meta) -> Vec<MatchRecord> {
         .map(|i| {
             let champion = OFTEN[(dice.below(OFTEN.len()) * dice.below(OFTEN.len())) / OFTEN.len()];
             let detail = data.champ(champion).unwrap();
-            let mut offers = vec![];
+            let mut offers: Vec<Offer> = vec![];
             for round in 1..=4 {
                 let c = control(data, meta, champion, round);
-                let of = &detail.top[["kPrismatic", "kGold", "kSilver"][dice.below(3)]];
+                let mut of = detail.top[["kPrismatic", "kGold", "kSilver"][dice.below(3)]].clone();
+                of.retain(|x| offers.iter().all(|o| o.picked != Some(x.id))); // a card only comes up until it's taken
                 let from = dice.below(of.len() / 2);
                 let ids = [0, 1, 2].map(|k| of[(from + k * (3 + dice.below(4))) % of.len()].id);
                 let badges = offered(meta, &c, &ids);

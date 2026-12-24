@@ -81,8 +81,8 @@ Change them under **Settings → Shortcuts**. [All keys](docs/guide.md#keys)
 
 ## Credits
 
-- Augment, champion and build statistics: [ARAMMeta](https://arammeta.com) ([source, MIT](https://github.com/Lanternko/ARAM-Mayhem-Database)), from about 800k Mayhem games a patch.
-- Augment results for each build, the skill order and the rarity odds: [ARAMKit](https://aramkit.com/en-US).
+- Augment, champion and build statistics: [ARAMMeta](https://arammeta.com) ([source, MIT](https://github.com/Lanternko/ARAM-Mayhem-Database)), from several million Mayhem games a patch.
+- Augment results for each build, pairs of cards, skill orders and rarity odds: [ARAMKit](https://aramkit.com/en-US).
 - Items and images: Riot's [Data Dragon](https://developer.riotgames.com/docs/lol#data-dragon).
 - Balance changes: the [League of Legends Wiki](https://wiki.leagueoflegends.com/en-us/ARAM:_Mayhem), [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/).
 - Card names in other languages: [CommunityDragon](https://communitydragon.org).
