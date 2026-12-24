@@ -390,6 +390,22 @@ fn join_split_lines(lines: &[Vec<Word>]) -> Vec<Vec<Word>> {
     out
 }
 
+/// Whether these are the same cards in the same places. Where a title begins is read a few pixels off now and then.
+fn same_offer(a: &[(u32, f32, f32)], b: &[(u32, f32, f32)]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() < 12. && (a.2 - b.2).abs() < 12.)
+}
+
+#[test]
+fn an_offer_stays_the_same_wherever_it_is() {
+    for x in 0..60 {
+        let offer = |by: f32| [(1, x as f32 + by, 700. + by), (2, 500. + x as f32 + by, 700. + by)];
+        assert!(same_offer(&offer(0.), &offer(3.)) && same_offer(&offer(3.), &offer(0.)));
+        assert!(!same_offer(&offer(0.), &offer(20.)), "it moved");
+    }
+    let offer = [(1, 0., 0.), (2, 500., 0.)];
+    assert!(!same_offer(&offer, &offer[..1]) && !same_offer(&offer, &[offer[0], (3, 500., 0.)]) && !same_offer(&offer, &[]));
+}
+
 #[derive(Clone, Debug)]
 pub struct Hit {
     pub id: u32,
@@ -1437,7 +1453,7 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, clock: RelicRef, over
             let mut check_power = clock::now();
             let mut battery = false;
             let mut health_at = clock::now();
-            let mut shown: Vec<(u32, i32, i32)> = vec![];
+            let mut shown: Vec<(u32, f32, f32)> = vec![];
             // the offer that last closed: if it comes straight back, it wasn't a pick
             let mut offer = Offer::default();
             let mut rerolls = draft::Rerolls::default();
@@ -1627,8 +1643,9 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, clock: RelicRef, over
                     misses = 0; // keep the full set on screen
                 } else if plausible {
                     misses = 0;
-                    let key: Vec<(u32, i32, i32)> = hits.iter().map(|h| (h.id, h.x as i32 / 20, h.y as i32 / 20)).collect();
-                    if key != shown {
+                    let read: Vec<_> = hits.iter().map(|h| (h.id, h.x, h.y)).collect();
+                    let other = !same_offer(&read, &shown);
+                    if other {
                         let (sw, sh) = scanner.reader.screen;
                         rarity = anvil_rarity(&hits, |x, y, w, h| {
                             if x + w > sw || y + h > sh {
@@ -1665,7 +1682,7 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, clock: RelicRef, over
                             b.note = format!("{t} · {}", b.note);
                         }
                     }
-                    let changed = requested || key != shown || {
+                    let changed = requested || other || {
                         let s = shared.read().unwrap();
                         s.cards
                             .iter()
@@ -1673,7 +1690,7 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, clock: RelicRef, over
                             .ne(badges.iter().map(shows))
                     };
                     if changed {
-                        if key != shown {
+                        if other {
                             // another offer altogether: a click on the last one says nothing about it
                             if !hits.iter().any(|h| offer.choices.iter().any(|c| c.0 == h.id)) {
                                 click = None;
@@ -1702,7 +1719,7 @@ pub fn spawn(cfg: Config, ctl: ScanRef, shared: SharedRef, clock: RelicRef, over
                             let champ = shared.read().unwrap().game.as_ref().and_then(|g| g.champ);
                             scanner.diagnostic(if shown.is_empty() { "opened" } else { "changed" }, full, &badges, &ctl, champ);
                         }
-                        shown = key;
+                        shown = read;
                         log::info!(
                             "cards: {}",
                             badges
