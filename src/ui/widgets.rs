@@ -91,6 +91,8 @@ pub fn setup(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 
     let still = !animations_wanted();
+    // or Windows in its light theme would get egui's own look
+    ctx.set_theme(egui::Theme::Dark);
     ctx.style_mut(|s| {
         if still {
             s.animation_time = 0.;
