@@ -4,7 +4,7 @@
 
 A companion app for **ARAM: Mayhem** in League of Legends. When your augment cards come up, each one gets its tier, win rate and rank for your champion and the build you're playing, and a plain answer: take it, reroll it or skip it.
 
-![Three augment cards with a badge above each. The middle one says Best so far, 51.1% win rate for round 3 with an AP build, 8th of 72, and the furry m on it has its eyes wide open. The others say Reroll, and the less a card wins, the sleepier the m on it.](docs/pictures/badges.webp)
+![Three augment cards with a badge above each. The middle one is yellow and says Take, 10.5 points ahead: S+ tier, 60.5% win rate for round 3 with an AP build, 1st of 72, and the furry m on it has its hair on fire. The other two say Skip, and the m on the worse one is half asleep.](docs/pictures/badges.webp)
 
 ## Get it
 
@@ -15,6 +15,12 @@ A companion app for **ARAM: Mayhem** in League of Legends. When your augment car
 3. Play. The app wakes up for champion select and goes back to sleep after the match.
 
 Windows may warn you about it, because the app isn't code-signed yet. [What to do about that](docs/guide.md#if-windows-warns-you).
+
+## Every card and champion gets a letter
+
+It goes by win rate, and the better it is, the more goes on. Cards are compared with your champion's average on that build, and champions with 50%. [Where the numbers come from](docs/how-it-works.md#tiers-and-win-rates).
+
+![Seven steps from F up to S+, with a furry m on each. It's grey and half asleep on F and opens one eye in the middle. Its hair stands up on A, there's lightning around it on S, and on S+ its hair is on fire. Under the letters it says Int, Grief, Mid, Fine, Solid, Cracked and Broken.](docs/pictures/tiers.webp)
 
 ## In champion select
 
@@ -37,7 +43,7 @@ Got a second monitor? Keep the window open there to see the offer, both teams an
 
 ## After the match
 
-A report with every fight on a timeline, the deaths that cost your team the most, the cards you were offered and what you took. Over time, **Insights** shows what tends to work for you.
+A report with every fight on a timeline, the deaths that cost your team the most, the cards you were offered and what you took. **Share** makes a picture of it to paste into Discord. Over time, **Insights** shows what tends to work for you.
 
 ![A match report: the match list on the left, and one match with its result, damage, augments, items and the cards that were offered](docs/pictures/report.webp)
 
@@ -47,7 +53,7 @@ Every champion and augment, with this patch's numbers. Press **Ctrl+K** to searc
 
 | Champions | Augments |
 | --- | --- |
-| ![A champion page with builds, items and the best augments of each rarity](docs/pictures/champion.webp) | ![The augment tier list, with one augment opened to show who it's best on](docs/pictures/augments.webp) |
+| ![A champion page with its tier, win rate, builds, best items and skill order](docs/pictures/champion.webp) | ![The augment tier list, with one augment opened to show who it's best on](docs/pictures/augments.webp) |
 
 There's also a challenge tracker, a build planner, card odds, offer practice, patch changes and a page for OBS. The [guide](docs/guide.md) covers all of it.
 
@@ -86,7 +92,7 @@ Change them under **Settings → Shortcuts**. [All keys](docs/guide.md#keys)
 - Items and images: Riot's [Data Dragon](https://developer.riotgames.com/docs/lol#data-dragon).
 - Balance changes: the [League of Legends Wiki](https://wiki.leagueoflegends.com/en-us/ARAM:_Mayhem), [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/).
 - Card names in other languages: [CommunityDragon](https://communitydragon.org).
-- Titles are set in [Bricolage Grotesque](https://github.com/ateliertriay/bricolage) by Mathieu Triay, [SIL Open Font License](assets/fonts/OFL.txt).
+- Text is set in [Bricolage Grotesque](https://github.com/ateliertriay/bricolage) by Mathieu Triay, [SIL Open Font License](assets/fonts/OFL.txt).
 
 The code is under the [MIT licence](LICENSE).
 

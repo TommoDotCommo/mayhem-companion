@@ -1,14 +1,16 @@
-//! Remember where the companion window was (monitor, position, size, maximized).
+//! Remember where the companion window was (monitor, position, size, maximized), and color its title bar.
 //!
 //! Uses the Win32 window placement (physical pixels, exact across monitors with different
 //! scaling) and saves it once a second while the window is open, because the companion
 //! usually ends by being told to exit when a game starts, not by a close button.
 
+use super::widgets::{ACCENT, FUR, INK};
 use crate::config::data_dir;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
@@ -66,6 +68,15 @@ pub fn set_icon(hwnd: isize) {
                 SendMessageW(hwnd, WM_SETICON, WPARAM(kind as usize), LPARAM(icon.0 as isize));
             }
         }
+    }
+}
+
+/// The title bar in the yellow of the bar under it, and a purple edge around the window. Windows makes the
+/// buttons go with that. Windows 10 can't do any of it, and keeps the title bar it has.
+pub fn dress(hwnd: isize) {
+    for (what, color) in [(DWMWA_CAPTION_COLOR, ACCENT), (DWMWA_TEXT_COLOR, INK), (DWMWA_BORDER_COLOR, FUR)] {
+        let [r, g, b, _] = color.to_array();
+        let _ = unsafe { DwmSetWindowAttribute(HWND(hwnd as _), what, &u32::from_le_bytes([r, g, b, 0]) as *const u32 as _, 4) };
     }
 }
 

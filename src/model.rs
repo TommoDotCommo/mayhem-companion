@@ -19,6 +19,14 @@ pub enum Tier {
 }
 
 impl Tier {
+    pub const ALL: [Tier; 7] = [Tier::SPlus, Tier::S, Tier::A, Tier::B, Tier::C, Tier::D, Tier::F];
+
+    /// From how it's written, maybe with more after it: "S+ 2/153".
+    pub fn read(text: &str) -> Option<Tier> {
+        let first = text.split(' ').next()?;
+        Tier::ALL.into_iter().find(|t| t.label() == first)
+    }
+
     pub fn from_delta(delta: f64, c: &Cutoffs) -> Tier {
         match delta {
             d if d >= c.s_plus => Tier::SPlus,
@@ -45,22 +53,31 @@ impl Tier {
 
     pub fn rgb(self) -> [u8; 3] {
         match self {
-            Tier::SPlus => [0xff, 0x4f, 0xa3],
+            Tier::SPlus => [0xff, 0x38, 0x86],
             Tier::S => [0xff, 0x6b, 0x3d],
             Tier::A => [0xf5, 0xc5, 0x18],
             Tier::B => [0x8e, 0xc4, 0x41],
             Tier::C => [0x3a, 0xa0, 0xff],
             Tier::D => [0x8a, 0x90, 0x9a],
-            Tier::F => [0xc4, 0x3c, 0x3c],
+            Tier::F => [0xe2, 0x47, 0x4f],
         }
     }
 
-    /// Text colour that reads on top of `rgb()`.
-    pub fn text_rgb(self) -> [u8; 3] {
-        if self == Tier::F {
-            [0xff, 0xff, 0xff]
-        } else {
-            [0x11, 0x11, 0x11]
+    /// What its letter turns into towards the top: S+ is on fire.
+    pub fn top_rgb(self) -> [u8; 3] {
+        if self == Tier::SPlus { [0xff, 0xc2, 0x2e] } else { self.rgb() }
+    }
+
+    /// The hard edge under its letter.
+    pub fn edge_rgb(self) -> [u8; 3] {
+        match self {
+            Tier::SPlus => [0x86, 0x0b, 0x50],
+            Tier::S => [0x96, 0x2a, 0x0a],
+            Tier::A => [0x94, 0x62, 0x00],
+            Tier::B => [0x44, 0x72, 0x14],
+            Tier::C => [0x10, 0x52, 0xa3],
+            Tier::D => [0x47, 0x4c, 0x56],
+            Tier::F => [0x7a, 0x10, 0x1b],
         }
     }
 }
@@ -371,7 +388,13 @@ impl Meta {
     pub fn kinds(&self, a: &AugInfo) -> Vec<String> {
         let damage = a.display_tags.as_array().map_or(true, |t| t.is_empty() || t.contains(&1.into()));
         let shown = |c: &str| c != "new" && (c != "amp" || damage) && a.cats.iter().any(|x| x == c);
-        CAT_ORDER.iter().filter(|c| shown(c)).take(3).map(|c| if *c == "amp" { "Damage".into() } else { self.cat_label(c) }).collect()
+        let mut kinds: Vec<String> =
+            CAT_ORDER.iter().filter(|c| shown(c)).take(3).map(|c| if *c == "amp" { "Damage".into() } else { self.cat_label(c) }).collect();
+        // read as a list, only the first has a capital, other than AD and AP
+        for kind in kinds.iter_mut().skip(1).filter(|k| k.chars().nth(1).is_some_and(char::is_lowercase)) {
+            *kind = kind.chars().take(1).flat_map(char::to_lowercase).chain(kind.chars().skip(1)).collect();
+        }
+        kinds
     }
 }
 
@@ -406,6 +429,13 @@ pub struct Rating {
     pub wr: f64,
     pub delta: f64,
     pub games: f64,
+}
+
+impl Rating {
+    /// What the creature makes of it.
+    pub fn mood(&self) -> f64 {
+        crate::face::mood(self.tier, crate::face::good(self.delta))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -599,12 +629,16 @@ mod tests {
 
     #[test]
     fn kinds_describe_an_augment() {
+        let labels = serde_json::json!({ "labels": { "ap": { "en": "AP" }, "cd": { "en": "Cooldown" }, "mechanic": { "en": "Special mechanics" } } });
+        let meta = Meta { aug_categories: serde_json::from_value(labels).unwrap(), ..Default::default() };
         let kinds = |cats: &[&str], tags: serde_json::Value| {
             let cats = cats.iter().map(|c| c.to_string()).collect();
-            Meta::default().kinds(&AugInfo { cats, display_tags: tags, ..Default::default() })
+            meta.kinds(&AugInfo { cats, display_tags: tags, ..Default::default() })
         };
         assert_eq!(kinds(&["new", "gold", "cd", "ap", "crit"], serde_json::json!([])).len(), 3);
         assert_eq!(kinds(&["amp"], serde_json::json!([1])), ["Damage"]);
+        assert_eq!(kinds(&["cd", "mechanic"], serde_json::json!([])), ["Cooldown", "special mechanics"]);
+        assert_eq!(kinds(&["cd", "ap"], serde_json::json!([])), ["AP", "cooldown"]);
         assert!(kinds(&["amp", "new"], serde_json::json!([4])).is_empty()); // Homeguard is speed
     }
 

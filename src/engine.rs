@@ -1536,6 +1536,9 @@ impl Engine {
     fn serve_stream(&mut self) {
         let port = Some(self.cfg.stream_port).filter(|_| self.cfg.stream && !clock::simulated());
         if self.stream.as_ref().map(|s| s.port) == port {
+            if let Some(s) = &self.stream {
+                s.faces.store(self.cfg.badge_face, Ordering::Relaxed);
+            }
             return;
         }
         self.stream = None;
@@ -1543,6 +1546,7 @@ impl Engine {
         let status = match started {
             Some(Ok(server)) => {
                 let url = server.url();
+                server.faces.store(self.cfg.badge_face, Ordering::Relaxed);
                 self.stream = Some(server);
                 Ok(url)
             }
@@ -1688,7 +1692,7 @@ pub fn panel(
     let rating = champion_rating(&info, cfg);
     PanelContent {
         lead: None,
-        mood: crate::face::mood(rating.delta),
+        mood: rating.mood(),
         title: info.name_en.clone(),
         subtitle: format!(
             "Mayhem {} · {} tier · {:.1}% WR · {:.0}k games{}",

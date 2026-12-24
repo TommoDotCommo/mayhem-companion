@@ -1,5 +1,7 @@
 use super::*;
-use crate::facts::{Fact, Tone};
+use crate::art::Word;
+use crate::face::{reacts, Face, AYE, FEET};
+use crate::facts::{Fact, Subject, Tone};
 use crate::history::{self, Group, MatchRecord, Summary};
 use live::pick_tile;
 use shell::Hit;
@@ -37,23 +39,73 @@ pub(super) fn kda(g: &MatchRecord) -> String {
     format!("{} / {} / {}", g.kills, g.deaths, g.assists)
 }
 
+/// How it went in a word, and how wide that is when a victory is this wide.
+fn result(g: &MatchRecord, wide: f32) -> (Word, f32) {
+    if g.win { (Word::Victory, wide) } else { (Word::Defeat, wide * 0.9) }
+}
+
 /// The champion's name, large, with the result under it.
 pub(super) fn match_title(ui: &mut Ui, g: &MatchRecord, meta: Option<&Meta>) {
-    ui.add(egui::Label::new(RichText::new(champion_name(meta, g.champion)).font(heavy(44.))).truncate());
+    ui.add(egui::Label::new(RichText::new(champion_name(meta, g.champion)).font(heavy(46.))).truncate());
     ui.horizontal(|ui| {
-        let (word, ink) = if g.win { ("Victory", GOOD) } else { ("Defeat", BAD) };
-        ui.label(RichText::new(word).font(heavy(20.)).color(ink));
-        let mut line = ago(g.created_ms);
-        if g.duration_secs > 0 {
-            line += &format!(", {}:{:02} long", g.duration_secs / 60, g.duration_secs % 60);
-        }
-        if !g.patch.is_empty() {
-            line += &format!(", patch {}", g.patch);
-        }
-        let glow = ui.painter().add(egui::Shape::Noop);
-        let said = ui.add(egui::Label::new(RichText::new(line).font(reg(14.5)).color(DIM)).truncate());
-        ui.painter().set(glow, shade(said.rect));
+        let (word, wide) = result(g, 168.);
+        let (r, _) = ui.allocate_exact_size(vec2(wide, 42.), Sense::hover());
+        ui.painter().add(art::word(ui.ctx(), word, r.min - vec2(2., 3.), wide));
+        ui.add_space(6.);
+        when(ui, g);
     });
+}
+
+/// When a match was and how long it took.
+fn when(ui: &mut Ui, g: &MatchRecord) {
+    let mut line = ago(g.created_ms);
+    if g.duration_secs > 0 {
+        line += &format!(", {}:{:02} long", g.duration_secs / 60, g.duration_secs % 60);
+    }
+    if !g.patch.is_empty() {
+        line += &format!(", patch {}", g.patch);
+    }
+    let glow = ui.painter().add(egui::Shape::Noop);
+    let said = ui.add(egui::Label::new(RichText::new(line).font(reg(14.5)).color(DIM)).truncate());
+    ui.painter().set(glow, shade(said.rect));
+}
+
+/// What the creature makes of a match: on fire after a win with six kills and assists for each death.
+pub(super) fn mood_after(g: &MatchRecord) -> f64 {
+    let score = (g.kills + g.assists) as f64 / g.deaths.max(1) as f64;
+    match g.win {
+        true if score >= 6. => 1.,
+        true => AYE,
+        false if score >= 4. => 0.35,
+        false => 0.03,
+    }
+}
+
+/// How it went, as large as anything gets. It lands when the report opens, and the creature has seen it.
+fn outcome(ui: &mut Ui, g: &MatchRecord) {
+    let ctx = ui.ctx().clone();
+    let whole = (ui.available_width() * 0.42).clamp(230., 340.);
+    let (word, wide) = result(g, whole);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), whole * Word::Victory.shape() + 10.), Sense::hover());
+    let age = age_of(&ctx, "report", g.game_id);
+    if age < 1.4 {
+        ctx.request_repaint();
+    }
+    let middle = r.min + vec2(wide, wide * word.shape()) / 2. + vec2(-2., 6.);
+    let light = if g.win { ACCENT.gamma_multiply(0.36) } else { BAD.gamma_multiply(0.26) };
+    shine(&ctx, burst(middle, whole * 1.7, light, 0.));
+    // light goes over the gold once it's down
+    let lit = if g.win { ((age - 0.5) / 0.8).clamp(0., 1.) } else { 0. };
+    ui.painter().add(art::landing(art::lit_word(&ctx, word, middle, wide, lit), middle, done(age, 0.05, 0.22)));
+    let (side, line) = (whole * 0.32, r.top() + 6. + whole * 0.243);
+    let still = pace(&ctx, 1.) == 0.;
+    let (mood, up) = if still { (mood_after(g), 0.) } else { reacts(mood_after(g), age as f64 - 0.1) };
+    let place = Rect::from_min_size(pos2(r.left() + whole + side * 0.2, line - side * (1. - FEET + up as f32)), vec2(side, side));
+    // its hair sticks out at the top, until that scrolls away
+    let (mut above, mut clip) = (ui.painter().clone(), ui.clip_rect());
+    clip.min.y -= (r.top() - clip.top() + side * 0.6).clamp(0., side * 0.6);
+    above.set_clip_rect(clip);
+    above.add(art::creature(&ctx, "report", place, Face { mood, gaze: [-0.8, 0.1], asleep: false }));
 }
 
 /// The augments taken and the items at the end. Returns the augment that was clicked.
@@ -83,13 +135,13 @@ pub(super) fn haul(ui: &mut Ui, images: &mut Images, g: &MatchRecord, meta: Opti
 /// Matches as a path, oldest first: a win takes it up, a loss down. Returns the one that was clicked.
 pub(super) fn form_path(ui: &mut Ui, images: &mut Images, games: &[&MatchRecord], meta: Option<&Meta>, height: f32) -> Option<u64> {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-    ui.painter().rect_filled(r, 10., PANEL);
+    ui.painter().rect_filled(r, ROUND, CARD);
     let mut at = 0i32;
     let steps: Vec<(&MatchRecord, i32)> = games.iter().rev().map(|g| {
         at += if g.win { 1 } else { -1 };
         (*g, at)
     }).collect();
-    let face = 30_f32.min((r.width() - 40.) / games.len().max(1) as f32 - 3.).max(14.);
+    let face = 32_f32.min((r.width() - 40.) / games.len().max(1) as f32 - 3.).max(14.);
     let plot = r.shrink2(vec2(22. + face / 2., 16. + face / 2.));
     let (low, high) = steps.iter().fold((0, 0), |(a, b), s| (a.min(s.1), b.max(s.1)));
     // a few matches keep the same slope as many
@@ -103,16 +155,16 @@ pub(super) fn form_path(ui: &mut Ui, images: &mut Images, games: &[&MatchRecord]
     ui.painter().extend(egui::Shape::dashed_line(&[pos2(r.left() + 16., y(0)), pos2(r.right() - 16., y(0))], Stroke::new(1_f32, BORDER), 5., 5.));
     for (i, pair) in steps.windows(2).enumerate() {
         let ink = if pair[1].0.win { GOOD } else { BAD };
-        ui.painter().line_segment([place(i, pair[0].1), place(i + 1, pair[1].1)], Stroke::new(2.5_f32, ink.gamma_multiply(0.8)));
+        ui.painter().line_segment([place(i, pair[0].1), place(i + 1, pair[1].1)], Stroke::new(4_f32, ink));
     }
     let mut open = None;
     for (i, (g, v)) in steps.iter().enumerate() {
         let c = place(i, *v);
         let resp = ui.interact(Rect::from_center_size(c, vec2(face + 4., face + 4.)), ui.id().with(("path", g.game_id)), Sense::click());
         let size = face + if resp.hovered() { 6. } else { 0. };
-        ui.painter().circle_filled(c, size / 2. + 2.5, if g.win { GOOD } else { BAD });
+        ui.painter().rect_filled(Rect::from_center_size(c, vec2(size + 6., size + 6.)), size * 0.2 + 2., if g.win { GOOD } else { BAD });
         let (name, url) = entry(meta, Group::Champion, g.champion);
-        paint_icon(ui, Rect::from_center_size(c, vec2(size, size)), images.get(ui.ctx(), &url), size / 2.);
+        paint_icon(ui, Rect::from_center_size(c, vec2(size, size)), images.get(ui.ctx(), &url), size * 0.14);
         let result = if g.win { "Won" } else { "Lost" };
         let tip = format!("{result} on {name}, {}\n{}, {} damage\nOpen the report", ago(g.created_ms), kda(g), crate::facts::thousands(g.damage));
         if resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -123,19 +175,35 @@ pub(super) fn form_path(ui: &mut Ui, images: &mut Images, games: &[&MatchRecord]
 }
 
 /// What stands out in these games, in as many columns as fit.
-fn fact_cards(ui: &mut Ui, facts: &[Fact]) {
+fn fact_cards(ui: &mut Ui, images: &mut Images, facts: &[Fact], meta: Option<&Meta>) {
     champions::tiles(ui, facts, 250., 104., 10., |ui, r, fact| {
         let color = match fact.tone {
             Tone::Good => GOOD,
             Tone::Bad => BAD,
             Tone::Neutral => TEXT,
         };
-        ui.painter().rect_filled(r, 10., PANEL);
+        ui.painter().rect_filled(r, ROUND, CARD);
         let inner = r.shrink2(vec2(14., 11.));
-        clipped_text(ui, inner.min, &fact.title, semi(13.), DIM, inner.width());
-        clipped_text(ui, inner.min + vec2(0., 20.), &fact.value, heavy(20.), color, inner.width());
+        // who or what it's about, the first in front
+        let (side, step) = (38., 30.);
+        for (i, of) in fact.of.iter().enumerate().rev() {
+            let at = Rect::from_min_size(pos2(inner.right() - side - step * i as f32, inner.top()), vec2(side, side));
+            match of {
+                Subject::Champion(id) => {
+                    ui.painter().rect_filled(at.expand(2.), INNER + 2., CARD);
+                    paint_icon(ui, at, images.get(ui.ctx(), &entry(meta, Group::Champion, *id).1), INNER);
+                }
+                Subject::Augment(id) => {
+                    let rarity = meta.and_then(|m| m.augs.get(&id.to_string())).and_then(|a| RARITIES.iter().position(|x| x.0 == a.rarity));
+                    aug_token(ui, at, images.get(ui.ctx(), &meta.and_then(|m| m.aug_icon(*id)).unwrap_or_default()), rarity);
+                }
+            }
+        }
+        let room = inner.width() - if fact.of.is_empty() { 0. } else { side + step * (fact.of.len() - 1) as f32 + 10. };
+        clipped_text(ui, inner.min, &fact.title, semi(13.), DIM, room);
+        clipped_text(ui, inner.min + vec2(0., 19.), &fact.value, heavy(22.), color, room);
         let detail = ui.painter().layout(fact.detail.clone(), reg(12.5), TEXT, inner.width());
-        ui.painter().galley(inner.min + vec2(0., 48.), detail, TEXT);
+        ui.painter().galley(inner.min + vec2(0., 50.), detail, TEXT);
         ui.interact(r, ui.id().with(("fact", &fact.title, &fact.value)), Sense::hover()).on_hover_text(&fact.detail);
     });
     ui.colored_label(FAINT, "Highlights need enough games behind them. They describe your games, not what causes wins.");
@@ -193,7 +261,7 @@ impl App {
                     segmented(ui, &mut self.results.view, &[(View::Reports, "Reports"), (View::Insights, "Insights"), (View::Practice, "Practice")]);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Refresh").clicked() {
+                    if button(ui, "Refresh").clicked() {
                         let _ = self.tx.send(Msg::Ui(UiCmd::SyncHistory));
                     }
                     let glow = ui.painter().add(egui::Shape::Noop);
@@ -206,12 +274,7 @@ impl App {
                 ui.colored_label(BAD, &self.history_error);
             }
             if self.history_records.is_empty() {
-                empty_state(
-                    ui,
-                    "\u{e81c}",
-                    "No Mayhem matches yet",
-                    "Open League to load your last 40 matches. New results are added after each game.",
-                );
+                empty_state(ui, None, "No Mayhem matches yet", "Open League to load your last 40 matches. New results are added after each game.");
                 return;
             }
             ui.add_space(8.);
@@ -225,7 +288,7 @@ impl App {
                     ui.add_space(4.);
                     let games: Vec<_> = self.results.filtered(&self.history_records, meta).into_iter().cloned().collect();
                     if games.is_empty() {
-                        empty_state(ui, "\u{e721}", "No matching games", "Clear the filters to see all saved games.");
+                        empty_state(ui, Some(0.1), "No matching games", "Clear the filters to see all saved games.");
                         return;
                     }
                     page_scroll(ui, "result-analysis", |ui| go = self.insights(ui, &games, meta));
@@ -274,17 +337,22 @@ impl App {
             ui.allocate_ui_with_layout(ui.available_size(), Layout::top_down(Align::Min), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.;
                 let Some((idx, id, champion)) = chosen else {
-                    empty_state(ui, "\u{e721}", "No matching games", "Clear the filters to see all saved games.");
+                    empty_state(ui, Some(0.1), "No matching games", "Clear the filters to see all saved games.");
                     return;
                 };
                 self.load_fights(id);
                 let art = meta.is_some_and(|m| self.behind(m, champion, 0.8));
                 set_words(ui.ctx(), ui.max_rect().left());
                 let games = self.results.filtered(&self.history_records, meta);
+                self.mark.about(mood_after(games[idx]));
                 let log = self.fight_logs.get(&id).and_then(|l| l.as_ref());
+                let mut share = None;
                 page_scroll(ui, &format!("report-{id}"), |ui| {
-                    go = report(ui, &mut self.images, games[idx], log, &self.history_records, &games[idx + 1..], meta, art, &mut self.results.notice);
+                    go = report(ui, &mut self.images, games[idx], log, &self.history_records, &games[idx + 1..], meta, art, &mut share);
                 });
+                if let Some(card) = share {
+                    self.share(card);
+                }
             });
         });
         go
@@ -296,7 +364,9 @@ impl App {
             self.behind(meta, main, 0.5);
         }
         ui.add_space(6.);
-        totals(ui, games);
+        let won = totals(ui, games);
+        // ten points either way is all it takes
+        self.mark.about((0.5 + (won - 0.5) * 5.).clamp(0.05, 1.));
         ui.add_space(8.);
         let latest: Vec<_> = games.iter().take(40).collect();
         if let Some(id) = form_path(ui, &mut self.images, &latest, meta, 170.) {
@@ -317,7 +387,7 @@ impl App {
         if facts.is_empty() {
             ui.colored_label(DIM, "Play more games to reveal patterns for this selection.");
         } else {
-            fact_cards(ui, &facts);
+            fact_cards(ui, &mut self.images, &facts, meta);
         }
         draft_habits(ui, games, meta);
         for g in games {
@@ -341,7 +411,7 @@ impl App {
                 Group::Item => None,
             };
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 42.), if hit.is_some() { Sense::click() } else { Sense::hover() });
-            ui.painter().rect_filled(r, 8., if hit.is_some() && resp.hovered() { CARD_HI } else { PANEL });
+            ui.painter().rect_filled(r, ROUND, if hit.is_some() && resp.hovered() { CARD_HI } else { CARD });
             let mid = r.center().y;
             paint_icon(ui, Rect::from_center_size(pos2(r.left() + 24., mid), vec2(30., 30.)), self.images.get(ui.ctx(), &url), 6.);
             clipped_text(ui, pos2(r.left() + 50., mid - 10.), &name, semi(14.5), TEXT, r.width() * 0.43 - 60.);
@@ -373,8 +443,6 @@ pub(super) struct Results {
     patch: String,
     outcome: Option<bool>,
     view: View,
-    /// Shown as a toast by the shell.
-    pub(super) notice: String,
     focus: bool,
 }
 
@@ -456,15 +524,16 @@ fn entry(meta: Option<&Meta>, group: Group, id: u32) -> (String, String) {
 fn split_bar(ui: &Ui, r: Rect, wr: f64) {
     let x = r.left() + r.width() * wr as f32;
     if wr > 0. {
-        ui.painter().rect_filled(Rect::from_min_max(r.min, pos2(x, r.bottom())), 3., GOOD);
+        ui.painter().rect_filled(Rect::from_min_max(r.min, pos2(x, r.bottom())), 2., GOOD);
     }
     if wr < 1. {
-        ui.painter().rect_filled(Rect::from_min_max(pos2(x, r.top()), r.max), 3., BAD);
+        ui.painter().rect_filled(Rect::from_min_max(pos2(x, r.top()), r.max), 2., BAD);
     }
 }
 
 /// How these games went, in four numbers.
-fn totals(ui: &mut Ui, games: &[MatchRecord]) {
+/// Returns the part of them that was won.
+fn totals(ui: &mut Ui, games: &[MatchRecord]) -> f64 {
     let mut t = Summary::default();
     for g in games {
         t.add(g);
@@ -480,6 +549,7 @@ fn totals(ui: &mut Ui, games: &[MatchRecord]) {
             (crate::facts::thousands((t.damage as f64 / n).round() as u64), TEXT, "damage a game".into(), String::new()),
         ],
     );
+    t.win_rate()
 }
 
 /// Games played one after another, as ranges; `games` is newest first.
@@ -535,10 +605,10 @@ fn match_row(ui: &mut Ui, images: &mut Images, r: Rect, g: &MatchRecord, meta: O
     let resp = ui.interact(r, ui.id().with(("match", g.game_id)), Sense::click());
     let (name, url) = entry(meta, Group::Champion, g.champion);
     let (word, ink) = if g.win { ("Won", GOOD) } else { ("Lost", BAD) };
-    ui.painter().rect_filled(r, 9., if selected || resp.hovered() { CARD_HI } else { PANEL });
-    let edge = egui::Rounding { nw: 9., sw: 9., ..Default::default() };
+    ui.painter().rect_filled(r, ROUND, if selected || resp.hovered() { CARD_HI } else { CARD });
+    let edge = egui::Rounding { nw: ROUND, sw: ROUND, ..Default::default() };
     ui.painter().rect_filled(r.with_max_x(r.left() + if selected { 6. } else { 4. }), edge, ink);
-    paint_icon(ui, Rect::from_center_size(pos2(r.left() + 37., r.center().y), vec2(44., 44.)), images.get(ui.ctx(), &url), 7.);
+    paint_icon(ui, Rect::from_center_size(pos2(r.left() + 37., r.center().y), vec2(44., 44.)), images.get(ui.ctx(), &url), INNER);
     let (x, right) = (r.left() + 69., r.right() - 12.);
     let score = text_at(ui, pos2(right, r.top() + 10.), Align2::RIGHT_TOP, &kda(g), semi(14.), TEXT);
     clipped_text(ui, pos2(x, r.top() + 8.), &name, semi(15.5), TEXT, score.left() - x - 8.);
@@ -555,17 +625,6 @@ fn match_row(ui: &mut Ui, images: &mut Images, r: Rect, g: &MatchRecord, meta: O
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked()
 }
 
-fn save_card(game: &MatchRecord, meta: Option<&Meta>) -> String {
-    let mut lines = vec![
-        format!("{} / {} / {}, {} damage", game.kills, game.deaths, game.assists, crate::facts::thousands(game.damage)),
-        format!("{}:{:02}, patch {}", game.duration_secs / 60, game.duration_secs % 60, game.patch),
-    ];
-    // two to a line, all of them on one would be cut off
-    lines.extend(game.augments.chunks(2).map(|two| two.iter().map(|id| augment_name(meta, *id)).collect::<Vec<_>>().join(" + ")));
-    let title = format!("{}  /  {}", champion_name(meta, game.champion), if game.win { "Victory" } else { "Defeat" });
-
-    crate::collection::share(&title, &lines, if game.win { 1. } else { 0. }).map(|p| format!("Saved {}", p.display())).unwrap_or_else(|e| e)
-}
 /// How you pick across the selected games.
 fn draft_habits(ui: &mut Ui, games: &[MatchRecord], meta: Option<&Meta>) {
     let h = crate::draft::habits(games.iter());
@@ -589,7 +648,7 @@ fn draft_habits(ui: &mut Ui, games: &[MatchRecord], meta: Option<&Meta>) {
     );
     if h.matches.len() >= 2 {
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 64.), Sense::hover());
-        ui.painter().rect_filled(r, 10., PANEL);
+        ui.painter().rect_filled(r, ROUND, CARD);
         // newest 40, oldest on the left; the scale starts at 50 because low scores are rare
         let shown = &h.matches[h.matches.len().saturating_sub(40)..];
         let step = (r.width() - 24.) / (shown.len() - 1) as f32;
@@ -622,7 +681,7 @@ fn advice_check(ui: &mut Ui, c: &crate::draft::Check) {
     split(ui, 10., &[1., 1.], |cols| {
         for (ui, (label, side)) in cols.iter_mut().zip([("Mostly took the strongest card", c.mostly), ("Often took something else", c.rarely)]) {
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 74.), Sense::hover());
-            ui.painter().rect_filled(r, 10., PANEL);
+            ui.painter().rect_filled(r, ROUND, CARD);
             clipped_text(ui, r.min + vec2(14., 11.), label, reg(13.), DIM, r.width() - 24.);
             let value = if gap.is_some() { rate(side) } else { format!("{} of {ENOUGH} games", side.0.min(ENOUGH)) };
             let at = clipped_text(ui, r.min + vec2(14., 32.), &value, heavy(20.), TEXT, r.width() - 24.);
@@ -648,6 +707,11 @@ fn advice_check(ui: &mut Ui, c: &crate::draft::Check) {
         ui.label(format!("Going by the champions alone you'd win {expected:.1} of {}. You won {won}.", count(n as u64, "match")))
             .on_hover_text("Adds up the chance shown while each match loaded");
     }
+}
+
+/// The letter and place an augment had when it was offered: "S 3/160".
+pub(super) fn had(g: &MatchRecord, id: u32) -> &str {
+    g.offers.iter().rev().flat_map(|o| &o.choices).find(|c| c.0 == id).map_or("", |c| &c.1)
 }
 
 /// Every offer of the match: the cards, what was taken and how good that was.
@@ -715,21 +779,24 @@ fn report(
     older: &[&MatchRecord],
     meta: Option<&Meta>,
     art: bool,
-    notice: &mut String,
+    share: &mut Option<share::Card>,
 ) -> Option<Hit> {
     let mut go = None;
     let (name, url) = entry(meta, Group::Champion, game.champion);
-    ui.horizontal_top(|ui| {
+    ui.add_space(4.);
+    outcome(ui, game);
+    ui.horizontal(|ui| {
         if !art {
-            icon(ui, images.get(ui.ctx(), &url), 84., 10.);
-            ui.add_space(8.);
+            icon(ui, images.get(ui.ctx(), &url), 62., ROUND);
+            ui.add_space(6.);
         }
         ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 2.;
-            match_title(ui, game, meta);
+            ui.spacing_mut().item_spacing.y = 0.;
+            ui.add(egui::Label::new(RichText::new(&name).font(heavy(40.))).truncate());
+            when(ui, game);
         });
     });
-    ui.add_space(6.);
+    ui.add_space(8.);
     let minute = |v: f64| crate::facts::thousands(v.abs().round() as u64);
     let dpm = game.dpm();
     let mut list = vec![
@@ -747,11 +814,11 @@ fn report(
     figures(ui, &list);
     ui.add_space(6.);
     ui.horizontal(|ui| {
-        if ui.button("Champion page").on_hover_text(format!("Open {name}")).clicked() {
+        if button(ui, "Champion page").on_hover_text(format!("Open {name}")).clicked() {
             go = Some(Hit::Champion(game.champion));
         }
-        if ui.button("Save image").on_hover_text("A result card to share").clicked() {
-            *notice = save_card(game, meta);
+        if button(ui, "Share").on_hover_text("A picture of this match, to paste anywhere").clicked() {
+            *share = Some(share::Card::of_match(game, meta, art));
         }
     });
 
@@ -759,9 +826,9 @@ fn report(
     if game.augments.is_empty() {
         ui.colored_label(DIM, "League didn't record any for this match.");
     } else {
-        champions::tiles(ui, &game.augments, 170., 50., 8., |ui, r, id| {
+        champions::tiles(ui, &game.augments, 190., 50., 8., |ui, r, id| {
             let mut cell = ui.new_child(egui::UiBuilder::new().max_rect(r));
-            if pick_tile(&mut cell, images, meta, *id, true, "") {
+            if pick_tile(&mut cell, images, meta, *id, true, had(game, *id)) {
                 go = Some(Hit::Augment(*id));
             }
         });

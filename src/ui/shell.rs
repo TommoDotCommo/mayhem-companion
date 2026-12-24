@@ -1,6 +1,7 @@
 //! What surrounds every page: the top bar, Back, search everything (Ctrl+K), the list of shortcuts (?)
 //! and toasts.
 use super::*;
+use crate::face::FEET;
 use std::time::Instant;
 use widgets::slide;
 
@@ -11,8 +12,8 @@ pub(super) type Place = (Tab, Option<u32>);
 pub(super) struct Shell {
     back: Vec<Place>,
     here: Option<Place>,
-    /// The page last drawn, down to its sub-page.
-    page: Option<(Place, usize)>,
+    /// The page last drawn, down to its sub-page, and whether it had what it needs.
+    page: Option<(Place, usize, bool)>,
     /// Champions and augments opened lately, newest first.
     recent: Vec<Hit>,
     pub(super) finder: Option<Finder>,
@@ -20,6 +21,8 @@ pub(super) struct Shell {
     pub(super) setting: Option<usize>,
     /// The list of shortcuts is open.
     pub(super) keys: bool,
+    /// A picture to show others is there, or on its way.
+    pub(super) shared: Option<share::Shared>,
     toast: Option<(String, Instant)>,
 }
 
@@ -56,6 +59,13 @@ const ACTS: [(&str, &str, Act); 5] = [
     ("Check for app updates", "version new", Act::Updates),
     ("Show all shortcuts", "keys hotkeys help keyboard", Act::Keys),
 ];
+
+/// How high the yellow across the top is, and the purple edge under it.
+pub(super) const BAR: f32 = 58.;
+const EDGE: f32 = 4.;
+/// On it: what's under the pointer, and a light that's on.
+const OVER: Color32 = Color32::from_rgba_premultiplied(5, 2, 12, 44);
+const SAFE: Color32 = Color32::from_rgb(0x0a, 0x86, 0x4f);
 
 /// The tabs of the top bar, in the order of Ctrl+1 to Ctrl+7.
 const TABS: [(Tab, &str); 7] = [
@@ -138,7 +148,9 @@ impl App {
             Tab::Lab => self.lab.collection as usize,
             _ => 0,
         };
-        let page = Some((self.place(), sub));
+        // most have nothing to show without statistics, so once those are there it's another page
+        let ready = matches!(self.tab, Tab::History | Tab::Challenges | Tab::Settings) || self.data.meta_cached().is_some();
+        let page = Some((self.place(), sub, ready));
         if self.shell.page != page {
             self.shell.page = page;
             open_page(ctx);
@@ -221,10 +233,10 @@ impl App {
             self.finder(ctx, meta);
         }
         self.shortcuts(ctx);
-        for text in [std::mem::take(&mut self.lab.notice), std::mem::take(&mut self.results.notice)] {
-            if !text.is_empty() {
-                self.notify(text);
-            }
+        self.show_shared(ctx);
+        let notice = std::mem::take(&mut self.lab.notice);
+        if !notice.is_empty() {
+            self.notify(notice);
         }
         if let Some((text, since)) = &self.shell.toast {
             let age = since.elapsed().as_secs_f32();
@@ -251,24 +263,29 @@ impl App {
             (status, s.client == Client::Connected, s.game.is_some() || s.champ_select.is_some() || s.matchup.is_some())
         };
         let hand = egui::CursorIcon::PointingHand;
-        // the art behind the page goes on under it, darker
-        let glass = Color32::from_rgba_unmultiplied(BG.r(), BG.g(), BG.b(), 165);
-        egui::TopBottomPanel::top("top").exact_height(58.).show_separator_line(false).frame(egui::Frame::none().fill(glass)).show(ctx, |ui| {
-            let r = ui.max_rect();
+        egui::TopBottomPanel::top("top").exact_height(BAR + EDGE).show_separator_line(false).frame(egui::Frame::none()).show(ctx, |ui| {
+            let all = ui.max_rect();
+            let r = all.with_max_y(all.top() + BAR);
+            ui.painter().rect_filled(all, 0., FUR);
+            ui.painter().rect_filled(r, 0., ACCENT);
+            // the label under the open tab goes in here once it's known which that is
+            let under = ui.painter().add(egui::Shape::Noop);
             let y = r.center().y;
             let wide = r.width() >= 1180.;
-            let mark = Rect::from_center_size(pos2(r.left() + 34., y), vec2(42., 42.));
+            // it stands on the edge, so its hair has room when that's on fire
+            let mark = Rect::from_min_size(pos2(r.left() + 11., r.bottom() - 46. * (1. - FEET)), vec2(46., 46.));
             self.mark.place(ui, "mark", mark);
             if ui.interact(mark, ui.id().with("brand"), Sense::click()).on_hover_text(crate::LEGAL).on_hover_cursor(hand).clicked() {
+                self.mark.poke(ui.input(|i| i.time));
                 self.tab = Tab::ChampSelect;
             }
             let can = !self.shell.back.is_empty();
             let arrow = Rect::from_center_size(pos2(r.left() + 72., y), vec2(28., 32.));
             let resp = ui.interact(arrow, ui.id().with("back"), if can { Sense::click() } else { Sense::hover() });
             if can && resp.hovered() {
-                ui.painter().rect_filled(arrow, 6., CARD_HI);
+                ui.painter().rect_filled(arrow, INNER, OVER);
             }
-            text_at(ui, arrow.center(), Align2::CENTER_CENTER, "\u{e72b}", symbol(14.), if can { TEXT } else { BORDER });
+            text_at(ui, arrow.center(), Align2::CENTER_CENTER, "\u{e72b}", symbol(15.), if can { INK } else { INK.gamma_multiply(0.35) });
             if resp.on_hover_text("Back (Alt+Left)").clicked() {
                 self.go_back();
             }
@@ -278,21 +295,27 @@ impl App {
             for (n, (tab, label)) in TABS.into_iter().enumerate() {
                 let label = if live && tab == Tab::ChampSelect { "Live" } else { label };
                 let on = self.tab == tab;
-                let font = semi(if wide { 14.5 } else { 14. });
-                let w = ui.painter().layout_no_wrap(label.into(), font.clone(), TEXT).size().x + if wide { 28. } else { 20. };
-                let area = Rect::from_center_size(pos2(left + w / 2., y), vec2(w, CONTROL));
+                let size = if wide { 15. } else { 14. };
+                let dot = if live && tab == Tab::ChampSelect { 14. } else { 0. };
+                let w = ui.painter().layout_no_wrap(label.into(), heavy(size), INK).size().x + dot + if wide { 26. } else { 18. };
+                let area = Rect::from_center_size(pos2(left + w / 2., y), vec2(w, CONTROL + 3.));
                 let resp = ui.interact(area, ui.id().with(("nav", tab as usize)), Sense::click()).on_hover_cursor(hand);
                 resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, label));
                 if resp.has_focus() {
-                    ui.painter().rect_stroke(area, 7., Stroke::new(1.0_f32, ACCENT));
+                    ui.painter().rect_stroke(area, INNER, Stroke::new(2.0_f32, INK));
                 }
+                let middle = area.center() + vec2(dot / 2., 0.);
                 if on {
-                    chosen = Some(area.shrink2(vec2(if wide { 14. } else { 10. }, 0.)));
+                    chosen = Some(area);
+                    ui.painter().add(leaning_text(ui, middle, label, heavy(size), ACCENT));
+                } else {
+                    if resp.hovered() {
+                        ui.painter().rect_filled(area, INNER, OVER);
+                    }
+                    text_at(ui, middle, Align2::CENTER_CENTER, label, heavy(size), INK);
                 }
-                let ink = if on || resp.hovered() { TEXT } else { DIM };
-                text_at(ui, area.center(), Align2::CENTER_CENTER, label, font, ink);
-                if live && tab == Tab::ChampSelect {
-                    ui.painter().circle_filled(area.right_top() + vec2(-5., 7.), 3., GOOD);
+                if dot > 0. {
+                    ui.painter().circle_filled(pos2(area.left() + if wide { 17. } else { 13. }, y + if on { 2. } else { 0. }), 3.5, if on { GOOD } else { SAFE });
                 }
                 if resp.on_hover_text(format!("Ctrl+{}", n + 1)).clicked() {
                     self.open_tab(tab);
@@ -301,29 +324,33 @@ impl App {
             }
 
             let on = self.tab == Tab::Settings;
-            let gear = Rect::from_center_size(pos2(r.right() - 34., y), vec2(34., 32.));
+            let gear = Rect::from_center_size(pos2(r.right() - 34., y), vec2(36., 35.));
             let resp = ui.interact(gear, ui.id().with("settings"), Sense::click()).on_hover_text("Settings").on_hover_cursor(hand);
-            text_at(ui, gear.center(), Align2::CENTER_CENTER, "\u{e713}", symbol(17.), if on || resp.hovered() || resp.has_focus() { TEXT } else { DIM });
+            if !on && (resp.hovered() || resp.has_focus()) {
+                ui.painter().rect_filled(gear, INNER, OVER);
+            }
+            text_at(ui, gear.center(), Align2::CENTER_CENTER, "\u{e713}", symbol(18.), if on { ACCENT } else { INK });
             if resp.clicked() {
                 self.tab = Tab::Settings;
             }
-            if let Some(c) = chosen.or(on.then(|| gear.shrink2(vec2(6., 0.)))) {
+            if let Some(c) = chosen.or(on.then_some(gear)) {
                 let (x, w) = slide(ui, ui.id().with("tab"), c.left() - r.left(), c.width());
-                ui.painter().rect_filled(Rect::from_min_size(pos2(r.left() + x, r.bottom() - 3.), vec2(w, 3.)), 1.5, ACCENT);
+                let edge = label_edge(pos2(r.left() + x + w / 2., y), vec2(w, c.height()), 5.);
+                ui.painter().set(under, egui::Shape::convex_polygon(edge, INK, Stroke::NONE));
             }
 
-            let bounds = text_at(ui, pos2(gear.left() - 12., y), Align2::RIGHT_CENTER, status, semi(12.5), DIM);
-            ui.painter().circle_filled(pos2(bounds.left() - 10., y), 3.5, if online { GOOD } else { FAINT });
+            let bounds = text_at(ui, pos2(gear.left() - 12., y), Align2::RIGHT_CENTER, status, semi(13.), INK);
+            ui.painter().circle_filled(pos2(bounds.left() - 10., y), 4., if online { SAFE } else { INK.gamma_multiply(0.4) });
             let ready = self.shared.read().unwrap().update_ready.clone();
             let mut edge = bounds.left();
             if !ready.is_empty() && !live {
                 let label = "Update";
-                let w = ui.painter().layout_no_wrap(label.into(), semi(13.5), BG).size().x + 24.;
-                let area = Rect::from_center_size(pos2(bounds.left() - 30. - w / 2., y), vec2(w, 30.));
+                let w = ui.painter().layout_no_wrap(label.into(), heavy(14.), TEXT).size().x + 24.;
+                let area = Rect::from_center_size(pos2(bounds.left() - 30. - w / 2., y), vec2(w, CONTROL));
                 let resp = ui.interact(area, ui.id().with("update"), Sense::click()).on_hover_cursor(hand);
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
-                ui.painter().rect_filled(area, 7., if resp.hovered() || resp.has_focus() { TEXT } else { ACCENT });
-                text_at(ui, area.center(), Align2::CENTER_CENTER, label, semi(13.5), BG);
+                ui.painter().rect_filled(area, INNER, if resp.hovered() || resp.has_focus() { INK } else { FUR });
+                text_at(ui, area.center(), Align2::CENTER_CENTER, label, heavy(14.), TEXT);
                 if resp.on_hover_text(format!("Restart and install {ready}. It takes a few seconds.")).clicked() {
                     let _ = self.tx.send(Msg::Ui(UiCmd::InstallUpdate));
                     self.notify("Restarting to update");
@@ -342,13 +369,14 @@ impl App {
             let end = edge - if ready.is_empty() || live { 28. } else { 16. };
             let w = (end - left - 14.).min(300.);
             if w > 60. && meta.is_some() {
-                let find = Rect::from_min_max(pos2(end - w, y - CONTROL / 2.), pos2(end, y + CONTROL / 2.));
+                let find = Rect::from_min_max(pos2(end - w, y - CONTROL / 2. - 1.), pos2(end, y + CONTROL / 2. + 1.));
                 let resp = ui.interact(find, ui.id().with("find"), Sense::click()).on_hover_cursor(hand);
-                ui.painter().rect(find, 7., FIELD, Stroke::new(1.0_f32, if resp.hovered() || resp.has_focus() { ACCENT } else { BORDER }));
-                text_at(ui, pos2(find.left() + 17., y), Align2::CENTER_CENTER, "\u{e721}", symbol(13.), DIM);
-                text_at(ui, pos2(find.left() + 32., y), Align2::LEFT_CENTER, "Search", reg(13.5), DIM);
+                let edge = if resp.has_focus() { Stroke::new(2.0_f32, TEXT) } else { Stroke::NONE };
+                ui.painter().rect(find, INNER, if resp.hovered() { CARD_HI } else { INK }, edge);
+                text_at(ui, pos2(find.left() + 18., y), Align2::CENTER_CENTER, "\u{e721}", symbol(13.), DIM);
+                text_at(ui, pos2(find.left() + 34., y), Align2::LEFT_CENTER, "Search", reg(14.), DIM);
                 if w > 150. {
-                    text_at(ui, pos2(find.right() - 11., y), Align2::RIGHT_CENTER, "Ctrl K", semi(12.), FAINT);
+                    text_at(ui, pos2(find.right() - 12., y), Align2::RIGHT_CENTER, "Ctrl K", semi(12.), FAINT);
                 }
                 if resp.on_hover_text("Find a champion, augment, page or setting").clicked() {
                     self.shell.finder = Some(Default::default());
@@ -435,7 +463,7 @@ impl App {
         let screen = ctx.screen_rect();
         let back = egui::Area::new("finder-back".into()).order(egui::Order::Middle).fixed_pos(screen.min).show(ctx, |ui| {
             let (r, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
-            ui.painter().rect_filled(r, 0., Color32::from_black_alpha(150));
+            ui.painter().rect_filled(r, 0., BG.gamma_multiply(0.78));
             resp.clicked()
         });
         let hits = self.hits(&finder.query);
@@ -449,7 +477,7 @@ impl App {
         let mut chosen = hits.get(finder.at).copied().filter(|_| enter);
         let width = 560_f32.min(screen.width() - 60.);
         egui::Area::new("finder".into()).order(egui::Order::Foreground).anchor(Align2::CENTER_TOP, vec2(0., 84.)).show(ctx, |ui| {
-            egui::Frame::none().fill(PANEL).rounding(12.).stroke(Stroke::new(1.0_f32, BORDER)).inner_margin(Margin::same(10.)).show(ui, |ui| {
+            egui::Frame::none().fill(PANEL).rounding(ROUND).stroke(Stroke::new(1.0_f32, BORDER)).inner_margin(Margin::same(10.)).show(ui, |ui| {
                 ui.set_width(width);
                 let before = finder.query.clone();
                 search_box(ui, &mut finder.query, "Champion, augment, page or setting", width).request_focus();
@@ -466,7 +494,7 @@ impl App {
                     }
                     let here = finder.at == i;
                     if here {
-                        ui.painter().rect_filled(r, 7., CARD_HI);
+                        ui.painter().rect_filled(r, INNER, CARD_HI);
                     }
                     let art = Rect::from_center_size(pos2(r.left() + 26., r.center().y), vec2(32., 32.));
                     let (name, kind, tier) = match *hit {
@@ -502,10 +530,10 @@ impl App {
                     let mut right = r.right() - 14.;
                     if let Some(rating) = tier {
                         if here {
-                            self.mark.over(rating.delta);
+                            self.mark.over(rating.mood());
                         }
                         right = text_at(ui, pos2(right, r.center().y), Align2::RIGHT_CENTER, &pct(rating.wr), semi(13.), DIM).left() - 40.;
-                        tier_pill_at(ui, pos2(right, r.center().y), rating.tier, 12.5);
+                        tier_at(ui, pos2(right, r.center().y), rating.tier, 12.5);
                         right -= 12.;
                     }
                     let right = text_at(ui, pos2(right, r.center().y), Align2::RIGHT_CENTER, kind, reg(12.5), FAINT).left();
@@ -537,7 +565,7 @@ impl App {
         let screen = ctx.screen_rect();
         let away = egui::Area::new("keys-back".into()).order(egui::Order::Middle).fixed_pos(screen.min).show(ctx, |ui| {
             let (r, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
-            ui.painter().rect_filled(r, 0., Color32::from_black_alpha(150));
+            ui.painter().rect_filled(r, 0., BG.gamma_multiply(0.78));
             resp.clicked()
         });
         let c = &self.cfg;
@@ -557,7 +585,7 @@ impl App {
         ];
         let mut settings = false;
         egui::Area::new("keys".into()).order(egui::Order::Foreground).anchor(Align2::CENTER_CENTER, vec2(0., 0.)).show(ctx, |ui| {
-            egui::Frame::none().fill(PANEL).rounding(12.).stroke(Stroke::new(1.0_f32, BORDER)).inner_margin(Margin::same(24.)).show(ui, |ui| {
+            egui::Frame::none().fill(PANEL).rounding(ROUND).stroke(Stroke::new(1.0_f32, BORDER)).inner_margin(Margin::same(24.)).show(ui, |ui| {
                 ui.set_width(460.);
                 ui.label(RichText::new("Shortcuts").font(heavy(24.)));
                 for (name, list) in [("In this window", &here[..]), ("Anywhere, also during a match", &anywhere[..])] {

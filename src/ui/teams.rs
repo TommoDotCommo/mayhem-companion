@@ -3,17 +3,17 @@ use super::*;
 use crate::board::{Board, Row};
 use crate::facts::thousands;
 use crate::matchup::Matchup;
+use versus::CHANCE;
 
-const CHANCE: &str = "From arammeta's model of both teams' champions, damage and roles. It knows nothing about the players or what has happened since.";
 const PHYSICAL: Color32 = Color32::from_rgb(0xf0, 0x9a, 0x5a);
 const MAGIC: Color32 = Color32::from_rgb(0x6f, 0x9c, 0xff);
 
 impl App {
     /// Your team on the left, theirs on the right, each with the richest player first.
-    pub(super) fn teams(&mut self, ui: &mut Ui, meta: &Meta, board: Option<&Board>, matchup: Option<&Matchup>) {
+    pub(super) fn teams(&mut self, ui: &mut Ui, meta: &Meta, board: Option<&Board>, matchup: Option<&Matchup>, mine: Option<u32>) {
         let Some(b) = board else {
             if let Some(m) = matchup {
-                self.line_up(ui, meta, m);
+                self.versus(ui, meta, m, mine);
             }
             return;
         };
@@ -27,7 +27,7 @@ impl App {
                 chip(ui, &format!("{whose} inhibitor {}:{:02}", left / 60, left % 60), TEXT, CARD_HI).on_hover_text("Until it's back");
             }
             if let Some(c) = &b.call {
-                chip(ui, &format!("{}: {}", c.word(), c.why()), BG, if c.push { GOOD } else { BAD });
+                label(ui, &format!("{}: {}", c.word(), c.why()), 14., if c.push { GOOD } else { BAD }, INK);
             }
         });
         let mut open = None;
@@ -45,7 +45,7 @@ impl App {
                 l if l > 0 => (format!("{by} ahead"), GOOD),
                 _ => (format!("{by} behind"), BAD),
             };
-            text_at(ui, pos2(r.center().x, y), Align2::CENTER_CENTER, &word, heavy(18.), ink);
+            text_at(ui, pos2(r.center().x, y), Align2::CENTER_CENTER, &word, heavy(19.), ink);
             let top = sides.iter().flatten().map(|r| r.gold).max().unwrap_or(0).max(1);
             for i in 0..sides[0].len().max(sides[1].len()) {
                 let pair = [sides[0].get(i), sides[1].get(i)];
@@ -55,7 +55,7 @@ impl App {
                         let Some(r) = pair[s] else { continue };
                         // the colour marks which of the two is clearly richer
                         let ahead = gold[s] as f32 > gold[1 - s] as f32 * 1.1;
-                        let ink = if ahead { [GOOD, BAD][s] } else { FAINT };
+                        let ink = if ahead { [GOOD, BAD][s] } else { TEXT };
                         if self.player(ui, meta, r, s == 1, r.gold as f32 / top as f32, ink) {
                             open = Some(r.champ);
                         }
@@ -68,53 +68,12 @@ impl App {
         }
     }
 
-    /// The ten champions facing each other, with your chance between them: before there is anything to
-    /// compare, this is the match.
-    fn line_up(&mut self, ui: &mut Ui, meta: &Meta, m: &Matchup) {
-        let mut open = None;
-        ui.add_space(10.);
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 150.), Sense::hover());
-        ui.painter().rect_filled(r, 12., Color32::from_rgba_unmultiplied(0x13, 0x0e, 0x22, 214));
-        let middle = if m.chance.is_some() { 190. } else { 40. };
-        let half = (r.width() - middle) / 2. - 14.;
-        let cell = half / m.ours.len().max(m.theirs.len()).max(5) as f32;
-        let size = (cell - 12.).min(76.);
-        for (s, team) in [&m.ours, &m.theirs].into_iter().enumerate() {
-            let start = if s == 0 { r.left() + 14. } else { r.right() - 14. - half };
-            text_at(ui, pos2(start + 6., r.top() + 20.), Align2::LEFT_CENTER, ["Your team", "Their team"][s], semi(13.5), DIM);
-            for (i, cid) in team.iter().enumerate() {
-                let spot = Rect::from_min_size(pos2(start + cell * i as f32, r.top() + 34.), vec2(cell, 108.));
-                let resp = ui.interact(spot, ui.id().with(("line-up", s, i)), Sense::click());
-                if resp.hovered() {
-                    ui.painter().rect_filled(spot, 8., CARD_HI);
-                }
-                let info = meta.champs.get(&cid.to_string());
-                let tex = self.tex(ui.ctx(), &info.map(|c| c.image.clone()).unwrap_or_default());
-                paint_icon(ui, Rect::from_center_size(pos2(spot.center().x, spot.top() + 42.), vec2(size, size)), tex, 9.);
-                let name = meta.champ_name(*cid);
-                let w = ui.painter().layout_no_wrap(name.into(), semi(13.), TEXT).size().x.min(cell - 4.);
-                clipped_text(ui, pos2(spot.center().x - w / 2., spot.top() + 84.), name, semi(13.), TEXT, cell - 4.);
-                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(name).clicked() {
-                    open = Some(*cid);
-                }
-            }
-        }
-        if let Some(c) = m.chance {
-            let ink = if c >= 0.53 { GOOD } else if c <= 0.47 { BAD } else { TEXT };
-            text_at(ui, pos2(r.center().x, r.center().y - 8.), Align2::CENTER_CENTER, &format!("{:.0}%", c * 100.), heavy(50.), ink);
-            text_at(ui, pos2(r.center().x, r.center().y + 32.), Align2::CENTER_CENTER, "to win on champions alone", reg(13.), DIM);
-            ui.interact(Rect::from_center_size(r.center(), vec2(middle - 20., 100.)), ui.id().with("chance"), Sense::hover()).on_hover_text(CHANCE);
-        }
-        if let Some(cid) = open {
-            self.show_champion(cid);
-        }
-    }
-
     /// One player, mirrored for the enemy side; `share` is how long their bar is next to the longest.
+    /// Yours is yellow.
     fn player(&mut self, ui: &mut Ui, meta: &Meta, p: &Row, flip: bool, share: f32, color: Color32) -> bool {
         let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 42.), Sense::click());
-        if p.me || resp.hovered() {
-            ui.painter().rect_filled(r, 7., if resp.hovered() { CARD_HI } else { CARD });
+        if resp.hovered() {
+            ui.painter().rect_filled(r, INNER, CARD_HI);
         }
         // x counts from the outside edge inward
         let x = |d: f32| if flip { r.right() - d } else { r.left() + d };
@@ -122,9 +81,9 @@ impl App {
         let art = Rect::from_center_size(pos2(x(23.), y), vec2(34., 34.));
         let info = meta.champs.get(&p.champ.to_string());
         let tex = self.tex(ui.ctx(), &info.map(|c| c.image.clone()).unwrap_or_default());
-        paint_icon(ui, art, tex, 6.);
+        paint_icon(ui, art, tex, INNER);
         if let Some(s) = p.dead {
-            ui.painter().rect_filled(art, 6., Color32::from_black_alpha(190));
+            ui.painter().rect_filled(art, INNER, Color32::from_black_alpha(190));
             text_at(ui, art.center(), Align2::CENTER_CENTER, &s.to_string(), heavy(17.), TEXT);
         }
         let ink = if p.dead.is_some() { DIM } else { TEXT };
@@ -139,11 +98,11 @@ impl App {
         // the bars of both sides start in the middle of the card
         let inner = r.width() - 8.;
         let far = if flip { Align2::LEFT_CENTER } else { Align2::RIGHT_CENTER };
-        text_at(ui, pos2(x(inner), y), far, &thousands(p.gold as u64), semi(13.5), if color == FAINT { DIM } else { color });
+        text_at(ui, pos2(x(inner), y), far, &thousands(p.gold as u64), semi(14.), color);
         let (from, to) = (inner - 54., 176.);
         if from > to + 20. {
             let end = from - (from - to) * share.clamp(0.01, 1.);
-            ui.painter().rect_filled(Rect::from_two_pos(pos2(x(from), y - 4.), pos2(x(end), y + 4.)), 4., color);
+            ui.painter().rect_filled(Rect::from_two_pos(pos2(x(from), y - 5.), pos2(x(end), y + 5.)), 2., if p.me { ACCENT } else { EVEN });
         }
         let tip = match p.dead {
             Some(s) => format!("{}, back in {s} s", meta.champ_name(p.champ)),
@@ -196,11 +155,11 @@ impl App {
                     for (s, (own, other)) in [(ours, theirs), (theirs, ours)].into_iter().enumerate() {
                         // 0 is a usual team, so it fills half
                         let w = room * ((own + 2.2) / 4.4).clamp(0.04, 1.);
-                        let ink = if own - other >= 0.6 { [GOOD, BAD][s] } else { FAINT };
+                        let ink = if own - other >= 0.6 { [GOOD, BAD][s] } else { EVEN };
                         let c = r.center();
                         let start = if s == 0 { c.x - 54. } else { c.x + 54. };
                         let end = if s == 0 { start - w } else { start + w };
-                        ui.painter().rect_filled(Rect::from_two_pos(pos2(start, c.y - 4.), pos2(end, c.y + 4.)), 4., ink);
+                        ui.painter().rect_filled(Rect::from_two_pos(pos2(start, c.y - 4.), pos2(end, c.y + 4.)), 2., ink);
                     }
                     resp.on_hover_text("Compared with a usual team of five");
                 }
@@ -213,6 +172,6 @@ impl App {
 fn share_bar(ui: &mut Ui, share: f32, inks: [Color32; 2]) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 8.), Sense::hover());
     let cut = r.left() + (r.width() - 3.) * share.clamp(0.02, 0.98);
-    ui.painter().rect_filled(Rect::from_min_max(r.min, pos2(cut, r.bottom())), 4., inks[0]);
-    ui.painter().rect_filled(Rect::from_min_max(pos2(cut + 3., r.top()), r.max), 4., inks[1]);
+    ui.painter().rect_filled(Rect::from_min_max(r.min, pos2(cut, r.bottom())), 2., inks[0]);
+    ui.painter().rect_filled(Rect::from_min_max(pos2(cut + 3., r.top()), r.max), 2., inks[1]);
 }

@@ -1,5 +1,7 @@
-//! Companion window (egui, GPU-rendered, repaints only on input or new data, or for the sticker on Home).
+//! Companion window (egui, GPU-rendered). It repaints on input or new data, and while something on the
+//! page moves: the label on Home, the light behind the creature, a letter from A up.
 
+mod art;
 mod augments;
 mod backdrop;
 mod challenges;
@@ -10,15 +12,20 @@ mod images;
 mod history;
 mod insights;
 mod lab;
+mod ladder;
 mod live;
 mod mark;
+mod paint;
 mod placement;
 mod practice;
 mod settings;
+mod share;
+mod shelf;
 mod shell;
 mod teams;
 #[cfg(test)]
 mod tests;
+mod versus;
 mod widgets;
 
 use crate::builds::Builds;
@@ -35,7 +42,7 @@ use std::collections::HashMap;
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use widgets::*;
-pub use widgets::setup;
+pub use widgets::{animations_wanted, setup};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tab {
@@ -131,6 +138,8 @@ pub struct App {
     preview_champ: Option<u32>,
     /// The offer whose pick is being corrected, and when its match started.
     fixing: Option<(f64, usize)>,
+    /// The cards on offer, and since when.
+    dealt: Vec<(u32, f64)>,
 
     history_group: crate::history::Group,
     challenges: Option<crate::challenges::Snapshot>,
@@ -191,6 +200,7 @@ impl App {
             tracked_challenge: None,
             preview_champ: None,
             fixing: None,
+            dealt: vec![],
 
             history_group: crate::history::Group::Champion,
             challenges: None,
@@ -345,6 +355,7 @@ impl eframe::App for App {
             }
             if let Some(hwnd) = placement::own_window(crate::NAME) {
                 placement::set_icon(hwnd);
+                placement::dress(hwnd);
                 placement::restore(hwnd);
                 placement::move_to(hwnd,&self.cfg.companion_monitor);
                 placement::keep_saved(hwnd);
@@ -361,6 +372,7 @@ impl App {
         let behind = ctx.layer_painter(egui::LayerId::background()).add(egui::Shape::Noop);
         set_scrolled(ctx, 0.);
         self.mark.asleep = self.data.meta_cached().is_none() && self.data.load_error("meta").is_some();
+        art::tidy(ctx, self.mark.asleep);
         self.draw_page(ctx);
         self.mark.paint(ctx);
         self.paint_backdrop(ctx, behind);

@@ -3,52 +3,73 @@
 <meta charset="utf-8">
 <title>Mayhaps for OBS</title>
 <style>
-@font-face { font-family: Bricolage; src: url(font.ttf); font-weight: 700 }
-:root { --ink: #f7f4ff; --dim: #c0b7d8; --panel: rgba(20, 15, 36, .93); --well: #251c40 }
+/* the app's fonts and colors, see src/face.rs and src/ui/widgets.rs */
+@font-face { font-family: Bricolage; src: url(font.ttf); font-weight: 800 }
+@font-face { font-family: Bricolage; src: url(semi.ttf); font-weight: 600 }
+:root { --text: #fffdf8; --dim: #c0b2e0; --panel: #160a31; --card: #1f1042; --head: #361a70; --lit: #4f29a0; --yellow: #ffc814; --light-yellow: #ffdd5c; --ink: #1d0a45; --fur: #6a1be0 }
 * { box-sizing: border-box; margin: 0 }
 html { font-size: 16px }
-body { font: 600 1rem/1.25 "Segoe UI", system-ui, sans-serif; color: var(--ink); background: transparent; overflow: hidden }
-#all { position: fixed; left: 1.25rem; bottom: 1.25rem; display: flex; flex-direction: column; gap: .6rem; align-items: flex-start; opacity: 0; transition: opacity .4s }
+body { font: 600 1rem/1.2 Bricolage, "Segoe UI", system-ui, sans-serif; color: var(--text); background: transparent; overflow: hidden }
+#all { position: fixed; left: 1.25rem; bottom: 1.25rem; display: flex; flex-direction: column; gap: .8rem; align-items: flex-start; opacity: 0; transition: opacity .4s }
 #all.on { opacity: 1 }
 .right #all { left: auto; right: 1.25rem; align-items: flex-end }
 .top #all { bottom: auto; top: 1.25rem; flex-direction: column-reverse }
 
-#run { display: flex; align-items: center; gap: .9rem; padding: .6rem .9rem .6rem .6rem; background: var(--panel); border-radius: .6rem }
-#face { width: 3.6rem; height: 3.6rem; border-radius: .4rem; background: var(--well); object-fit: cover }
-#who { min-width: 6.5rem }
-#name { font: 700 1.35rem/1.1 Bricolage, sans-serif; white-space: nowrap }
-#facts { color: var(--dim); font-size: .9rem; white-space: nowrap }
-#picks { display: flex; gap: .4rem }
+/* who you play, on the yellow with its cut edge, then what you took */
+#run { display: flex; align-items: center; background: var(--panel); border-radius: .5rem; overflow: hidden }
+#you { position: relative; z-index: 0; display: flex; align-items: center; gap: .8rem; padding: .6rem 3rem .6rem .6rem; color: var(--ink) }
+#you::before, #you::after { content: ""; position: absolute; inset: 0; z-index: -1; background: var(--fur); clip-path: polygon(0 0, 100% 0, calc(100% - 1.3rem) 100%, 0 100%) }
+#you::after { background: var(--yellow); right: .5rem }
+#portrait { width: 3.6rem; height: 3.6rem; border-radius: .375rem; background: var(--ink); object-fit: cover }
+#name { font: 800 1.5rem/1.1 Bricolage, sans-serif; white-space: nowrap }
+#facts { font-size: .95rem; white-space: nowrap }
+#picks { display: flex; gap: .45rem; padding: 0 .7rem 0 .3rem }
 
 /* the game's own cut-corner card frame, in the card's rarity */
-.frame { --edge: #4a3f6b; --cut: 18%; background: var(--edge); padding: 2px;
+.slot { --edge: var(--head); --cut: 18%; width: 3.2rem; height: 3.2rem; flex: none; padding: 2px; background: var(--edge);
   clip-path: polygon(var(--cut) 0, calc(100% - var(--cut)) 0, 100% var(--cut), 100% calc(100% - var(--cut)), calc(100% - var(--cut)) 100%, var(--cut) 100%, 0 calc(100% - var(--cut)), 0 var(--cut)) }
-.frame > * { width: 100%; height: 100%; background: #0d0919; clip-path: inherit }
+.slot > div { width: 100%; height: 100%; display: grid; place-items: center; background: #0f0722; clip-path: inherit }
+.slot img { width: 78%; height: 78% }
+.slot.empty > div { background: var(--card) }
 .Silver { --edge: #c3cad4 } .Gold { --edge: #e8ae5c } .Prismatic { --edge: linear-gradient(135deg, #ff8fd0, #be96ff 50%, #70d6ff) }
-.slot { width: 3.2rem; height: 3.2rem }
-.slot > div { display: grid; place-items: center }
-.slot img { width: 76%; height: 76% }
-.slot.empty { opacity: .55 }
 
-#offer { display: flex; gap: .6rem }
+/* the offer: only the card to take is yellow */
+#offer { display: flex; gap: .8rem; align-items: flex-end }
 #offer:empty { display: none }
-.card { width: 12.5rem; --cut: .8rem; animation: deal .28s ease-out backwards }
-.card > div { padding: .7rem .8rem .75rem; background: #140f24 }
+.card { width: 13.5rem; background: var(--card); border-radius: .5rem; animation: deal .28s ease-out backwards }
 .card:nth-child(2) { animation-delay: .05s } .card:nth-child(3) { animation-delay: .1s }
-.call { font: 700 1.15rem/1.2 Bricolage, sans-serif; min-height: 1.4rem }
-.line { display: flex; align-items: center; gap: .55rem; margin-top: .4rem }
-.line img { width: 2.6rem; height: 2.6rem; flex: none }
+.call { --side: 2.8rem; --ray: var(--lit); position: relative; display: flex; align-items: center; height: 2.5rem; padding: 0 .8rem; background: var(--head); border-radius: .5rem .5rem 0 0; font: 800 1.25rem/1 Bricolage, sans-serif }
+/* the light behind the creature, and it: some need more room than others */
+.call::before { content: ""; position: absolute; inset: 0; border-radius: inherit; opacity: var(--light, 0);
+  background: repeating-conic-gradient(at calc(.45rem + var(--side) / 2) calc(100% - var(--side) / 2), var(--ray) 0 12deg, transparent 0 24deg) }
+.face { position: absolute; left: calc(.45rem - var(--side) * (var(--room) - 1) / 2); bottom: calc(var(--side) * -.042); width: calc(var(--side) * var(--room)); height: calc(var(--side) * var(--room)); animation: jump .4s .25s }
+.call span { position: relative }
+.face + span { margin-left: calc(var(--side) + .1rem) }
+.best { box-shadow: 0 0 0 .2rem var(--yellow); background: linear-gradient(var(--yellow) 2.5rem, var(--card) 0) }
+.best .call { --side: 3.8rem; --ray: var(--light-yellow); height: 2.9rem; background: var(--yellow); color: var(--ink) }
+/* pictures side by side, one after the other */
+.strip { background: 0 0 / auto 100% no-repeat }
+.strip.moves { animation: strip var(--lap) steps(var(--count)) infinite }
+.face.moves { animation: strip var(--lap) steps(var(--count)) infinite, jump .4s .25s }
+.what, .worth { display: flex; align-items: center; gap: .7rem; padding: .65rem .75rem 0 }
+.worth { padding: .45rem .75rem .7rem }
 .title { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical }
-.tier { font: 700 .85rem/1 Bricolage, sans-serif; color: #111; padding: .18rem .4rem; border-radius: .25rem }
-.rate { color: var(--dim); font-size: .9rem }
+/* the letter is a little below the middle of its picture, as there are flames above it */
+.tier { --size: 2.4rem; --wide: calc(var(--size) * 1.467); position: relative; top: calc(var(--size) * -.16); flex: none; width: var(--wide); height: calc(var(--size) * 1.333); margin: -.6rem calc((3.2rem - var(--wide)) / 2) }
+.rate { font: 800 1.35rem/1 Bricolage, sans-serif }
+.rate small { font-weight: 600; font-size: .9rem; color: var(--dim) }
 @keyframes deal { from { opacity: 0; transform: translateY(.6rem) } }
-@media (prefers-reduced-motion: reduce) { .card { animation: none } #all { transition: none } }
+@keyframes strip { to { background-position-x: calc(100% * var(--count) / (var(--count) - 1)) } }
+@keyframes jump { 0%, 100% { animation-timing-function: ease-out } 50% { transform: translateY(calc(var(--side) * var(--up) * -1)); animation-timing-function: ease-in } }
+@media (prefers-reduced-motion: reduce) { .card, .strip.moves, .face { animation: none } #all { transition: none } }
 </style>
 <div id="all">
   <div id="offer"></div>
   <div id="run">
-    <img id="face" alt="">
-    <div id="who"><div id="name"></div><div id="facts"></div></div>
+    <div id="you">
+      <img id="portrait" alt="">
+      <div><div id="name"></div><div id="facts"></div></div>
+    </div>
     <div id="picks"></div>
   </div>
 </div>
@@ -61,34 +82,52 @@ const size = Number(ask.get('size'))
 if (size >= .5 && size <= 3) document.documentElement.style.fontSize = 16 * size + 'px'
 
 const el = (cls, ...kids) => { const e = document.createElement('div'); e.className = cls; e.append(...kids); return e }
+const text = (tag, s) => { const e = document.createElement(tag); e.textContent = s; return e }
 const img = src => { const e = new Image(); e.alt = ''; if (src) e.src = src; return e }
-const rgb = c => `rgb(${c.join()})`
-const sentence = s => s[0] + s.slice(1).toLowerCase()
+function strip(cls, p) {
+  const e = el('strip ' + cls + (p.count > 1 ? ' moves' : ''))
+  e.style.backgroundImage = `url(${p.src})`
+  e.style.setProperty('--count', p.count)
+  e.style.setProperty('--lap', p.lap + 's')
+  return e
+}
 
 function slot(p) {
-  return el('frame slot ' + (p ? p.rarity : 'empty'), el('', ...(p ? [img(p.icon)] : [])))
+  return el('slot ' + (p ? p.rarity : 'empty'), el('', ...(p ? [img(p.icon)] : [])))
 }
 function card(c) {
-  const call = el('call', c.call ? sentence(c.call[0]) : '')
-  if (c.call) call.style.color = rgb(c.call[1])
-  const tier = el('tier', c.tier); tier.style.background = rgb(c.color)
-  const line = [tier, ...(c.wr == null ? [] : [el('rate', c.wr.toFixed(1) + '% win rate')])]
-  return el('frame card ' + c.rarity, el('', call, el('line', img(c.icon), el('title', c.name)), el('line', ...line)))
+  const worth = [strip('tier', c.letter)]
+  if (c.wr != null) worth.push(el('rate', c.wr.toFixed(1) + '% ', text('small', 'win rate')))
+  const parts = [el('what', slot(c), el('title', c.name)), el('worth', ...worth)]
+  if (c.call) {
+    const call = el('call', ...(c.face ? [strip('face', c.face)] : []), text('span', c.call))
+    for (const k of ['room', 'light', 'up']) if (c.face) call.style.setProperty('--' + k, c.face[k])
+    parts.unshift(call)
+  }
+  return el('card' + (c.best ? ' best' : ''), ...parts)
 }
 
 // redraw only what changed, so nothing flickers and cards are dealt once
+let dealt = 0
+// pictures take a moment to be made, so cards are dealt once theirs are there
+const there = p => { const e = img(p.src); return e.decode().catch(() => {}) }
+async function deal(cards) {
+  const turn = ++dealt, parts = cards.flatMap(c => [c.letter, c.face]).filter(p => p)
+  if (parts.length) await Promise.race([Promise.all(parts.map(there)), new Promise(r => setTimeout(r, 1000))])
+  if (turn === dealt) $('offer').replaceChildren(...cards.map(card))
+}
 const last = {}
 const changed = (k, v) => { const s = JSON.stringify(v); if (last[k] === s) return false; last[k] = s; return true }
 function show(s) {
   $('all').classList.toggle('on', s.on)
   if (!s.on) return
-  if (changed('champion', s.champion)) { $('name').textContent = s.champion?.name ?? ''; if (s.champion) $('face').src = s.champion.icon }
+  if (changed('champion', s.champion)) { $('name').textContent = s.champion?.name ?? ''; if (s.champion) $('portrait').src = s.champion.icon }
   const facts = ['Level ' + s.level]
   if (s.score != null) facts.push('draft score ' + s.score)
   else if (s.chance != null) facts.push(s.chance + '% to win at the draft')
   $('facts').textContent = facts.join(', ')
   if (changed('picks', s.picks)) $('picks').replaceChildren(...Array.from({ length: Math.max(4, s.picks.length) }, (_, i) => slot(s.picks[i])))
-  if (changed('cards', s.cards)) $('offer').replaceChildren(...s.cards.map(card))
+  if (changed('cards', s.cards)) deal(s.cards)
 }
 async function tick() {
   try { show(await (await fetch('state.json')).json()) } catch { $('all').classList.remove('on') }

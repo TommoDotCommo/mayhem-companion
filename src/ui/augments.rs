@@ -1,6 +1,6 @@
 //! Every augment on tier shelves, with the selected one shown as its in-game card.
 use super::*;
-use champions::{shelf, tiles};
+use champions::tiles;
 
 impl App {
     pub(super) fn reset_augments(&mut self) {
@@ -50,7 +50,7 @@ impl App {
                     ui.selectable_value(&mut self.aug_cat, Some(c.clone()), meta.cat_label(c));
                 }
             });
-            if ui.add(egui::Button::new("★ Rated").selected(self.starred)).on_hover_text("Only augments you've given stars").clicked() {
+            if switch(ui, self.starred, "★ Rated").on_hover_text("Only augments you've given stars").clicked() {
                 self.starred = !self.starred;
             }
         });
@@ -72,9 +72,9 @@ impl App {
             .collect();
         if rows.is_empty() {
             if self.starred && self.cfg.augment_stars.is_empty() {
-                empty_state(ui, "\u{e734}", "Nothing rated yet", "Give augments stars in the panel on the right to collect them here.");
+                empty_state(ui, Some(0.5), "Nothing rated yet", "Give augments stars in the panel on the right to collect them here.");
             } else {
-                empty_state(ui, "\u{e721}", "No augments match", "Try a shorter name, or widen the filters above.");
+                empty_state(ui, Some(0.1), "No augments match", "Try a shorter name, or widen the filters above.");
             }
             return;
         }
@@ -82,10 +82,11 @@ impl App {
             self.aug_selected = Some(self.aug_rows[rows[0]].id);
         }
         page_scroll(ui, "augment-wall", |ui| {
-            const TILE: [f32; 3] = [178., 54., 6.];
+            const TILE: [f32; 3] = [168., 54., 6.];
             let tiers: Vec<Tier> = self.aug_rows.iter().map(|r| r.rating.tier).collect();
             let groups: Vec<&[usize]> = rows.chunk_by(|a, b| tiers[*a] == tiers[*b]).collect();
-            let across = champions::fit(ui.available_width() - champions::SHELF, TILE[0], TILE[2]).0;
+            let room = ui.available_width();
+            let across = champions::fit(room - shelf::beside(room), TILE[0], TILE[2]).0;
             let moved = self.walk_augments(ui, &groups, across);
             for group in groups {
                 let tier = tiers[group[0]];
@@ -93,7 +94,7 @@ impl App {
                     let top = ui.cursor().min + vec2(0., (at / across) as f32 * (TILE[1] + TILE[2]));
                     ui.scroll_to_rect(Rect::from_min_size(top, vec2(10., TILE[1])).expand(20.), None);
                 }
-                shelf(ui, tier, group.len(), |ui| tiles(ui, group, TILE[0], TILE[1], TILE[2], |ui, r, i| self.aug_tile(ui, r, *i)));
+                shelf::shelf(ui, tier, group.len(), |ui| tiles(ui, group, TILE[0], TILE[1], TILE[2], |ui, r, i| self.aug_tile(ui, r, *i)));
             }
             ui.colored_label(FAINT, "Tiers compare win rates across all champions with 50%.");
             ui.add_space(10.);
@@ -130,20 +131,22 @@ impl App {
         let resp = ui.interact(r, ui.id().with(("aug", id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, &row.name));
         if selected || resp.hovered() || resp.has_focus() {
-            ui.painter().rect_filled(r, 8., CARD_HI);
+            ui.painter().rect_filled(r, INNER, CARD_HI);
         }
         if resp.hovered() || resp.has_focus() {
-            self.mark.over(row.rating.delta);
+            self.mark.over(row.rating.mood());
         }
         if selected {
-            ui.painter().rect_stroke(r.shrink(0.5), 8., Stroke::new(1.0_f32, ACCENT));
+            ui.painter().rect_stroke(r.shrink(1.), INNER, Stroke::new(2.0_f32, ACCENT));
         }
         let y = r.center().y;
         let art = Rect::from_center_size(pos2(r.left() + 27., y), vec2(42., 42.));
         let tex = self.images.get(ui.ctx(), &row.icon);
         aug_token(ui, art, tex, Some(row.rarity));
         let (x, w) = (art.right() + 9., r.right() - art.right() - 15.);
-        clipped_text(ui, pos2(x, y - 18.), &row.name, semi(13.5), TEXT, w);
+        let long = ui.painter().layout_no_wrap(row.name.clone(), semi(13.5), TEXT).size().x;
+        let size = (13.3 * w / long).clamp(11.5, 13.5);
+        clipped_text(ui, pos2(x, y - 1.8 - size * 1.2), &row.name, semi(size), TEXT, w);
         let wr = text_at(ui, pos2(x, y + 10.), Align2::LEFT_CENTER, &pct(row.rating.wr), reg(12.5), DIM);
         if let Some(n) = self.cfg.augment_stars.get(&id) {
             text_at(ui, pos2(wr.right() + 8., y + 9.), Align2::LEFT_CENTER, &"★".repeat(*n as usize), reg(11.), DIM);
@@ -161,7 +164,7 @@ impl App {
                 let name = crate::combos::name(meta, id);
                 let w = ui.painter().layout_no_wrap(name.clone(), semi(13.), TEXT).size().x + 66.;
                 let (r, resp) = ui.allocate_exact_size(vec2(w, CONTROL), Sense::click());
-                ui.painter().rect_filled(r, 7., if resp.hovered() { CARD_HI } else { PANEL });
+                ui.painter().rect_filled(r, INNER, if resp.hovered() { CARD_HI } else { CARD });
                 let row = self.aug_rows.iter().find(|r| r.id == id);
                 let tex = row.and_then(|row| self.images.get(ui.ctx(), &row.icon));
                 aug_token(ui, Rect::from_center_size(pos2(r.left() + 17., r.center().y), vec2(24., 24.)), tex, row.map(|r| r.rarity));
@@ -186,7 +189,7 @@ impl App {
         };
         let (name, url, desc, labels, rating, rarity) =
             (row.name.clone(), row.icon.clone(), row.desc.clone(), row.cat_labels.join(", "), row.rating, row.rarity);
-        self.mark.about(rating.delta);
+        self.mark.about(rating.mood());
         let w = ui.available_width() - 8.;
         ui.set_max_width(w);
 
@@ -211,13 +214,18 @@ impl App {
                 }
             });
         });
-        let shapes = frame_shapes(body.response.rect.shrink(1.), 16., Some(rarity), CARD, 2.);
+        let card = body.response.rect.shrink(1.);
+        let shapes = frame_shapes(card, 16., Some(rarity), CARD, 2.);
         ui.painter().set(back.0, shapes.0);
         ui.painter().set(back.1, shapes.1);
+        let age = age_of(ui.ctx(), "augment", id);
+        if age < 0.2 {
+            ui.ctx().request_repaint();
+        }
+        emblem(ui, card.right_top() + vec2(-52., 50.), rating.tier, if rating.tier == Tier::SPlus { 56. } else { 72. }, done(age, 0., 0.16));
 
         ui.add_space(8.);
         ui.horizontal(|ui| {
-            tier_pill(ui, rating.tier, 16.);
             ui.label(RichText::new(pct(rating.wr)).font(heavy(24.)));
             ui.colored_label(DIM, format!("in {}", in_games(rating.games)));
         });
@@ -245,8 +253,7 @@ impl App {
         });
         let tracked = self.cfg.augment_goal.contains(&id);
         let room = tracked || self.cfg.augment_goal.len() < 4;
-        if ui
-            .add_enabled(room, egui::Button::new(if tracked { "Remove from my set" } else { "Add to my set" }))
+        if button_if(ui, room, if tracked { "Remove from my set" } else { "Add to my set" })
             .on_hover_text("Up to four augments to look out for in game")
             .on_disabled_hover_text("Your set already has four augments")
             .clicked()
@@ -263,7 +270,7 @@ impl App {
             section(ui, "Pairs with");
             ui.horizontal_wrapped(|ui| {
                 for pair in partners {
-                    if ui.button(crate::combos::name(meta, pair.partner)).on_hover_text(pair.kind).clicked() {
+                    if button(ui, crate::combos::name(meta, pair.partner)).on_hover_text(pair.kind).clicked() {
                         self.aug_selected = Some(pair.partner);
                     }
                 }
@@ -286,7 +293,7 @@ impl App {
                     open = Some(*cid);
                 }
                 if ui.rect_contains_pointer(r) {
-                    app.mark.over(rating.delta); // with this augment, not on their own
+                    app.mark.over(rating.mood()); // with this augment, not on their own
                 }
             })
         };

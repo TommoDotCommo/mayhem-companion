@@ -31,8 +31,10 @@ pub(super) fn in_games(n: f64) -> String {
     if n.round() == 1. { "1 game".into() } else { format!("{} games", games(n)) }
 }
 
-/// How wide the m of the name is beside your last match.
-const NAME: f32 = 52.;
+/// How wide the m of the name is, for a page this wide.
+fn name_side(page: f32) -> f32 {
+    (page * 0.072).clamp(54., 132.)
+}
 
 impl App {
     pub(super) fn dashboard(&mut self, ctx: &egui::Context, meta: &Meta, last: Option<u32>) {
@@ -40,15 +42,22 @@ impl App {
         self.load_challenges();
         page(ctx, |ui| {
             page_scroll(ui, "home", |ui| {
-                match self.history_records.first().cloned() {
-                    Some(game) => self.lately(ui, meta, &game),
-                    None => self.welcome(ui, meta, last),
+                let last_game = self.history_records.first().cloned();
+                match &last_game {
+                    Some(game) => self.lately(ui, meta, game),
+                    None => {
+                        self.welcome(ui, meta, last);
+                        self.ladder(ui);
+                    }
                 }
                 split(ui, 18., &[1.15, 1., 1.], |cols| {
                     self.strongest(&mut cols[0], meta);
                     self.movers(&mut cols[1], meta);
                     self.next_goals(&mut cols[2]);
                 });
+                if last_game.is_some() {
+                    self.ladder(ui);
+                }
                 ui.add_space(20.);
                 ui.horizontal_wrapped(|ui| {
                     for (key, label) in [
@@ -68,6 +77,28 @@ impl App {
         });
     }
 
+    /// Words on the left, and the name on the right on yellow that's as high as they are.
+    fn beside_the_name(&mut self, ui: &mut Ui, first: usize, words: impl FnOnce(&mut Self, &mut Ui)) {
+        let (top, right) = (ui.cursor().top(), ui.max_rect().right());
+        let side = name_side(ui.available_width());
+        let size = mark::word_size(side);
+        let left = ui.scope(|ui| {
+            ui.set_max_width(ui.available_width() - size.x - 110.);
+            words(self, ui);
+        });
+        let foot = left.response.rect.bottom().max(top + size.y + 70.) + 8.;
+        // in the middle between the bar and the foot, which rises to the right
+        let middle = (top - 20. + foot - size.x / 2. * backdrop::FOOT) / 2.;
+        // it comes in from the right
+        let away = (1. - opening(ui.ctx(), 0.3)) * (size.x + 160.);
+        let place = Rect::from_min_size(pos2(right - size.x + away, middle - size.y / 2.), size);
+        let tip = pos2(place.left() - 44. - (foot - middle) * backdrop::CUT, foot);
+        self.hang_wall(tip, foot - top + 40., place.center());
+        let mut ui_name = ui.new_child(egui::UiBuilder::new().max_rect(place));
+        self.mark.word(&mut ui_name, side, first);
+        ui.advance_cursor_after_rect(Rect::from_min_max(pos2(ui.max_rect().left(), top), pos2(right, foot + 8.)));
+    }
+
     /// Before there are any matches: what this is and how to begin.
     fn welcome(&mut self, ui: &mut Ui, meta: &Meta, last: Option<u32>) {
         self.behind_bridge(0.9);
@@ -76,72 +107,73 @@ impl App {
         if meta.patch_changes.current_games > 0. {
             patch += &format!(", {} so far", in_games(meta.patch_changes.current_games));
         }
-        ui.add_space(12.);
-        self.mark.word(ui, 108., 0);
-        ui.add_space(10.);
-        ui.label(RichText::new(if connected { "Ready. Your picks appear here when champion select starts." } else { "Open League and this page follows your match." }).font(semi(18.)));
-        ui.colored_label(DIM, patch);
-        ui.add_space(12.);
-        ui.horizontal(|ui| {
-            if primary(ui, "Browse champions").clicked() {
-                self.selected = None;
-                self.tab = Tab::Champions;
-            }
-            if let Some(cid) = last {
-                if ui.button(format!("Open {}", meta.champ_name(cid))).clicked() {
-                    self.show_champion(cid);
+        self.beside_the_name(ui, 0, |app, ui| {
+            ui.add_space(12.);
+            title(ui, if connected { "Ready when you are" } else { "Open League" });
+            ui.label(RichText::new(if connected { "Your picks appear here when champion select starts." } else { "This page follows your match." }).font(semi(17.)));
+            ui.colored_label(DIM, patch);
+            ui.add_space(12.);
+            ui.horizontal_wrapped(|ui| {
+                if primary(ui, "Browse champions").clicked() {
+                    app.selected = None;
+                    app.tab = Tab::Champions;
                 }
-            }
+                if let Some(cid) = last {
+                    if button(ui, format!("Open {}", meta.champ_name(cid))).clicked() {
+                        app.show_champion(cid);
+                    }
+                }
+            });
+            ui.add_space(14.);
+            ui.colored_label(DIM, "Your results, records and draft score build up here. Open League to load your last 40 matches.");
         });
-        ui.add_space(14.);
-        ui.colored_label(DIM, "Your results, records and draft score build up here. Open League to load your last 40 matches.");
-        ui.add_space(10.);
     }
 
     /// The last match, recent form and the champions you play.
     fn lately(&mut self, ui: &mut Ui, meta: &Meta, game: &crate::history::MatchRecord) {
-        let (mut report, mut card) = (None, None);
-        let art = self.behind(meta, game.champion, 0.9);
-        ui.add_space(8.);
-        ui.horizontal(|ui| {
-            if !art {
-                let tex = self.tex(ui.ctx(), &meta.champs.get(&game.champion.to_string()).map(|c| c.image.clone()).unwrap_or_default());
-                icon(ui, tex, 92., 10.);
-                ui.add_space(10.);
-            }
-            ui.vertical(|ui| {
-                history::match_title(ui, game, Some(meta));
-                let mut list = vec![
-                    (history::kda(game), TEXT, "kills, deaths, assists".to_string(), String::new()),
-                    (crate::facts::thousands(game.damage), TEXT, "damage".into(), String::new()),
-                ];
-                if let Some(s) = crate::draft::match_score(game) {
-                    list.push((format!("{s:.0}"), TEXT, "draft score".into(), "100 means you always took the strongest card shown".into()));
-                }
-                figures(ui, &list);
-            });
-        });
-        ui.add_space(6.);
-        // the name has the corner of the art, so these stay out of it
-        let name = mark::word_size(NAME);
-        ui.scope(|ui| {
-            ui.set_max_width(ui.available_width() - name.x - 24.);
-            card = history::haul(ui, &mut self.images, game, Some(meta)).or(card);
+        let (mut report, mut card, mut shared) = (None, None, None);
+        let art = self.behind(meta, game.champion, 1.);
+        self.beside_the_name(ui, crate::collection::now_ms() as usize / 1_000, |app, ui| {
             ui.add_space(4.);
             ui.horizontal(|ui| {
+                if !art {
+                    let tex = app.tex(ui.ctx(), &meta.champs.get(&game.champion.to_string()).map(|c| c.image.clone()).unwrap_or_default());
+                    icon(ui, tex, 92., ROUND);
+                    ui.add_space(10.);
+                }
+                ui.vertical(|ui| {
+                    history::match_title(ui, game, Some(meta));
+                    ui.add_space(2.);
+                    let mut list = vec![
+                        (history::kda(game), TEXT, "kills, deaths, assists".to_string(), String::new()),
+                        (crate::facts::thousands(game.damage), TEXT, "damage".into(), String::new()),
+                    ];
+                    if let Some(s) = crate::draft::match_score(game) {
+                        list.push((format!("{s:.0}"), TEXT, "draft score".into(), "100 means you always took the strongest card shown".into()));
+                    }
+                    figures(ui, &list);
+                });
+            });
+            ui.add_space(8.);
+            card = history::haul(ui, &mut app.images, game, Some(meta));
+            ui.add_space(6.);
+            ui.horizontal_wrapped(|ui| {
                 if primary(ui, "Open the report").clicked() {
                     report = Some(game.game_id);
                 }
-                if ui.button("Practise picks").on_hover_text("Offers from your own games: which card wins most?").clicked() {
-                    self.tab = Tab::History;
-                    self.results.show(2);
+                if button(ui, "Share").on_hover_text("A picture of this match, to paste anywhere").clicked() {
+                    shared = Some(share::Card::of_match(game, Some(meta), art));
+                }
+                if button(ui, "Practise picks").on_hover_text("Offers from your own games: which card wins most?").clicked() {
+                    app.tab = Tab::History;
+                    app.results.show(2);
                 }
             });
         });
-        let corner = pos2(ui.max_rect().right(), ui.min_rect().bottom()) - name;
-        let mut place = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(corner, name)));
-        self.mark.word(&mut place, NAME, crate::collection::now_ms() as usize / 1_000);
 
+        if let Some(card) = shared {
+            self.share(card);
+        }
         let recent: Vec<crate::history::MatchRecord> = self.history_records.iter().take(20).cloned().collect();
         let mut all = Summary::default();
         recent.iter().for_each(|g| all.add(g));
@@ -168,7 +200,7 @@ impl App {
                 for (cid, s) in summarize(&self.history_records, Group::Champion).into_iter().take(4) {
                     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.), Sense::click());
                     if resp.hovered() {
-                        ui.painter().rect_filled(r.expand2(vec2(6., 0.)), 6., CARD_HI);
+                        ui.painter().rect_filled(r.expand2(vec2(6., 0.)), INNER, CARD_HI);
                     }
                     let y = r.center().y;
                     let tex = self.tex(ui.ctx(), &meta.champs.get(&cid.to_string()).map(|c| c.image.clone()).unwrap_or_default());
@@ -234,7 +266,7 @@ impl App {
             for row in c.hero_risers.iter().take(3).chain(c.hero_fallers.iter().take(3)) {
                 let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::click());
                 if resp.hovered() {
-                    ui.painter().rect_filled(r.expand2(vec2(6., 0.)), 6., CARD_HI);
+                    ui.painter().rect_filled(r.expand2(vec2(6., 0.)), INNER, CARD_HI);
                 }
                 let y = r.center().y;
                 let tex = self.tex(ui.ctx(), &meta.champs.get(&row.id.to_string()).map(|c| c.image.clone()).unwrap_or_default());

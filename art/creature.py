@@ -1,7 +1,7 @@
 """The furry m whose arches are its eyebrows, and letters in the same fur, as a Blender scene.
 
 Shapes are drawn like an SVG, y going down, with the m about 100 wide. Ten of those make one unit in
-the scene, where z comes towards the camera. make.py renders it."""
+the scene, where z comes towards the camera. make.py renders it. The tier letters are in ranks.py."""
 import math
 
 import bpy  # first: it brings the next one
@@ -11,7 +11,8 @@ from mathutils import Vector
 from scipy.spatial import cKDTree
 
 VIOLET = ("#3d0ab8", "#7a22ff", "#ae5eff", "#9036ff", "#de8fff")
-GREY = ("#3b4257", "#8892ad", "#c3cbdd", "#9aa4be", "#dfe5f2")
+WASHED = ("#2b2450", "#5d5288", "#8f86b2", "#6c6198", "#b2abcc")  # what's left of that at the bottom
+GREY = ("#3b4257", "#8892ad", "#c3cbdd", "#9aa4be", "#dfe5f2")  # asleep
 YELLOW = "#ffb60c"  # it's lit, so it comes out lighter
 SLATE = "#323a50"
 
@@ -20,9 +21,49 @@ SLATE = "#323a50"
 SHAPE = dict(legs=(11, 50, 89), feet=84, up=17, low=(38.5, 36.5), thick=9.5, eye=17.4, eyes=(30.5, 69.5), eye_y=59, eye_z=14, asleep=(0.56, 0.29))
 # With less fur and bigger eyes, for when it's only a few pixels across.
 TINY = dict(SHAPE, up=15.5, low=(37.5, 34), thick=9.9, eye=20.2, eyes=(29.5, 70.5), pupil=38, glint=0.27, long=0.34, asleep=(0.50, 0.25))
-# How far up and across the outermost hairs of every pose go: left, top, width.
-FRAME = (-3.5, -3.0, 107.0)
+# How far up and across the outermost hairs of every pose go: left, top, width. With its hair up it needs
+# more, but it stands in the same place.
+FRAME, WIDER = (-3.5, -3.0, 107.0), (-21.0, -38.0, 142.0)
 
+# Moods from which its hair stands up, and from which its eyes are wide open. At 1 its hair is on fire.
+UP, AYE = 0.65, 7 / 8
+# What its eyes do from AYE on: where each one is, how big it is and how big its pupils are. They start
+# like the first and end up like the second.
+AWAKE = dict(eyes=((30, 58, 19.5), (70, 58, 19.5)), pupil=33)
+AGOG = dict(eyes=((25.5, 57, 27), (72.5, 60, 23)), pupil=18)
+
+
+def row(xs, lengths, wide, z):
+    return tuple((x, long, wide, z) for x, long in zip(xs, lengths))
+
+
+# Its hair: the colors from the root to the tip, how much it shines by itself, how far tufts lean and turn up,
+# and for each of them where it stands, how long and how wide it is and how far in front of the m. Few and
+# big ones can still be made out when it's small.
+PUNK = dict(
+    colors=((0.0, "#5a12d8"), (0.3, "#a41cf0"), (0.65, "#ff2f92"), (1.0, "#ff8ac4")), glow=0.1, lean=0.15, turn=0.1,
+    tufts=row((8, 18, 29, 40, 52, 63, 74, 85, 94), (0.8, 1.25, 1.6, 1.35, 1.35, 1.65, 1.6, 1.25, 0.8), 0.6, -0.15)
+    + row((13, 24, 35, 46, 57, 68, 80), (0.6, 0.85, 0.95, 0.8, 0.9, 0.95, 0.8), 0.48, 0.35),
+)
+CHARGED = dict(
+    colors=((0.0, "#4a10d0"), (0.3, "#6a35ff"), (0.6, "#2f9bff"), (1.0, "#8dfaff")), glow=0.35, lean=0.1, turn=0.05,
+    tufts=row((2, 12, 23, 34, 45, 55, 66, 77, 88, 98), (0.9, 1.6, 2.1, 2.4, 2.2, 2.3, 2.4, 2.1, 1.6, 0.9), 0.62, -0.25)
+    + row((7, 18, 29, 40, 50, 60, 71, 82, 93), (0.7, 1.1, 1.35, 1.2, 1.0, 1.2, 1.35, 1.1, 0.7), 0.5, 0.35),
+)
+ABLAZE = dict(
+    colors=((0.0, "#5a12d8"), (0.22, "#b41ee0"), (0.5, "#ff2f7d"), (0.8, "#ff7a1a"), (1.0, "#ffc02e")), glow=0.3, lean=0.8, turn=0.24,
+    tufts=((3, 1.16, 0.7, -0.3), (17, 2.15, 0.85, -0.2), (33, 3.3, 1.0, -0.3), (52, 3.8, 1.1, -0.25), (71, 3.14, 1.0, -0.3), (87, 1.98, 0.8, -0.2),
+           (97, 1.07, 0.6, -0.3), (9, 0.99, 0.6, 0.35), (25, 1.57, 0.7, 0.45), (42, 1.9, 0.75, 0.4), (61, 1.82, 0.75, 0.45), (79, 1.49, 0.68, 0.4),
+           (92, 0.91, 0.55, 0.35)),
+)
+# Lightning around it when it's charged, a picture after the other: where each bolt is, how big it is and
+# how it's turned.
+BOLTS = (
+    ((-8, 10, 1.35, 0.5), (106, 7, 1.25, -0.55)),
+    ((-10, 27, 1.05, 0.9), (103, -9, 1.2, -0.2)),
+    ((-3, -9, 1.25, 0.15), (107.5, 25, 1.05, -1.0)),
+    ((50, -21, 1.1, 0.25), (-10, 40, 0.75, 1.2), (110, 40, 0.75, -1.2)),
+)
 
 # ---------------------------------------------------------------- the scene
 
@@ -353,10 +394,107 @@ def clear(tubes, least=0.4, reach=0.95, soft=0.45):
     return short
 
 
+# ---------------------------------------------------------------- hair that stands up
+
+def lit_material(name, colors, glow):
+    """Goes through these colors along each hair, and shines a little by itself."""
+    m = material(name, colors[1][1], 0.45, 0.3)
+    nodes, links = m.node_tree.nodes, m.node_tree.links
+    b, ramp = shader(m), nodes.new("ShaderNodeValToRGB")
+    stops = ramp.color_ramp.elements
+    for stop, (at, color) in zip((stops[0], stops[1]), (colors[0], colors[-1])):
+        stop.position, stop.color = at, rgb(color)
+    for at, color in colors[1:-1]:
+        stops.new(at).color = rgb(color)
+    links.new(nodes.new("ShaderNodeHairInfo").outputs["Intercept"], ramp.inputs[0])
+    for socket in ("Base Color", "Emission Color"):
+        links.new(ramp.outputs[0], b.inputs[socket])
+    b.inputs["Emission Strength"].default_value = glow
+    return m
+
+
+def tuft(base, out, long, wide, lean, turn, rng, hairs, wave=0.0, sway=0.0, points=12, thin=0.025):
+    """Hairs that start in a circle and meet at the tip. It leaves along `out`, leans to a side by `lean` and
+    turns up by `turn` of its length. `wave` is how far it is in its flickering, from 0 to 1 and around again."""
+    t = np.linspace(0, 1, points)
+    s = t[None, :, None]
+    side, up = np.array([out[1], -out[0], 0.0]), np.array([0, long, 0.0])
+    blow = side * long * lean
+    k, around = np.sqrt(rng.random(hairs)), rng.random(hairs) * 2 * math.pi
+    off = (side * (k * np.cos(around))[:, None] + np.array([0, 0, 0.7]) * (k * np.sin(around))[:, None]) * wide
+    # where a hair starts, two points that pull at it, and where it ends
+    p = (off, off * 1.12 + out * long * 0.42 + blow * 0.34, off * 0.42 + out * long * 0.75 - blow * 0.1 + up * turn * 0.42,
+         out * long * 0.98 + blow * 0.16 + up * turn + rng.normal(size=(hairs, 3)) * thin)
+    path = base + sum(q[:, None] * w for q, w in zip(p, ((1 - s) ** 3, 3 * s * (1 - s) ** 2, 3 * s**2 * (1 - s), s**3)))
+    # a wave runs up a flame, and is widest at its tip
+    path = path + side * long * sway * s * np.sin(2 * math.pi * (wave - s * 0.7))
+    # some hairs stop on the way, which makes it thin at the end
+    far = t * (1 - rng.random(hairs) ** 2.2 * 0.62)[:, None] * (points - 1)
+    before, n = np.clip(far.astype(int), 0, points - 2), np.arange(hairs)[:, None]
+    part = (far - before)[..., None]
+    return path[n, before] * (1 - part) + path[n, before + 1] * part, rng.random(hairs)
+
+
+def crest(c, tops, look, rng, size=1.0, at=0.0, hairs=1700):
+    """Tufts along the top of the m, whose arches are this high. `at` is how far it is in its flickering."""
+    (a, b, d), half = c["legs"], 0.6
+    reach = (b - a - half) / 2 + c["thick"] + 3  # from the middle of an arch to where its fur ends
+    middles = (((a + b - half) / 2, tops[0] + (b - a) / 2), ((b + d + half) / 2, tops[1] + (d - b) / 2))
+    flicker, all_, dice = np.random.default_rng(11), [], []
+    for i, (x, long, wide, z) in enumerate(look["tufts"]):
+        high = min((y - math.sqrt(reach**2 - (x - m) ** 2) for m, y in middles if abs(x - m) < reach), default=60)
+        y = high + 6 + max(z, 0) * 4
+        out = np.array([x - 50, 96 - y, 0.0])
+        out /= np.linalg.norm(out)
+        lean = look["lean"] * (1 if i % 2 else -0.75) * (0.8 + 0.4 * rng.random())
+        wave, calm = at + flicker.random(), 1.0
+        if look is ABLAZE:
+            calm = 1 + 0.12 * math.sin(2 * math.pi * wave)
+        path, d_ = tuft(place((x, y), 9.5 + 10 * z), out, long * size * calm, wide, lean, look["turn"], rng, hairs, wave, 0.11 if look is ABLAZE else 0.0)
+        all_.append(path)
+        dice.append(d_)
+    hairs = np.concatenate(all_)
+    hairs[:, :, 2] = np.maximum(hairs[:, :, 2], 0.02)
+    grow(hairs, 0.014, lit_material("crest", look["colors"], look["glow"]), np.concatenate(dice))
+
+
+def lightning(bolts):
+    m = material("bolt", "#35d9ff", 0.3)
+    shader(m).inputs["Emission Color"].default_value, shader(m).inputs["Emission Strength"].default_value = rgb("#35d9ff"), 0.75
+    for x, y, size, turn in bolts:
+        b, mesh, (at, up, _) = bmesh.new(), bpy.data.meshes.new("bolt"), place((x, y))
+        way = np.array([[math.cos(turn), -math.sin(turn)], [math.sin(turn), math.cos(turn)]]) * size
+        zigzag = [way @ p for p in ((0.15, 1), (-0.55, -0.1), (-0.08, -0.1), (-0.3, -1), (0.6, 0.22), (0.1, 0.22), (0.5, 1))]
+        front = bmesh.ops.extrude_face_region(b, geom=[b.faces.new([b.verts.new((at + p[0], up + p[1], 1.6)) for p in zigzag])])
+        bmesh.ops.translate(b, verts=[v for v in front["geom"] if isinstance(v, bmesh.types.BMVert)], vec=(0, 0, 0.14))
+        b.to_mesh(mesh)
+        b.free()
+        mesh.materials.append(m)
+        add(bpy.data.objects.new("bolt", mesh))
+
+
 # ---------------------------------------------------------------- the m
 
 def pose(mood, nay, mayhaps, aye):
-    return nay + (mayhaps - nay) * mood * 2 if mood < 0.5 else mayhaps + (aye - mayhaps) * (mood * 2 - 1)
+    return nay + (mayhaps - nay) * mood * 2 if mood < 0.5 else mayhaps + (aye - mayhaps) * min((mood - 0.5) / (AYE - 0.5), 1)
+
+
+def between(a, b, part):
+    return tuple(x + (y - x) * part for x, y in zip(a, b))
+
+
+def frame(mood):
+    return WIDER if mood > UP else FRAME
+
+
+def coat_of(mood):
+    """The less it likes something, the less color it has."""
+    part = 0.9 * max(1 - mood * 2, 0) ** 1.2
+
+    def mix(a, b):
+        return "#" + "".join(f"{round(int(a[i : i + 2], 16) * (1 - part) + int(b[i : i + 2], 16) * part):02x}" for i in (1, 3, 5))
+
+    return tuple(mix(a, b) for a, b in zip(VIOLET, WASHED))
 
 
 def arches(left, right, c):
@@ -432,37 +570,51 @@ def lid(at, r, shut, tilt, density, long, skin, fur, rng, bow=12, lower=False):
         grow(hairs[pick], 0.01, fur, dice[pick])
 
 
-def creature(mood=0.5, look=(0.56, -0.03, 0.83), asleep=False, colors=VIOLET, density=1.0, c=SHAPE, seed=4):
-    """0 is nay, a half is mayhaps, 1 is aye."""
+def creature(mood=0.5, look=(0.56, -0.03, 0.83), asleep=False, density=1.0, c=SHAPE, seed=4, at=0.0):
+    """0 is nay, a half is mayhaps, AYE is aye, and at 1 its hair is on fire. `at` is how far into its flames
+    or lightning it is, from 0 to 1 and around again."""
     rng = np.random.default_rng(seed)
+    colors = GREY if asleep else coat_of(mood)
     skin, fur, long = material("skin", colors[0], 0.9), fur_material(*colors), c.get("long", 0.46)
     mood = 0.0 if asleep else mood
-    left, right = c["low"]
-    now, rest = arches(pose(mood, left, left - 1, c["up"]), pose(mood, right, c["up"], c["up"]), c), arches(left - 1, c["up"], c)
+    wide_open, wow = mood >= AYE, max(mood - AYE, 0) / (1 - AYE)
+    (left, right), up = c["low"], c["up"]
+    tops = pose(mood, left, left - 1, up), pose(mood, right, up, up)
+    now, rest = arches(*tops, c), arches(left - 1, up, c)
     tubes = [Tube(n, c["thick"], r) for n, r in zip(now, rest)]
     for t in tubes:
         t.skin(skin)
-    eyes = [place((x, c["eye_y"]), c["eye_z"]) for x in c["eyes"]]
+    eyes, pupil = [(x, c["eye_y"], c["eye"]) for x in c["eyes"]], c.get("pupil", 35)
+    if wide_open:
+        eyes = [between(a, b, wow) for a, b in zip(AWAKE["eyes"], AGOG["eyes"])]
+        pupil = AWAKE["pupil"] + (AGOG["pupil"] - AWAKE["pupil"]) * wow
+    eyes = [(place((x, y), c["eye_z"]), r / 10) for x, y, r in eyes]
 
     def short(p, out):
         keep = np.ones(len(p))
-        for e in eyes:  # inside an arch, over its eye
+        for e, _ in eyes:  # inside an arch, over its eye
             to = np.clip(((e - p)[:, :2] * out[:, :2]).sum(1) / 2.2, 0, 1)
-            keep *= np.where(abs(p[:, 0] - e[0]) < 2, 1 - 0.45 * to, 1)
+            keep *= np.where(abs(p[:, 0] - e[0]) < 2 + 0.4 * wide_open, 1 - (0.45 + 0.15 * wide_open) * to, 1)
         return keep
 
-    fluff(tubes, density, long, fur, rng, short)
-    r = c["eye"] / 10
-    for i, at in enumerate(eyes):
+    fluff(tubes, density, long * (1.2 if wide_open and not wow else 1), fur, rng, short)
+    if wow:  # it catches fire as it goes
+        crest(c, tops, ABLAZE, rng, wow, at)
+    elif wide_open:
+        crest(c, tops, CHARGED, rng, 1 + 0.07 * math.sin(at * 40))
+        lightning(BOLTS[round(at * len(BOLTS)) % len(BOLTS)])
+    elif mood > UP:
+        crest(c, tops, PUNK, rng, min(0.8 + (mood - UP) * 2, 1.1))
+    for i, (at_, r) in enumerate(eyes):
         if asleep:
-            ball("shut", at, r * 0.99, material("dark", "#120c22", 0.9))
+            ball("shut", at_, r * 0.99, material("dark", "#120c22", 0.9))
             upper, lower = c["asleep"]
-            lid(at, r, upper, 0, density, 0.34, skin, fur, rng, 30)
-            lid(at, r, lower, 0, density, 0.22, skin, fur, rng, 30, True)
+            lid(at_, r, upper, 0, density, 0.34, skin, fur, rng, 30)
+            lid(at_, r, lower, 0, density, 0.22, skin, fur, rng, 30, True)
             continue
-        eye(i, at, r, look, c.get("pupil", 35), c.get("glint", 0.2))
+        eye(i, at_, r, look, pupil, c.get("glint", 0.2))
         shut, tilt = ((0.47, 0.40, 0), (5, 5, 0)) if i == 0 else ((0.44, 0, 0), (-5, 0, 0))
-        lid(at, r, pose(mood, *shut), pose(mood, *tilt), density, 0.34, skin, fur, rng)
+        lid(at_, r, pose(mood, *shut), pose(mood, *tilt), density, 0.34, skin, fur, rng)
 
 
 # ---------------------------------------------------------------- the rest of the word

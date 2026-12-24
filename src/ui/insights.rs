@@ -7,7 +7,7 @@ impl App {
         let mut go = None;
         page(ctx, |ui| {
             if c.current_patch.is_empty() || c.baseline_patch.is_empty() {
-                empty_state(ui, "\u{e9d2}", "Nothing to compare yet", "Changes appear once this patch has enough games.");
+                empty_state(ui, None, "Nothing to compare yet", "Changes appear once this patch has enough games.");
                 return;
             }
             ui.horizontal(|ui| {
@@ -108,7 +108,7 @@ impl App {
             let rarity = meta.augs.get(&id.to_string()).and_then(|a| RARITIES.iter().position(|x| x.0 == a.rarity));
             aug_token(ui, r, tex, rarity);
         } else {
-            paint_icon(ui, r, tex, 7.);
+            paint_icon(ui, r, tex, INNER);
         }
     }
 
@@ -116,9 +116,9 @@ impl App {
         let name = name_of(row);
         let click = self.change_group != 2;
         let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 52.), if click { Sense::click() } else { Sense::hover() });
-        ui.painter().rect_filled(r, 9., if click && resp.hovered() { CARD_HI } else { PANEL });
+        ui.painter().rect_filled(r, ROUND, if click && resp.hovered() { CARD_HI } else { CARD });
         if resp.hovered() {
-            self.mark.over(row.current_wr - 0.5);
+            self.mark.over(crate::face::good(row.current_wr - 0.5));
         }
         let y = r.center().y;
         let art = Rect::from_center_size(pos2(r.left() + 29., y), vec2(38., 38.));
@@ -130,7 +130,7 @@ impl App {
         let room = r.right() - 96. - (x + w + 10.);
         if room > 24. {
             let long = room * (row.delta.abs() / max).clamp(0.02, 1.) as f32 * opening(ui.ctx(), 0.4);
-            ui.painter().rect_filled(Rect::from_min_size(pos2(x + w + 10., y - 4.), vec2(long, 8.)), 4., color.gamma_multiply(0.85));
+            ui.painter().rect_filled(Rect::from_min_size(pos2(x + w + 10., y - 4.), vec2(long, 8.)), 2., color.gamma_multiply(0.85));
         }
         clipped_text(ui, pos2(x, y - 20.), &name, semi(14.5), TEXT, w);
         let rates = format!("{} to {}", pct(row.baseline_wr), pct(row.current_wr));

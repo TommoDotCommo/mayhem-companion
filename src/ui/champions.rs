@@ -3,8 +3,8 @@ use super::*;
 use crate::history::Summary;
 
 pub(super) const ROLES: [&str; 6] = ["Fighter", "Tank", "Mage", "Marksman", "Assassin", "Support"];
-const BUFF: Color32 = Color32::from_rgb(0x12, 0x33, 0x2c);
-const NERF: Color32 = Color32::from_rgb(0x3a, 0x1c, 0x26);
+const BUFF: Color32 = Color32::from_rgb(0x12, 0x3b, 0x3c);
+const NERF: Color32 = Color32::from_rgb(0x47, 0x12, 0x38);
 
 /// How many tiles of at least `min` fit across, and how wide each is.
 pub(super) fn fit(avail: f32, min: f32, gap: f32) -> (usize, f32) {
@@ -37,18 +37,6 @@ fn next_mark(ui: &mut Ui, height: f32) {
     text_at(ui, r.center(), Align2::CENTER_CENTER, "\u{e76c}", symbol(9.), FAINT);
 }
 
-/// The room a tier letter takes beside its rows.
-pub(super) const SHELF: f32 = 62.;
-
-/// A tier letter beside its rows.
-pub(super) fn shelf(ui: &mut Ui, tier: Tier, count: usize, add: impl FnOnce(&mut Ui)) {
-    let r = ui.available_rect_before_wrap();
-    let inner = Rect::from_min_max(pos2(r.left() + SHELF, r.top()), r.max);
-    let used = ui.allocate_new_ui(egui::UiBuilder::new().max_rect(inner), add).response.rect;
-    shelf_label(ui, Rect::from_min_max(pos2(r.left(), used.top()), pos2(r.left() + 50., used.bottom())), tier, count);
-    ui.add_space(12.);
-}
-
 impl App {
     /// A portrait with its name and one line under it.
     pub(super) fn champ_tile(&mut self, ui: &mut Ui, meta: &Meta, r: Rect, cid: u32, line: (&str, Color32), tier: Option<Tier>) -> bool {
@@ -56,16 +44,15 @@ impl App {
         let resp = ui.interact(r, ui.id().with(("champ", cid)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &info.name_en));
         if resp.hovered() || resp.has_focus() {
-            ui.painter().rect_filled(r, 8., CARD_HI);
-            self.mark.over(champion_rating(info, &self.cfg).delta);
+            ui.painter().rect_filled(r, INNER, CARD_HI);
+            self.mark.over(champion_rating(info, &self.cfg).mood());
         }
         let side = (r.height() - 44.).min(r.width() - 12.);
         let face = Rect::from_min_size(pos2(r.center().x - side / 2., r.top() + 6.), vec2(side, side));
         let tex = self.tex(ui.ctx(), &info.image);
-        paint_icon(ui, if resp.hovered() { face.expand(2.) } else { face }, tex, 8.);
+        paint_icon(ui, if resp.hovered() { face.expand(2.) } else { face }, tex, INNER);
         if let Some(tier) = tier {
-            let w = ui.painter().layout_no_wrap(tier.label().into(), bold(11.5), TEXT).size();
-            tier_pill_at(ui, pos2(face.right() - w.x - w.y * 0.76 + 4., face.bottom() - 6.), tier, 11.5);
+            tier_until(ui, pos2(face.right() + 3., face.top() + 9.), tier, 23.);
         }
         if self.cfg.favorites.contains(&cid) {
             text_at(ui, face.left_top() + vec2(3., 1.), Align2::LEFT_TOP, "★", semi(13.), TEXT);
@@ -167,7 +154,7 @@ impl App {
             ChampSort::Yours => rows.sort_by_key(|r| (std::cmp::Reverse((own(r.0).games, own(r.0).wins)), r.0)),
         }
         if rows.is_empty() {
-            empty_state(ui, "\u{e721}", "No champions match", "Try a shorter name, another role or fewer minimum games.");
+            empty_state(ui, Some(0.1), "No champions match", "Try a shorter name, another role or fewer minimum games.");
             return;
         }
         let mut open = rows.first().map(|r| r.0).filter(|_| enter && !q.is_empty());
@@ -190,7 +177,7 @@ impl App {
                 };
                 if by_tier {
                     for group in rows.chunk_by(|a, b| a.1.tier == b.1.tier) {
-                        shelf(ui, group[0].1.tier, group.len(), |ui| wall(ui, self, group));
+                        shelf::shelf(ui, group[0].1.tier, group.len(), |ui| wall(ui, self, group));
                     }
                 } else {
                     wall(ui, self, &rows);
@@ -206,7 +193,7 @@ impl App {
     /// The same list with its numbers side by side. A click on a heading sorts by it.
     fn champion_table(&mut self, ui: &mut Ui, meta: &Meta, rows: &[(u32, Rating, String)], mine: &HashMap<u32, Summary>) -> Option<u32> {
         const ROW: f32 = 46.;
-        let w = ui.available_width() - 12.;
+        let w = ui.available_width();
         let own = !mine.is_empty();
         // where each column starts, as a share of the width
         let at = if own { [0., 0.3, 0.38, 0.68, 0.84] } else { [0., 0.32, 0.41, 0.78, 1.] };
@@ -231,46 +218,49 @@ impl App {
         let mut open = None;
         let grown = opening(ui.ctx(), 0.4);
         ui.spacing_mut().item_spacing.y = 2.;
-        ScrollArea::vertical().id_salt("champion-table").auto_shrink([false, false]).show_rows(ui, ROW, rows.len(), |ui, range| {
-            for (cid, rating, name) in &rows[range] {
-                let (r, resp) = ui.allocate_exact_size(vec2(w, ROW), Sense::click());
-                resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
-                let here = resp.hovered() || resp.has_focus();
-                ui.painter().rect_filled(r, 8., if here { CARD_HI } else { PANEL });
-                if here {
-                    self.mark.over(rating.delta);
-                }
-                let (y, x) = (r.center().y, |i: usize| r.left() + w * at[i]);
-                let tex = self.tex(ui.ctx(), &meta.champs.get(&cid.to_string()).map(|c| c.image.clone()).unwrap_or_default());
-                paint_icon(ui, Rect::from_center_size(pos2(r.left() + 28., y), vec2(34., 34.)), tex, 6.);
-                let star = self.cfg.favorites.contains(cid);
-                let n = clipped_text(ui, pos2(r.left() + 56., y - 10.), name, semi(15.), TEXT, x(1) - r.left() - 84.);
-                if star {
-                    text_at(ui, pos2(n.right() + 8., y), Align2::LEFT_CENTER, "★", semi(12.), DIM);
-                }
-                tier_pill_at(ui, pos2(x(1), y), rating.tier, 13.);
-                text_at(ui, pos2(x(2), y), Align2::LEFT_CENTER, &pct(rating.wr), semi(14.5), wr_color(rating.delta));
-                // out from the middle: what counts is which side of even it's on
-                let (from, to) = (x(2) + 66., x(3) - 26.);
-                let mid = (from + to) / 2.;
-                ui.painter().vline(mid, y - 9.0..=y + 9., Stroke::new(1_f32, BORDER));
-                let reach = (to - from) / 2. * (rating.delta as f32 / widest) * grown;
-                ui.painter().rect_filled(Rect::from_two_pos(pos2(mid, y - 4.), pos2(mid + reach, y + 4.)), 2., wr_color(rating.delta));
-                text_at(ui, pos2(x(3), y), Align2::LEFT_CENTER, &games(rating.games), reg(14.), TEXT);
-                let track = Rect::from_min_max(pos2(x(3) + 58., y - 2.), pos2(x(4) - 26., y + 2.));
-                if track.width() > 12. {
-                    ui.painter().rect_filled(track.with_max_x(track.left() + track.width() * rating.games as f32 / most * grown), 2., FAINT);
-                }
-                if let Some(s) = mine.get(cid) {
-                    let won = text_at(ui, pos2(x(4), y), Align2::LEFT_CENTER, &won_lost(*s), semi(14.), TEXT);
-                    if r.right() - won.right() > 70. {
-                        text_at(ui, pos2(r.right() - 14., y), Align2::RIGHT_CENTER, &format!("{:.0}%", s.win_rate() * 100.), reg(13.5), wr_color(s.win_rate() - 0.5));
+        at_the_edge(ui, |ui, inside| {
+            ScrollArea::vertical().id_salt("champion-table").auto_shrink([false, false]).show_rows(ui, ROW, rows.len(), |ui, range| {
+                inside(ui);
+                for (cid, rating, name) in &rows[range] {
+                    let (r, resp) = ui.allocate_exact_size(vec2(w, ROW), Sense::click());
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
+                    let here = resp.hovered() || resp.has_focus();
+                    ui.painter().rect_filled(r, INNER, if here { CARD_HI } else { CARD });
+                    if here {
+                        self.mark.over(rating.mood());
+                    }
+                    let (y, x) = (r.center().y, |i: usize| r.left() + w * at[i]);
+                    let tex = self.tex(ui.ctx(), &meta.champs.get(&cid.to_string()).map(|c| c.image.clone()).unwrap_or_default());
+                    paint_icon(ui, Rect::from_center_size(pos2(r.left() + 28., y), vec2(34., 34.)), tex, INNER);
+                    let star = self.cfg.favorites.contains(cid);
+                    let n = clipped_text(ui, pos2(r.left() + 56., y - 10.), name, semi(15.), TEXT, x(1) - r.left() - 84.);
+                    if star {
+                        text_at(ui, pos2(n.right() + 8., y), Align2::LEFT_CENTER, "★", semi(12.), DIM);
+                    }
+                    tier_at(ui, pos2(x(1), y), rating.tier, 17.);
+                    text_at(ui, pos2(x(2), y), Align2::LEFT_CENTER, &pct(rating.wr), semi(14.5), wr_color(rating.delta));
+                    // out from the middle: what counts is which side of even it's on
+                    let (from, to) = (x(2) + 66., x(3) - 26.);
+                    let mid = (from + to) / 2.;
+                    ui.painter().vline(mid, y - 9.0..=y + 9., Stroke::new(1_f32, BORDER));
+                    let reach = (to - from) / 2. * (rating.delta as f32 / widest) * grown;
+                    ui.painter().rect_filled(Rect::from_two_pos(pos2(mid, y - 4.), pos2(mid + reach, y + 4.)), 2., wr_color(rating.delta));
+                    text_at(ui, pos2(x(3), y), Align2::LEFT_CENTER, &games(rating.games), reg(14.), TEXT);
+                    let track = Rect::from_min_max(pos2(x(3) + 58., y - 2.), pos2(x(4) - 26., y + 2.));
+                    if track.width() > 12. {
+                        ui.painter().rect_filled(track.with_max_x(track.left() + track.width() * rating.games as f32 / most * grown), 2., EVEN);
+                    }
+                    if let Some(s) = mine.get(cid) {
+                        let won = text_at(ui, pos2(x(4), y), Align2::LEFT_CENTER, &won_lost(*s), semi(14.), TEXT);
+                        if r.right() - won.right() > 70. {
+                            text_at(ui, pos2(r.right() - 14., y), Align2::RIGHT_CENTER, &format!("{:.0}%", s.win_rate() * 100.), reg(13.5), wr_color(s.win_rate() - 0.5));
+                        }
+                    }
+                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        open = Some(*cid);
                     }
                 }
-                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                    open = Some(*cid);
-                }
-            }
+            });
         });
         open
     }
@@ -327,7 +317,7 @@ impl App {
 
     fn champion_header(&mut self, ui: &mut Ui, meta: &Meta, cid: u32, info: &ChampInfo, full: bool) {
         let rating = champion_rating(info, &self.cfg);
-        self.mark.about(rating.delta);
+        self.mark.about(rating.mood());
         // the art shows who it is; without it, or further down a page, the portrait does
         let art = full && self.behind(meta, cid, 0.9);
         if art {
@@ -336,14 +326,24 @@ impl App {
         ui.horizontal(|ui| {
             if !art {
                 let tex = self.tex(ui.ctx(), &info.image);
-                icon(ui, tex, if full { 118. } else { 72. }, 10.);
+                icon(ui, tex, if full { 118. } else { 72. }, ROUND);
                 ui.add_space(10.);
+            }
+            if full {
+                // S+ is as wide as two of the others
+                let size = if rating.tier == Tier::SPlus { 80. } else { 100. };
+                let wide = ui.painter().layout_no_wrap(rating.tier.label().into(), heavy(size), TEXT).size().x;
+                let (r, _) = ui.allocate_exact_size(vec2(wide, 100.), Sense::hover());
+                emblem(ui, r.center(), rating.tier, size, since_opened(ui.ctx(), 0.04, 0.2));
+                ui.add_space(12.);
             }
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(&info.name_en).font(heavy(if full { 46. } else { 28. })));
-                    ui.add_space(6.);
-                    tier_pill(ui, rating.tier, if full { 20. } else { 16. });
+                    if !full {
+                        ui.add_space(6.);
+                        tier_letter(ui, rating.tier, 24.);
+                    }
                 });
                 let place = 1 + self.champ_rows.iter().filter(|r| r.rating.delta > rating.delta).count() as u32;
                 let mut list = vec![
@@ -366,7 +366,7 @@ impl App {
         ui.horizontal(|ui| {
             let fav = self.cfg.favorites.contains(&cid);
             let hint = if fav { "Remove from favourites" } else { "Favourites have a star in every list, and count when the bench is ranked for fun" };
-            if ui.button(if fav { "★ Favourite" } else { "☆ Favourite" }).on_hover_text(hint).clicked() {
+            if button(ui, if fav { "★ Favourite" } else { "☆ Favourite" }).on_hover_text(hint).clicked() {
                 if fav {
                     self.cfg.favorites.retain(|c| *c != cid);
                 } else {
@@ -374,10 +374,10 @@ impl App {
                 }
                 self.save_preferences();
             }
-            if ui.button("Plan a build").on_hover_text("Open this champion in the build planner").clicked() {
+            if button(ui, "Plan a build").on_hover_text("Open this champion in the build planner").clicked() {
                 self.open_plan(meta, crate::config::Plan { champion: cid, ..Default::default() });
             }
-            if self.history_records.iter().any(|g| g.champion == cid) && ui.button("Your matches").on_hover_text(format!("Every match on {}", info.name_en)).clicked() {
+            if self.history_records.iter().any(|g| g.champion == cid) && button(ui, "Your matches").on_hover_text(format!("Every match on {}", info.name_en)).clicked() {
                 self.open_latest();
                 self.results.find(&info.name_en);
                 self.tab = Tab::History;
@@ -423,7 +423,7 @@ impl App {
                 let label = if b.notes.len() == 1 { "1 ability change".into() } else { format!("{} ability changes", b.notes.len()) };
                 chip(ui, &label, TEXT, CARD_HI).on_hover_ui(|ui| {
                     ui.set_max_width(420.);
-                    ui.label(RichText::new("Changed in Mayhem").font(bold(14.)));
+                    ui.label(RichText::new("Changed in Mayhem").font(semi(14.)));
                     for n in &b.notes {
                         ui.label(RichText::new(format!("• {n}")).font(reg(13.)));
                     }
@@ -636,7 +636,7 @@ impl App {
                         let (r, resp) = ui.allocate_exact_size(vec2(79., 58.), Sense::hover());
                         for (i, it) in s.items.iter().take(2).enumerate() {
                             let tex = app.tex(ui.ctx(), &it.icon);
-                            paint_icon(ui, Rect::from_min_size(r.min + vec2(41. * i as f32, 0.), vec2(38., 38.)), tex, 6.);
+                            paint_icon(ui, Rect::from_min_size(r.min + vec2(41. * i as f32, 0.), vec2(38., 38.)), tex, INNER);
                         }
                         text_at(ui, r.center_bottom(), Align2::CENTER_BOTTOM, &pct(s.wr), semi(12.), wr_color(s.wr - base));
                         resp.on_hover_text(s.items.iter().map(|i| i.name_en.as_str()).collect::<Vec<_>>().join(" and "));
@@ -750,20 +750,20 @@ impl App {
         let Some(info) = meta.augs.get(&id.to_string()) else { return false };
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.), Sense::click());
         if resp.hovered() || resp.has_focus() {
-            ui.painter().rect_filled(rect.expand2(vec2(6., 0.)), 6., CARD_HI);
-            self.mark.over(r.delta);
+            ui.painter().rect_filled(rect.expand2(vec2(6., 0.)), INNER, CARD_HI);
+            self.mark.over(r.mood());
         }
         let y = rect.center().y;
         let art = Rect::from_center_size(pos2(rect.left() + 14., y), vec2(28., 28.));
         let tex = self.tex(ui.ctx(), &meta.aug_icon(id).unwrap_or_default());
         aug_token(ui, art, tex, Some(rarity));
         let wr = text_at(ui, pos2(rect.right(), y), Align2::RIGHT_CENTER, &pct(r.wr), semi(13.), wr_color(r.delta));
-        tier_pill_at(ui, pos2(rect.right() - 76., y), r.tier, 12.);
+        tier_until(ui, pos2(rect.right() - 52., y), r.tier, 18.);
         clipped_text(ui, pos2(art.right() + 9., y - 9.), &info.name_en, semi(13.5), TEXT, wr.right() - 84. - art.right() - 9.);
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_ui(|ui| {
                 ui.set_max_width(320.);
-                ui.label(RichText::new(&info.name_en).font(bold(15.)));
+                ui.label(RichText::new(&info.name_en).font(semi(15.)));
                 ui.label(clean_desc(&info.desc_en));
                 ui.colored_label(DIM, format!("{} adjusted win rate in {}", pct(r.wr), in_games(r.games)));
                 let builds = kit.map(|(k, base)| (k.by_build(id), base)).filter(|(b, _)| b.len() > 1);
@@ -781,12 +781,12 @@ impl App {
         let tex = self.tex(ui.ctx(), &meta.item_icon(id));
         // one block, so wrapped rows know its size
         let (r, resp) = ui.allocate_exact_size(vec2(size, size + if stats.is_some() { 20. } else { 0. }), Sense::hover());
-        paint_icon(ui, Rect::from_min_size(r.min, vec2(size, size)), tex, 6.);
+        paint_icon(ui, Rect::from_min_size(r.min, vec2(size, size)), tex, INNER);
         if let Some((wr, _)) = stats {
             text_at(ui, r.center_bottom(), Align2::CENTER_BOTTOM, &pct(wr), semi(12.), wr_color(wr - base));
         }
         resp.on_hover_ui(|ui| {
-            ui.label(RichText::new(meta.item_name(id)).font(bold(14.)));
+            ui.label(RichText::new(meta.item_name(id)).font(semi(14.)));
             if let Some((wr, pick)) = stats {
                 let (d, _) = delta_text(wr - base);
                 ui.colored_label(DIM, format!("{} win rate ({d}), bought in {:.0}% of games", pct(wr), pick * 100.));

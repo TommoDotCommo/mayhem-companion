@@ -27,4 +27,5 @@ pub mod lang;
 pub mod squad;
 pub mod tape;
 pub mod collection;
+pub mod art;
 pub mod face;

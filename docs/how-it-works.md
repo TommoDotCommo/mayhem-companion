@@ -60,12 +60,14 @@ mayhem-companion.exe  (service, dormant between games)
 ├─ relics    minimap watch (10 Hz, ~250 px square) + scoreboard sync while Tab is held
 ├─ board     item gold, deaths, inhibitors and push calls from each live reading
 ├─ overlay   layered Win32 windows drawn with Direct2D/DirectWrite;
-│            click-through, never focused, hidden from capture, no render loop
+│            click-through, never focused, hidden from capture; redrawn on change,
+│            or while something on a badge moves
 ├─ voice     Windows speech on a thread of its own
 ├─ stream    optional page for OBS on 127.0.0.1
 └─ ipc       127.0.0.1 JSON lines → companion
 
-mayhem-companion.exe --companion  (egui, GPU-rendered; repaints only on change)
+mayhem-companion.exe --companion  (egui, GPU-rendered; repaints on change, or
+   while something in view moves and the window is in front)
    Opens for champ select; optionally stays open during games (Settings).
 ```
 
@@ -79,7 +81,8 @@ Measured at 2560×1440:
 | Reading the card titles | 8 ms |
 | Checking a changed screen without reading it | 0.16 ms (GDI: 7 ms) |
 | Checking an unchanged screen | 0.004 ms |
-| Memory, service | about 65 MB in a match |
+| Badges on screen, while something on them moves | up to 3% of one processor core |
+| Memory, service | about 70 MB in a match |
 | Memory, companion window | about 100 MB while open, plus up to 15 MB for champion artwork |
 
 The tray menu shows the service's memory and average CPU use since it started.

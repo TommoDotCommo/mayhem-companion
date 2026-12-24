@@ -5,7 +5,7 @@
 use crate::{
     advisor::Offer,
     history::MatchRecord,
-    model::{AugRating, Meta, RARITIES},
+    model::{AugRating, Meta, Tier, RARITIES},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -36,20 +36,25 @@ pub enum Call {
 impl Call {
     pub fn label(self) -> &'static str {
         match self {
-            Call::Keep => "BEST SO FAR",
-            Call::Take => "TAKE",
-            Call::Reroll => "REROLL",
-            Call::Close => "CLOSE CALL",
-            Call::Skip => "SKIP",
+            Call::Keep => "Best so far",
+            Call::Take => "Take",
+            Call::Reroll => "Reroll",
+            Call::Close => "Close call",
+            Call::Skip => "Skip",
         }
     }
 
+    /// The card to click. It's drawn in yellow, and none of the others are.
+    pub fn best(self) -> bool {
+        matches!(self, Call::Keep | Call::Take)
+    }
+
+    /// What it's written in on a card that isn't the best one.
     pub fn rgb(self) -> [u8; 3] {
         match self {
-            Call::Keep | Call::Take => crate::face::YELLOW,
-            Call::Close => [0xff, 0xe2, 0x8a],
-            Call::Reroll => [0xc6, 0xa8, 0xff],
-            Call::Skip => [0x93, 0x8a, 0xad],
+            Call::Close => crate::face::YELLOW,
+            Call::Skip => [0xc0, 0xb2, 0xe0],
+            _ => [0xff, 0xfd, 0xf8],
         }
     }
 }
@@ -379,8 +384,8 @@ impl Check {
 pub struct Question {
     pub champion: u32,
     pub round: u32,
-    /// Card and place, e.g. (1133, (38, 96)).
-    pub cards: Vec<(u32, (u32, u32))>,
+    /// Card, place and letter, e.g. (1133, (38, 96), B).
+    pub cards: Vec<(u32, (u32, u32), Option<Tier>)>,
     /// What was taken in the real game; None for a made-up offer.
     pub took: Option<u32>,
     /// The build the places are for (`Build::key`), if it's known.
@@ -400,7 +405,7 @@ pub fn past_questions(games: &[MatchRecord]) -> Vec<Question> {
         .flat_map(|g| g.offers.iter().map(move |o| (g, o)))
         .filter_map(|(g, o)| {
             let s = score(o)?;
-            let cards = o.choices.iter().map(|(id, label)| Some((*id, parse_place(label)?))).collect::<Option<Vec<_>>>()?;
+            let cards = o.choices.iter().map(|(id, label)| Some((*id, parse_place(label)?, Tier::read(label)))).collect::<Option<Vec<_>>>()?;
             Some(Question { champion: g.champion, round: o.round, cards, took: Some(s.took), build: o.build.clone() })
         })
         .collect()
@@ -437,7 +442,7 @@ pub fn made_up(meta: &Meta, ratings: &HashMap<u32, AugRating>, champion: u32, di
             return None;
         }
         let id = ids.swap_remove(dice.below(ids.len()));
-        cards.push((id, place(meta, ratings, id, round)?));
+        cards.push((id, place(meta, ratings, id, round)?, Some(ratings.get(&id)?.at_round(Some(round)).0.tier)));
     }
     Some(Question { champion, round, cards, took: None, build: String::new() })
 }

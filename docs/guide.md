@@ -21,11 +21,11 @@ Everything Mayhaps does, in the order you meet it. New here? Start with the [REA
 
 ## Before a match
 
-**Home** shows your last match, recent form, the strongest champions, what moved this patch and your closest challenges. During champion select and play it turns into **Live**.
+**Home** shows your last match, recent form, the strongest champions, what moved this patch and your closest challenges. The steps show every tier from F to S+. Point at one to see what it takes to get there. During champion select and play the page turns into **Live**.
 
 Press **Ctrl+K** or **/** to find a champion, augment, page or setting, or to do something from anywhere, such as getting new matches from League. **Ctrl+1–7** opens the tabs, and **?** lists every key. **Alt+Left** or the mouse's back button returns to where you were, and so does **Esc** on a champion page. The window reopens on the same monitor, position and size as last time.
 
-**The creature in the corner** goes by the win rate of the champion or augment you're looking at or pointing to. Two wide eyes mean well above average, two half-closed ones well below, and one of each about average. When it's asleep, it couldn't get this patch's statistics. On **Home**, the label under the name changes every few seconds. Click it for the next line.
+**The creature in the corner** goes by what the page is about: the champion or augment you're looking at or pointing to, the best card on offer, how a match went, or your win rate in **Insights**. The light behind the page goes along with it. Below average, the colour drains out of it and its eyes close. Above average its hair stands up, S brings lightning, and S+ sets it on fire. One eye half closed means about average. When it's asleep, it couldn't get this patch's statistics. On **Home**, the label under the name changes every few seconds. Click it for the next line.
 
 ## Champion select
 
@@ -42,10 +42,10 @@ The window opens with your pick, the bench and your team, each with a tier and w
 
 Each card gets a badge just above it.
 
-- **What to do** comes first: **Take**, **Best so far**, **Reroll**, **Close call** or **Skip**, with the reason underneath. Each card has one reroll and a card you've seen never comes back, so rerolling anything but the best card is free. The best card is only worth rerolling if the average result is better. The app keeps track of the rerolls you've spent and the cards that are gone.
-- **The creature** beside it shows how good the card is. The higher the card's rank, the wider its eyes, so three sleepy ones mean a weak offer even if one says **Best so far**. They all look at the best card. You can turn it off under **Settings → Card badges**.
+- **What to do** comes first: **Take**, **Best so far**, **Reroll**, **Close call** or **Skip**, with the reason underneath. The best card is yellow. Each card has one reroll and a card you've seen never comes back, so rerolling anything but the best card is free. The best card is only worth rerolling if the average result is better. The app keeps track of the rerolls you've spent and the cards that are gone.
+- **The creature** beside it shows how good the card is, from washed out and half asleep at F to its hair on fire at S+. So three sleepy ones mean a weak offer, even if one says **Best so far**. They all look at the best card. You can turn it off under **Settings → Card badges**.
 - **Three bars** show how clearly the best card beats the next one. One bar is close to a coin flip.
-- **Tier and win rate** are for your champion and build, in the round you're on, and count the cards you already have where two are known to do more or less together. Tiers run S+, S, A, B, C, D, F.
+- **Tier and win rate** are for your champion and build, in the round you're on, and count the cards you already have where two are known to do more or less together. Tiers run S+, S, A, B, C, D, F. The better the tier, the more there is to its letter: D and F are cracked stone, A is gold that glints, S is glowing lava and S+ is on fire.
 - **Rank** is among every augment of that rarity, for your champion, build and round. The top 10% are green and the bottom 10% red.
 - **What it gives,** such as AP or cooldown. This only describes the card. Matching your items doesn't predict winning, so the badge doesn't judge it.
 - **Notes** point out items a card needs, cards you have that it goes with, cards with under 100 games behind them, and cards that would do clearly better on another build while there's still time to switch. **Settings → Card badges** has a short, a standard and a detailed badge.
@@ -87,7 +87,7 @@ The bonus offer after a pentakill is recognised and doesn't use up a round. Ther
 
 **Push or back off** is a strip at the top of the game. It appears when one side has at least two more players alive for six seconds or more, and names the next structure in the way. It hides while you choose a card or hold the scoreboard. It also counts down until a destroyed inhibitor is back.
 
-**Both teams.** While a match loads you see your chance to win going by the ten champions, what the creature makes of that, each team's kind of damage and what to look out for. The chance comes from ARAMMeta's model. On matches it hadn't seen, its percentages were right to within half a point on average, but it only names the winner 58% of the time and knows nothing about the players. During play, Live compares everyone's items in gold, with levels, scores and respawn times.
+**Both teams.** While a match loads you see all ten champions, your chance to win going by them, what the creature makes of that, each team's kind of damage and what to look out for. The chance comes from ARAMMeta's model. On matches it hadn't seen, its percentages were right to within half a point on average, but it only names the winner 58% of the time and knows nothing about the players. During play, Live compares everyone's items in gold, with levels, scores and respawn times.
 
 **Live** has a place for each round: what you took, what's being offered, and the level the next one comes at. Click one to correct it. Your next buy and skills are right below, above both teams.
 
@@ -107,9 +107,11 @@ The bonus offer after a pentakill is recognised and doesn't use up a round. Ther
 
 Fights, offers and the item timeline need the app to be running during the match. Older matches show what League's own history has.
 
+**Share** in a report, on Home or in the Lab's Collection makes a picture of it and copies it, ready to paste into Discord. Players' names aren't on it. The app also keeps it as a PNG in `%LOCALAPPDATA%\AramOverlay\cards`.
+
 **Insights** adds your matches up: your last 40 as a path that rises with each win and falls with each loss, highlights of what goes well and badly for you, your deaths, and your picks over time. **Does the advice work for you?** compares your wins when you mostly took the strongest card with the rest. It gives no answer below 20 matches of each kind, and says when the difference could be luck. All of this describes your games. It can't say what caused a win.
 
-**Practice** shows you offers from your own games, then makes up new ones. Pick the card with the highest win rate and see how you did.
+**Practice** shows you offers from your own games, then makes up new ones. Pick the card with the highest win rate, and the tiers drop in with what the creature makes of your answer.
 
 ## Champions, augments and patches
 
@@ -133,9 +135,7 @@ Fights, offers and the item timeline need the app to be running during the match
 - **Track augments** makes the plan's cards your set, so badges, Live and the F8 panel follow them.
 - **Chance of being offered** follows the game's rules: three cards of one rarity a round, one reroll for each card, no card twice. Under **Rounds and rerolls**, set what you've already had. Rarity odds come from ARAMKit and depend on the round before. Every card of a rarity is assumed equally likely.
 
-**Collection.** Which augments and pairs you've had, and your best damage, kills and assists on each champion. Choose all matches, 7 or 30 days, or this session. A break of more than 90 minutes ends a session.
-
-**Save image** in Collection or a report writes an SVG to `%LOCALAPPDATA%\AramOverlay\cards`.
+**Collection.** A wall of every augment in the game, by rarity. It lights up as you play: each one you've had shows in how many matches. **Missing** lists the ones still to get. Below it are your best damage, kills and assists on each champion, and the pairs you've completed. Choose all matches, 7 or 30 days, or this session. A break of more than 90 minutes ends a session. **Share** makes a picture of what you're looking at.
 
 ## Voice and streaming
 
@@ -163,7 +163,7 @@ All of these can be changed under **Settings → Shortcuts**. Left-click the tra
 
 **Find a setting** above the list looks through every page, and points out the one you choose.
 
-**Champion artwork** puts the champion behind the pages about it. Turn it off under **Settings → This window**. Movement in the window follows **Animation effects** in Windows' accessibility settings.
+**Champion artwork** puts the champion behind the pages about it, and all ten on the loading screen. Turn it off under **Settings → This window**. Movement in the window follows **Animation effects** in Windows' accessibility settings.
 
 Changes save at once and apply straight away. Changing build settings during champion select imports your builds again.
 
@@ -179,6 +179,7 @@ Everything is in `%LOCALAPPDATA%\AramOverlay`:
 | --- | --- |
 | `config.json` | your settings, stars, sets and presets |
 | `history` | your matches |
+| `cards` | the pictures you've shared |
 | `overlay.log` | the log |
 | `updates\install-error.txt` | why an update didn't install |
 | `diagnostics`, `recordings` | screenshots and match recordings, if you've saved any |

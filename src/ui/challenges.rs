@@ -34,7 +34,7 @@ fn amount(v: f64) -> String {
 }
 fn pill(ui: &Ui, pos: egui::Pos2, level: &str) -> f32 {
     let color = level_color(level);
-    paint_pill(ui, pos, &level_name(level), semi(12.0), PANEL, color)
+    paint_pill(ui, pos, &level_name(level), semi(12.0), CARD, color)
 }
 fn progress_text(c: &Challenge) -> (String, String) {
     if c.maxed() {
@@ -46,7 +46,9 @@ fn progress_text(c: &Challenge) -> (String, String) {
 
 /// A challenge in two lines and a bar, for the Home page.
 pub(super) fn small_goal(ui: &mut Ui, c: &Challenge) {
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 46.), Sense::hover());
+    let (all, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 46.), Sense::hover());
+    ui.painter().add(art::level(ui.ctx(), pos2(all.left() + 20., all.center().y + 3.), &c.next_level, 44.));
+    let r = all.with_min_x(all.left() + 50.);
     let (value, next) = progress_text(c);
     let v = text_at(ui, r.right_top() + vec2(0., 2.), Align2::RIGHT_TOP, &value, semi(13.), TEXT);
     clipped_text(ui, r.min + vec2(0., 1.), &c.name, semi(14.), TEXT, v.left() - r.left() - 10.);
@@ -60,22 +62,26 @@ pub(super) fn small_goal(ui: &mut Ui, c: &Challenge) {
 /// `open` is set for challenges with a champion list; returns true when the row was clicked.
 fn challenge_row(ui: &mut Ui, c: &Challenge, open: Option<bool>) -> bool {
     let (r, mut resp) =
-        ui.allocate_exact_size(vec2(ui.available_width() - 8., 68.), if open.is_some() { Sense::click() } else { Sense::hover() });
+        ui.allocate_exact_size(vec2(ui.available_width(), 68.), if open.is_some() { Sense::click() } else { Sense::hover() });
     if open.is_some() {
         resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     }
     let selected = open == Some(true);
-    ui.painter().rect_filled(r, 9., if selected || resp.hovered() && open.is_some() { CARD_HI } else { PANEL });
+    ui.painter().rect_filled(r, ROUND, if selected || resp.hovered() && open.is_some() { CARD_HI } else { CARD });
     let ink = level_color(if c.maxed() { &c.level } else { &c.next_level });
     let mid = r.center().y;
-    let p = pos2(r.left() + 25., mid);
-    let diamond = |radius: f32| vec![p - vec2(0., radius), p + vec2(radius, 0.), p + vec2(0., radius), p - vec2(radius, 0.)];
-    ui.painter().add(egui::Shape::convex_polygon(diamond(12.), ink.linear_multiply(0.12), Stroke::new(1.3_f32, ink)));
-    ui.painter().add(egui::Shape::convex_polygon(diamond(6.), ink, Stroke::NONE));
+    // from the badge it has to the next one
+    let badge = |x: f32, level: &str, high: f32| ui.painter().add(art::level(ui.ctx(), pos2(x, mid + high * 0.08), level, high));
+    if ui.is_rect_visible(r) {
+        badge(r.left() + 36., &c.level, 58.);
+        if !c.maxed() {
+            badge(r.right() - 33., &c.next_level, 50.);
+        }
+    }
     let x = r.right() - (r.width() * 0.43).clamp(386., 540.);
-    let start = r.min + vec2(49., 11.);
+    let start = r.min + vec2(72., 11.);
     let width = x - start.x - 12.;
-    let name = clipped_text(ui, start, &c.name, bold(16.), TEXT, width - if open.is_some() { 122. } else { 0. });
+    let name = clipped_text(ui, start, &c.name, semi(16.), TEXT, width - if open.is_some() { 122. } else { 0. });
     if open.is_some() {
         paint_pill(
             ui,
@@ -88,8 +94,8 @@ fn challenge_row(ui: &mut Ui, c: &Challenge, open: Option<bool>) -> bool {
     }
     clipped_text(ui, start + vec2(0., 25.), &c.description, reg(13.), DIM, width);
     pill(ui, pos2(x, mid), &c.level);
-    let left = x + 107.;
-    let right = r.right() - 18.;
+    let left = x + 100.;
+    let right = r.right() - if c.maxed() { 18. } else { 66. };
     let (value, next) = progress_text(c);
     let label = if c.maxed() || c.reverse { next } else { format!("{} left {next}", amount(c.next_threshold - c.value)) };
     let label = if ui.painter().layout_no_wrap(format!("{value}   {label}"), semi(13.), TEXT).size().x > right - left {
@@ -206,7 +212,7 @@ fn champion_lists(ui: &mut Ui, images: &mut Images, meta: Option<&Meta>, c: &Cha
                         None => paint_icon(ui, icon, None, 5.0),
                     }
                     if dim {
-                        text_at(ui, icon.right_bottom() - vec2(3.0, 2.0), Align2::RIGHT_BOTTOM, "✓", bold(13.0), GOOD);
+                        text_at(ui, icon.right_bottom() - vec2(3.0, 2.0), Align2::RIGHT_BOTTOM, "✓", semi(13.0), GOOD);
                     }
                     resp.on_hover_text(format!("{name}, {}", if dim { "done" } else { "still to do" }));
                 }
@@ -272,23 +278,20 @@ impl Goals {
     }
 }
 
-fn dial(ui: &Ui, center: egui::Pos2, frac: Option<f64>, ink: Color32) {
-    let radius = 36.;
-    ui.painter().circle_stroke(center, radius, Stroke::new(6_f32, CARD_HI));
-    if let Some(frac) = frac {
-        let (progress, grown) = (frac.clamp(0., 1.), opening(ui.ctx(), 0.4));
-        if progress > 0. {
-            let arc = (0..=96)
-                .map(|i| {
-                    let angle = std::f32::consts::TAU * (progress as f32 * grown * i as f32 / 96. - 0.25);
-                    center + egui::Vec2::angled(angle) * radius
-                })
-                .collect();
-            ui.painter().add(egui::Shape::line(arc, Stroke::new(6_f32, ink)));
-        }
-    }
-    let label = frac.map(|v| format!("{}%", (100. * v.clamp(0., 1.)).floor() as u32)).unwrap_or_else(|| "—".into());
-    text_at(ui, center, Align2::CENTER_CENTER, &label, heavy(19.), TEXT);
+/// How wide the slab with the badge is, and how much less at its foot.
+const SLAB: f32 = 140.;
+const SLANT: f32 = 14.;
+
+/// The badge of a level with its light, down the left side of a card.
+fn slab(ui: &Ui, card: Rect, level: &str) {
+    let ink = level_color(level);
+    let slant = |p: egui::Pos2| if p.x > card.left() + SLAB / 2. { p - vec2(SLANT * (p.y - card.top()) / card.height(), 0.) } else { p };
+    let edge: Vec<_> = outline(card.with_max_x(card.left() + SLAB), [ROUND, 0., 0., ROUND]).into_iter().map(slant).collect();
+    let middle = pos2(card.left() + SLAB / 2. - 5., card.top() + card.height() * 0.58);
+    ui.painter().add(egui::Shape::convex_polygon(edge.clone(), CARD.lerp_to_gamma(ink, 0.17), Stroke::NONE));
+    ui.painter().add(rays(middle, &edge, CARD.lerp_to_gamma(ink, 0.32), 0.25));
+    let badge = art::level(ui.ctx(), middle, level, card.height() * 0.94);
+    ui.painter().add(art::landing(badge, middle, since_opened(ui.ctx(), 0.04, 0.2)));
 }
 
 fn hero(ui: &mut Ui, snap: &Snapshot, root: &Challenge, goals: &mut Goals) {
@@ -300,8 +303,8 @@ fn hero(ui: &mut Ui, snap: &Snapshot, root: &Challenge, goals: &mut Goals) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 116.), Sense::hover());
     let left = if groups.is_empty() { r.width() } else { (r.width() * 0.34).max(327.) };
     let main = Rect::from_min_size(r.min, vec2(left, r.height()));
-    ui.painter().rect_filled(main, 10., PANEL);
-    dial(ui, r.min + vec2(56., 58.), if earned { Some(1.) } else { need.map(|v| root.value / v) }, ink);
+    ui.painter().rect_filled(main, ROUND, CARD);
+    slab(ui, main, god);
     let title = if earned && snap.equipped_title == GOD {
         "ARAM God, equipped"
     } else if earned {
@@ -321,13 +324,16 @@ fn hero(ui: &mut Ui, snap: &Snapshot, root: &Challenge, goals: &mut Goals) {
         need.map(|n| format!("{} more for {}", amount(n - root.value), level_name(god)))
             .unwrap_or_else(|| format!("Reach {}", level_name(god)))
     };
-    let w = left - 122.;
+    let (x, w) = (SLAB + 14., left - SLAB - 30.);
     for (y, text, font, color) in [
-        (16., title, heavy(if title.len() > 15 { 16. } else { 22. }), ink),
-        (48., details.as_str(), semi(15.), TEXT),
-        (75., note.as_str(), reg(13.), DIM),
+        (11., title, heavy(size_for(ui, title, 24., w)), ink),
+        (43., details.as_str(), semi(15.), TEXT),
+        (64., note.as_str(), reg(13.), DIM),
     ] {
-        clipped_text(ui, r.min + vec2(110., y), text, font, color, w);
+        clipped_text(ui, r.min + vec2(x, y), text, font, color, w);
+    }
+    if let Some(part) = if earned { Some(1.) } else { need.map(|v| root.value / v) } {
+        progress_bar(ui, Rect::from_min_size(r.min + vec2(x, 93.), vec2(w, 7.)), part, ink);
     }
     let mut tooltip =
         format!("{} · {}\nReach {} by levelling up the ARAM categories.", root.name, level_name(&root.level), level_name(god));
@@ -344,17 +350,23 @@ fn hero(ui: &mut Ui, snap: &Snapshot, root: &Challenge, goals: &mut Goals) {
         let resp = ui.interact(tile, ui.id().with(("category", c.id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let active = goals.view == View::Category(c.id);
         let ink = level_color(&c.level);
-        ui.painter().rect_filled(tile, 10., if resp.hovered() || active { CARD_HI } else { PANEL });
+        ui.painter().rect_filled(tile, ROUND, if resp.hovered() || active { CARD_HI } else { CARD });
         if active {
-            ui.painter().rect_stroke(tile.shrink(0.5), 10., Stroke::new(1_f32, ACCENT));
+            ui.painter().rect_stroke(tile.shrink(1.), ROUND, Stroke::new(2_f32, ACCENT));
         }
         let start = tile.min + vec2(14., 13.);
         let width = tile.width() - 28.;
-        clipped_text(ui, start, &c.name, bold(16.), TEXT, width);
+        let high = (tile.width() * 0.36).min(84.);
+        let middle = pos2(tile.right() - high * 0.55 - 6., tile.top() + 54.);
+        ui.painter().add(art::landing(art::level(ui.ctx(), middle, &c.level, high), middle, since_opened(ui.ctx(), 0.08 + 0.04 * i as f32, 0.24 + 0.04 * i as f32)));
+        clipped_text(ui, start, &c.name, semi(16.), TEXT, width);
         text_at(ui, start + vec2(0., 36.), Align2::LEFT_CENTER, &level_name(&c.level), semi(13.), ink);
         let (value, next) = progress_text(c);
         let target = if c.maxed() { value.clone() } else { format!("{value} {next}") };
-        clipped_text(ui, start + vec2(0., 54.), &target, semi(12.5), DIM, width);
+        // beside the badge there may only be room for the numbers
+        let room = middle.x - high * 0.55 - start.x;
+        let fits = ui.painter().layout_no_wrap(target.clone(), semi(12.5), DIM).size().x <= room;
+        clipped_text(ui, start + vec2(0., 54.), if fits { &target } else { &value }, semi(12.5), DIM, room);
         if let Some(progress) = c.progress() {
             progress_bar(ui, Rect::from_min_size(start + vec2(0., 81.), vec2(width, 6.)), progress, ink);
         }
@@ -383,7 +395,10 @@ fn titles(ui: &mut Ui, snap: &Snapshot) {
                 let earned = c.has(&t.level);
                 let color = if earned { GOOD } else { level_color(&t.level) };
                 let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 108.), Sense::hover());
-                ui.painter().rect_filled(r, 10., PANEL);
+                ui.painter().rect_filled(r, ROUND, CARD);
+                if ui.is_rect_visible(r) {
+                    ui.painter().add(art::level(ui.ctx(), r.right_top() + vec2(-48., 50.), &t.level, 74.));
+                }
                 let status = if t.name == snap.equipped_title {
                     "Equipped"
                 } else if earned {
@@ -393,7 +408,7 @@ fn titles(ui: &mut Ui, snap: &Snapshot) {
                 };
                 let pos = r.min + vec2(16., 12.);
                 text_at(ui, pos, Align2::LEFT_TOP, status, semi(12.5), color);
-                clipped_text(ui, pos + vec2(0., 19.), &t.name, heavy(19.), TEXT, r.width() - 32.);
+                clipped_text(ui, pos + vec2(0., 19.), &t.name, heavy(19.), TEXT, r.width() - 112.);
                 let need = c.threshold(&t.level).filter(|v| *v > 0.);
                 let gap =
                     need.filter(|_| !earned && !c.reverse).map(|v| format!(", {} left", amount(v - c.value))).unwrap_or_default();
@@ -403,7 +418,7 @@ fn titles(ui: &mut Ui, snap: &Snapshot) {
                     &format!("{}: {}{gap}", c.name, level_name(&t.level)),
                     reg(13.),
                     DIM,
-                    r.width() - 32.,
+                    r.width() - 112.,
                 );
                 if earned || (!c.reverse && need.is_some()) {
                     progress_bar(
@@ -520,9 +535,9 @@ impl App {
                 if resp.clicked() {
                     *focus = if *focus == Some(c.id) { None } else { Some(c.id) };
                 }
-                ui.painter().rect_filled(r, 9., if resp.hovered() { CARD_HI } else { PANEL });
+                ui.painter().rect_filled(r, ROUND, if resp.hovered() { CARD_HI } else { CARD });
                 if Some(c.id) == *focus {
-                    ui.painter().rect_stroke(r.shrink(0.5), 9., Stroke::new(1_f32, ACCENT));
+                    ui.painter().rect_stroke(r.shrink(1.), ROUND, Stroke::new(2_f32, ACCENT));
                 }
                 let a = r.min + vec2(12., 7.);
                 clipped_text(ui, a, &c.name, semi(13.5), TEXT, r.width() - 24.);
@@ -552,7 +567,7 @@ impl App {
         let focus = self.tracked_challenge.filter(|_| enabled);
         let rows = self.challenges.as_ref().filter(|_| enabled).map(|s| ordered(s, cid, focus)).unwrap_or_default();
         let Some(info) = meta.champs.get(&cid.to_string()) else {
-            return ui.add_enabled(!own, egui::Button::new(format!("Champion #{cid}")));
+            return button_if(ui, !own, format!("Champion #{cid}"));
         };
         let rating = champion_rating(info, &self.cfg);
         let (r, resp) = ui.allocate_exact_size(
@@ -562,15 +577,15 @@ impl App {
         let resp = if own { resp } else { resp.on_hover_cursor(egui::CursorIcon::PointingHand) };
         if resp.hovered() {
             self.preview_champ = Some(cid);
-            self.mark.over(rating.delta);
+            self.mark.over(rating.mood());
         }
-        ui.painter().rect_filled(r, 9., if own || resp.hovered() { CARD_HI } else { CARD });
+        ui.painter().rect_filled(r, ROUND, if own || resp.hovered() { CARD_HI } else { CARD });
         let side = (r.height() - 14.).min(46.);
         paint_icon(
             ui,
             Rect::from_center_size(pos2(r.left() + 9. + side / 2., r.center().y), vec2(side, side)),
             self.images.get(ui.ctx(), &info.image),
-            8.,
+            INNER,
         );
         let start = r.left() + side + 18.;
         let y = if rows.is_empty() { r.center().y } else { r.top() + 18. };
@@ -579,8 +594,8 @@ impl App {
             right = text_at(ui, pos2(right, y), Align2::RIGHT_CENTER, &text, semi(12.5), color).left() - 10.;
         }
         let wr = text_at(ui, pos2(right, y), Align2::RIGHT_CENTER, &pct(rating.wr), reg(12.5), DIM);
-        tier_pill_at(ui, pos2(wr.left() - 36., y), rating.tier, 12.);
-        clipped_text(ui, pos2(start, y - 10.), &info.name_en, bold(15.), TEXT, wr.left() - start - 40.);
+        tier_until(ui, pos2(wr.left() - 9., y), rating.tier, 18.);
+        clipped_text(ui, pos2(start, y - 10.), &info.name_en, semi(15.), TEXT, wr.left() - start - 40.);
         if let Some((c, s)) = rows.first() {
             let open = rows.iter().filter(|(_, s)| *s == GoalState::Open).count();
             let done = rows.iter().filter(|(_, s)| *s == GoalState::Complete).count();
@@ -603,7 +618,7 @@ impl App {
         tip.rect = Rect::from_min_size(pos2(r.right() + 48., r.top().max(200.)), egui::Vec2::ZERO);
         tip.on_hover_ui(|ui| {
             ui.set_max_width(375.);
-            ui.label(RichText::new(&info.name_en).font(bold(18.)).color(TEXT));
+            ui.label(RichText::new(&info.name_en).font(semi(18.)).color(TEXT));
             if !rows.is_empty() {
                 for (c, s) in &rows {
                     let (label, color) = s.label();
@@ -693,7 +708,7 @@ impl App {
             let Some(snap) = self.challenges.clone() else {
                 empty_state(
                     ui,
-                    "\u{e735}",
+                    None,
                     "Your ARAM challenges",
                     if client == Client::NotRunning {
                         "Open League to load your title progress and champion checklists."
@@ -759,46 +774,49 @@ impl App {
                 ui.data_mut(|d| d.insert_temp(id, filter));
                 scroll = scroll.vertical_scroll_offset(0.);
             }
-            scroll.show(ui, |ui| {
-                if view == View::Titles {
-                    titles(ui, &snap);
-                    return;
-                }
-                if rows.is_empty() {
-                    ui.colored_label(DIM, "No challenges in this selection.");
-                    if !self.goals.search.is_empty() || self.goals.unfinished {
-                        if ui.button("Clear filters").clicked() {
-                            self.goals.search.clear();
-                            self.goals.unfinished = false;
+            at_the_edge(ui, |ui, inside| {
+                scroll.show(ui, |ui| {
+                    inside(ui);
+                    if view == View::Titles {
+                        titles(ui, &snap);
+                        return;
+                    }
+                    if rows.is_empty() {
+                        ui.colored_label(DIM, "No challenges in this selection.");
+                        if !self.goals.search.is_empty() || self.goals.unfinished {
+                            if button(ui, "Clear filters").clicked() {
+                                self.goals.search.clear();
+                                self.goals.unfinished = false;
+                            }
+                        } else if button(ui, "Browse all ARAM challenges").clicked() {
+                            self.goals.view = View::Aram;
                         }
-                    } else if ui.button("Browse all ARAM challenges").clicked() {
-                        self.goals.view = View::Aram;
+                        return;
                     }
-                    return;
-                }
-                let mut section = String::new();
-                for c in rows {
-                    let group = match view {
-                        View::Aram if snap.other_aram.contains(c) => "Other ARAM, outside ARAM Authority",
-                        View::Aram => snap.get(c.parent).map(|p| p.name.as_str()).unwrap_or("ARAM"),
-                        View::Other => match c.parent_name.as_str() {
-                            "Guru" => "Champion mastery",
-                            "Virtuoso" => "Mastery by class",
-                            "" => "Account",
-                            name => name,
-                        },
-                        View::Champions if snap.any_mode.contains(c) => "Any mode",
-                        View::Champions => "ARAM",
-                        _ => "",
-                    };
-                    if section != group {
-                        section = group.into();
-                        ui.add_space(6.);
-                        ui.label(RichText::new(group).font(semi(14.)).color(DIM));
+                    let mut section = String::new();
+                    for c in rows {
+                        let group = match view {
+                            View::Aram if snap.other_aram.contains(c) => "Other ARAM, outside ARAM Authority",
+                            View::Aram => snap.get(c.parent).map(|p| p.name.as_str()).unwrap_or("ARAM"),
+                            View::Other => match c.parent_name.as_str() {
+                                "Guru" => "Champion mastery",
+                                "Virtuoso" => "Mastery by class",
+                                "" => "Account",
+                                name => name,
+                            },
+                            View::Champions if snap.any_mode.contains(c) => "Any mode",
+                            View::Champions => "ARAM",
+                            _ => "",
+                        };
+                        if section != group {
+                            section = group.into();
+                            ui.add_space(6.);
+                            ui.label(RichText::new(group).font(semi(14.)).color(DIM));
+                        }
+                        ui.push_id(c.id, |ui| self.challenge_entry(ui, meta, c));
                     }
-                    ui.push_id(c.id, |ui| self.challenge_entry(ui, meta, c));
-                }
-                ui.colored_label(FAINT, "Grandmaster and Challenger cut-offs move with the ladder. Values come from the League client.");
+                    ui.colored_label(FAINT, "Grandmaster and Challenger cut-offs move with the ladder. Values come from the League client.");
+                });
             });
         });
     }

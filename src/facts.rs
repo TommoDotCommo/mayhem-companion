@@ -17,6 +17,26 @@ pub struct Fact {
     pub value: String,
     pub detail: String,
     pub tone: Tone,
+    /// What it's about, the most played first.
+    pub of: Vec<Subject>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Subject {
+    Champion(u32),
+    Augment(u32),
+}
+
+/// A few pictures say enough.
+const PICTURES: usize = 3;
+
+/// The ones that come up most, that often first.
+fn most(all: impl Iterator<Item = u32>, which: fn(u32) -> Subject) -> Vec<Subject> {
+    let mut counts: HashMap<u32, usize> = HashMap::new();
+    all.for_each(|id| *counts.entry(id).or_default() += 1);
+    let mut order: Vec<_> = counts.into_iter().collect();
+    order.sort_by_key(|(id, n)| (std::cmp::Reverse(*n), *id));
+    order.into_iter().take(PICTURES).map(|(id, _)| which(id)).collect()
 }
 
 /// Groups need this many games before they are compared with anything.
@@ -127,6 +147,7 @@ pub fn facts(games: &[MatchRecord], meta: Option<&Meta>, items: Option<&HashMap<
                     count(known.len() as u64, "game")
                 ),
                 tone: if gap >= 0.02 { Tone::Good } else if gap <= -0.02 { Tone::Bad } else { Tone::Neutral },
+                of: vec![],
             });
         }
     }
@@ -140,12 +161,14 @@ pub fn facts(games: &[MatchRecord], meta: Option<&Meta>, items: Option<&HashMap<
             }
         }
         let (best, worst) = extremes(&classes, base);
+        let played = |tag: &str| most(games.iter().map(|g| g.champion).filter(|id| meta.champs.get(&id.to_string()).is_some_and(|c| c.tags.iter().any(|t| t == tag))), Subject::Champion);
         if let Some((tag, t)) = best {
             out.push(Fact {
                 title: format!("{} suit you", plural(&tag)),
                 value: pct(t.rate()),
                 detail: format!("{} on {}, against {} across all your games.", t.record(), plural(&tag), pct(base)),
                 tone: Tone::Good,
+                of: played(&tag),
             });
         }
         if let Some((tag, t)) = worst {
@@ -154,6 +177,7 @@ pub fn facts(games: &[MatchRecord], meta: Option<&Meta>, items: Option<&HashMap<
                 value: pct(t.rate()),
                 detail: format!("{} on {}, against {} across all your games.", t.record(), plural(&tag), pct(base)),
                 tone: Tone::Bad,
+                of: played(&tag),
             });
         }
     }
@@ -174,6 +198,7 @@ pub fn facts(games: &[MatchRecord], meta: Option<&Meta>, items: Option<&HashMap<
                 value: format!("{}, {}", label(&cat), pct(t.rate())),
                 detail: format!("{} when your final items lean {}, against {} overall.", t.record(), label(&cat), pct(base)),
                 tone: Tone::Good,
+                of: vec![],
             });
         }
     }
@@ -213,6 +238,7 @@ pub fn facts(games: &[MatchRecord], meta: Option<&Meta>, items: Option<&HashMap<
                     no.record()
                 ),
                 tone: Tone::Good,
+                of: most(with_augments.iter().flat_map(|g| g.augments.iter().copied()).filter(|a| meta.augs.get(&a.to_string()).is_some_and(|a| a.cats.contains(&cat))), Subject::Augment),
             });
         }
     }
@@ -242,6 +268,7 @@ pub fn facts(games: &[MatchRecord], meta: Option<&Meta>, items: Option<&HashMap<
                 value: name,
                 detail: format!("{} in your games ({}).{everyone}", t.record(), pct(t.rate())),
                 tone: Tone::Good,
+                of: vec![Subject::Augment(*id)],
             });
         }
     }
@@ -265,7 +292,7 @@ pub fn facts(games: &[MatchRecord], meta: Option<&Meta>, items: Option<&HashMap<
                 } else {
                     ("Fast starter", pct(short.rate()), format!("{} in games under 15 minutes, {} ({}) past 20.", short.record(), pct(long.rate()), long.record()))
                 };
-                out.push(Fact { title: title.into(), value, detail, tone: Tone::Neutral });
+                out.push(Fact { title: title.into(), value, detail, tone: Tone::Neutral, of: vec![] });
             }
         }
     }
@@ -298,6 +325,7 @@ pub fn facts(games: &[MatchRecord], meta: Option<&Meta>, items: Option<&HashMap<
                             high.record()
                         ),
                         tone: Tone::Good,
+                        of: vec![],
                     });
                 } else if gap <= -MIN_GAP {
                     out.push(Fact {
@@ -310,6 +338,7 @@ pub fn facts(games: &[MatchRecord], meta: Option<&Meta>, items: Option<&HashMap<
                             low.record()
                         ),
                         tone: Tone::Neutral,
+                        of: vec![],
                     });
                 }
             }
@@ -336,6 +365,7 @@ pub fn facts(games: &[MatchRecord], meta: Option<&Meta>, items: Option<&HashMap<
                     n => format!("You're on a {n}-game {} streak.", if last { "winning" } else { "losing" }),
                 },
                 tone: Tone::Neutral,
+                of: vec![],
             });
         }
     }
@@ -354,6 +384,7 @@ pub fn facts(games: &[MatchRecord], meta: Option<&Meta>, items: Option<&HashMap<
                 if g.win { "won" } else { "lost" }
             ),
             tone: Tone::Neutral,
+            of: vec![Subject::Champion(g.champion)],
         });
     }
     out
@@ -430,6 +461,12 @@ mod tests {
         let best = found.iter().find(|f| f.title == "Biggest damage game").unwrap();
         assert_eq!(best.value, "20,109");
         assert!(best.detail.starts_with("Malphite"));
+        // each with who or what it's about
+        let of = |title: &str| found.iter().find(|f| f.title == title).map(|f| f.of.as_slice()).unwrap();
+        assert_eq!([of("Mages suit you"), of("Tanks are a struggle"), of("Biggest damage game")], [[Subject::Champion(1)], [Subject::Champion(2)], [Subject::Champion(2)]]);
+        assert_eq!([of("Lucky augment"), of("Augments that click")], [[Subject::Augment(10)]; 2]);
+        assert!(of("Beating the odds").is_empty());
+        assert_eq!(most([7, 3, 3, 9, 7, 7, 1].into_iter(), Subject::Augment), [7, 3, 1].map(Subject::Augment));
 
         // An even split everywhere has no story to tell beyond records.
         let even: Vec<_> = (0..20).map(|i| game(i, 1 + (i % 2) as u32, i % 4 < 2, 12 + (i % 3) * 5, 5, vec![10])).collect();

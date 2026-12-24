@@ -3,13 +3,46 @@
 use super::*;
 use egui::epaint::{ClippedShape, Shape, TextShape};
 
+/// A filled shape. One with sides that lean also has an outline.
+#[derive(Clone)]
+struct Area {
+    r: Rect,
+    edge: Vec<egui::Pos2>,
+    color: Color32,
+}
+
+impl Area {
+    /// From where to where it goes at this height.
+    fn across(&self, y: f32) -> egui::Rangef {
+        if self.edge.is_empty() {
+            return self.r.x_range();
+        }
+        let ends = self.edge.iter().zip(self.edge.iter().cycle().skip(1)).filter(|(a, b)| (a.y <= y) != (b.y <= y));
+        ends.map(|(a, b)| a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y)).fold(egui::Rangef::NOTHING, |all, x| egui::Rangef::new(all.min.min(x), all.max.max(x)))
+    }
+
+    fn has(&self, p: egui::Pos2) -> bool {
+        self.r.contains(p) && self.across(p.y).contains(p.x)
+    }
+
+    fn has_all(&self, r: Rect) -> bool {
+        [r.left_top(), r.right_top(), r.left_bottom(), r.right_bottom()].into_iter().all(|p| self.has(p))
+    }
+
+    /// Whether it's in front of more than the edge of this.
+    fn hides(&self, r: Rect) -> bool {
+        let both = self.r.intersect(r);
+        both.size().min_elem() > 1.5 && (0..15).any(|i| self.has(both.shrink(0.7).lerp_inside(vec2((i % 5) as f32 / 4., (i / 5) as f32 / 2.))))
+    }
+}
+
 struct Line {
     text: String,
     /// The ink itself, not the line's height.
     ink: Rect,
     clip: Rect,
     /// The filled shape it was written on.
-    on: Option<(Rect, Color32)>,
+    on: Option<Area>,
     /// A tooltip or the like is in front of part of it.
     covered: bool,
     /// Something on the page itself is.
@@ -49,34 +82,50 @@ fn wording(text: &str) -> Option<&'static str> {
     None
 }
 
+/// One word several times, as `rank` draws a tier: only the one on top is there to be read.
+fn layers(all: &[Shape]) -> bool {
+    let same = |s: &Shape| matches!((s, &all[0]), (Shape::Text(a), Shape::Text(b)) if a.galley.text() == b.galley.text());
+    all.len() > 1 && all.iter().all(same)
+}
+
+/// Rays of light, which all begin in one place.
+fn shines(all: &[Shape]) -> bool {
+    let from = |s: &Shape| match s {
+        Shape::Path(p) if p.closed => p.points.first().copied(),
+        _ => None,
+    };
+    all.len() > 2 && from(&all[0]).is_some() && all.iter().all(|s| from(s) == from(&all[0]))
+}
+
 struct Page<'a> {
     ctx: &'a egui::Context,
     lines: Vec<Line>,
     /// Filled shapes so far, newest last.
-    boxes: Vec<(Rect, Color32)>,
+    boxes: Vec<Area>,
     /// Where tooltips, menus and messages float.
     floating: Vec<Rect>,
     out: Vec<String>,
 }
 
 impl Page<'_> {
-    fn filled(&mut self, r: Rect, clip: Rect, color: Color32) {
-        let seen = r.intersect(clip);
-        if color.a() < 255 || !seen.is_positive() {
+    fn filled(&mut self, area: Area, clip: Rect) {
+        let seen = area.r.intersect(clip);
+        if area.color.a() < 255 || !seen.is_positive() {
             return;
         }
         // whatever is under it can't be seen any more
-        self.lines.retain(|l| !seen.contains_rect(l.ink.intersect(l.clip)));
-        let over = |l: &Line| seen.intersect(l.ink).intersect(l.clip);
+        self.lines.retain(|l| !(seen.contains_rect(l.ink.intersect(l.clip)) && area.has_all(l.ink.intersect(l.clip))));
         let floats = self.floating.iter().any(|f| f.expand(4.).contains_rect(seen));
-        for l in self.lines.iter_mut().filter(|l| over(l).is_positive()) {
-            l.covered |= floats;
-            l.hidden |= !floats && over(l).size().min_elem() > 1.5;
+        for l in &mut self.lines {
+            let over = seen.intersect(l.ink).intersect(l.clip);
+            l.covered |= floats && over.is_positive();
+            l.hidden |= !floats && over.is_positive() && area.hides(over);
         }
-        self.boxes.push((r, color));
+        self.boxes.push(area);
     }
 
-    fn text(&mut self, t: &TextShape, clip: Rect) {
+    /// `loose` words have an outline of their own, and may hang over the edge of what they're on.
+    fn text(&mut self, t: &TextShape, clip: Rect, loose: bool) {
         let say = |out: &mut Vec<String>, what: &str, text: &str| out.push(format!("{what}: \u{201c}{}\u{201d}", text.trim()));
         let whole = &t.galley.job.text;
         if whole.contains(" use of ") && whole.contains(" ID ") {
@@ -109,12 +158,12 @@ impl Page<'_> {
             if !ink.is_positive() || !ink.is_finite() {
                 continue;
             }
-            on = on.or_else(|| self.boxes.iter().rev().filter(|_| clip.contains(ink.left_center())).find(|b| b.0.contains(ink.left_center()) && b.0.height() > ink.height()).copied());
+            on = on.or_else(|| self.boxes.iter().rev().filter(|_| clip.contains(ink.left_center())).find(|b| b.has(ink.left_center()) && b.r.height() > ink.height()).cloned());
             if !clip.intersects(ink) {
                 continue;
             }
-            self.lines.push(Line { text: row.text(), ink, clip, on, covered: false, hidden: false });
-            if let Some((_, back)) = on.filter(|_| !icon) {
+            self.lines.push(Line { text: row.text(), ink, clip, on: on.clone().filter(|_| !loose), covered: false, hidden: false });
+            if let Some(back) = on.as_ref().filter(|_| !icon).map(|b| b.color) {
                 if contrast(color, back) < 3. {
                     say(&mut self.out, &format!("hard to read, {:?} on {:?}", &color.to_array()[..3], &back.to_array()[..3]), &row.text());
                 }
@@ -124,10 +173,20 @@ impl Page<'_> {
 
     fn shape(&mut self, s: &Shape, clip: Rect) {
         match s {
-            Shape::Vec(all) => all.iter().for_each(|s| self.shape(s, clip)),
-            Shape::Rect(r) if r.fill_texture_id == egui::TextureId::default() => self.filled(r.rect, clip, r.fill),
-            Shape::Path(p) if p.closed => self.filled(egui::epaint::Shape::Path(p.clone()).visual_bounding_rect().shrink(p.stroke.width), clip, p.fill),
-            Shape::Text(t) => self.text(t, clip),
+            Shape::Vec(all) if layers(all) => match all.last() {
+                Some(Shape::Text(t)) => self.text(t, clip, true),
+                _ => unreachable!(),
+            },
+            Shape::Vec(all) => {
+                let boxes = self.boxes.len();
+                all.iter().for_each(|s| self.shape(s, clip));
+                if shines(all) {
+                    self.boxes.truncate(boxes); // nothing is written on a ray, only on what it's shining on
+                }
+            }
+            Shape::Rect(r) if r.fill_texture_id == egui::TextureId::default() => self.filled(Area { r: r.rect, edge: vec![], color: r.fill }, clip),
+            Shape::Path(p) if p.closed => self.filled(Area { r: Rect::from_points(&p.points), edge: p.points.clone(), color: p.fill }, clip),
+            Shape::Text(t) => self.text(t, clip, false),
             _ => {}
         }
     }
@@ -153,7 +212,7 @@ pub fn problems(ctx: &egui::Context, shapes: &[ClippedShape]) -> Vec<String> {
         let typed = l.clip.height() < 40.; // a text box scrolls sideways
         if !typed && (l.ink.left() < l.clip.left() - 1. || l.ink.right() > l.clip.right() + 1.) {
             out.push(format!("cut off at the side: \u{201c}{name}\u{201d}"));
-        } else if l.on.is_some_and(|(b, _)| !typed && l.ink.right() > b.right() + 1. || l.ink.intersect(l.clip).bottom() > b.bottom() + 1.) {
+        } else if l.on.as_ref().is_some_and(|b| !typed && l.ink.right() > b.across(l.ink.center().y).max + 1. || l.ink.intersect(l.clip).bottom() > b.r.bottom() + 1.) {
             out.push(format!("runs out of its box: \u{201c}{name}\u{201d}"));
         }
         for other in &lines[i + 1..] {
@@ -201,6 +260,12 @@ fn faults_are_noticed() {
     };
     let long = "Quite a lot of words in a small place";
     assert_eq!(look(&|ui| write(ui, 30., 60., "All good", TEXT)), Vec::<String>::new());
+    let tier = |ui: &Ui, x: f32| {
+        card(ui, 80., 40.);
+        rank(ui, pos2(x, 120.), Tier::SPlus, 16.); // a bigger one is a picture
+    };
+    assert_eq!(look(&|ui| tier(ui, 95.)), Vec::<String>::new());
+    assert!(look(&|ui| tier(ui, 395.)).iter().any(|f| f.starts_with("cut off at the side")));
     let faults: [(&str, &dyn Fn(&mut Ui)); 8] = [
         ("cut off at the side", &|ui| write(ui, 300., 60., long, TEXT)),
         ("runs out of its box", &|ui| {

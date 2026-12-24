@@ -1,6 +1,6 @@
 //! While a match is on: champion select, then the in-game board.
 use super::*;
-use crate::face::Face;
+use crate::face::{reacts, Face, FEET, REACTS};
 use crate::insights::Recommendation;
 
 impl App {
@@ -25,7 +25,7 @@ impl App {
                 });
             page(ctx, |ui| {
                 let Some(cid) = Some(cs.my_champ).filter(|c| *c > 0).or(last) else {
-                    empty_state(ui, "\u{e916}", "Waiting for your champion", "Your builds and augments appear here once you have one.");
+                    empty_state(ui, Some(0.5), "Waiting for your champion", "Your builds and augments appear here once you have one.");
                     return;
                 };
                 self.pick_board(ui, meta, self.preview_champ.unwrap_or(cid));
@@ -47,7 +47,7 @@ impl App {
                     }
                     ui.add_space(8.);
                     ui.label(RichText::new("Your match is loading").font(heavy(40.)));
-                    self.teams(ui, meta, None, Some(&m));
+                    self.teams(ui, meta, None, Some(&m), last);
                     self.draft(ui, &m, false);
                     if let Some(cid) = last {
                         ui.add_space(26.);
@@ -67,6 +67,10 @@ impl App {
                 if let Some(cid) = g.champ.or(last) {
                     ui.add_space(26.);
                     self.champion_page(ui, meta, cid, false, false);
+                }
+                // while there's an offer, its best card lights up the room
+                if let Some(best) = crate::overlay::faces(&cards).iter().flatten().map(|f| f.mood).reduce(f64::max) {
+                    self.mark.about(best);
                 }
             });
         });
@@ -107,7 +111,7 @@ impl App {
         ui.horizontal(|ui| {
             title(ui, if cards.is_empty() { g.next_up.as_str() } else { "Offered now" });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button(format!("Rescan ({})", self.cfg.rescan_hotkey)).on_hover_text("Read the cards on screen again").clicked() {
+                if button(ui, format!("Rescan ({})", self.cfg.rescan_hotkey)).on_hover_text("Read the cards on screen again").clicked() {
                     let _ = self.tx.send(Msg::Ui(UiCmd::Rescan));
                 }
                 let build = match &g.playing {
@@ -130,12 +134,25 @@ impl App {
             }
         } else {
             let lines = cards.iter().map(|b| !b.kinds.is_empty() as u8 + !b.note.is_empty() as u8).max().unwrap_or(0);
-            let height = 156. + 21. * lines as f32 + if lines > 0 { 8. } else { 0. };
+            let height = 178. + 21. * lines as f32 + if lines > 0 { 8. } else { 0. };
+            ui.add_space(6.);
             let faces = crate::overlay::faces(cards);
+            // it needs a moment to take in each new one
+            let now = ui.input(|i| i.time);
+            self.dealt = (0..cards.len()).map(|i| self.dealt.get(i).copied().filter(|d| d.0 == cards[i].aug_id).unwrap_or((cards[i].aug_id, now))).collect();
+            let still = pace(ui.ctx(), 1.) == 0.;
             split(ui, 14., &vec![1.; cards.len()], |cols| {
                 for (i, ui) in cols.iter_mut().enumerate() {
-                    let face = faces[i].filter(|_| self.cfg.badge_face).map(|f| (("offer", i), f));
-                    self.offer_card(ui, meta, &cards[i], height, face);
+                    let age = now - self.dealt[i].1;
+                    let face = faces[i].filter(|_| self.cfg.badge_face).map(|f| (("offer", i), f, age));
+                    // they come up in a row, and then their letters come down, the best one's last
+                    let worse = cards.iter().filter(|c| c.delta < cards[i].delta).count();
+                    let (first, then) = (0.05 * i as f32, 0.14 + 0.1 * worse as f32);
+                    let came = if still { [1.; 2] } else { [done(age as f32, first, first + 0.2), done(age as f32, then, then + 0.16)] };
+                    if came != [1.; 2] {
+                        ui.ctx().request_repaint();
+                    }
+                    self.offer_card(ui, meta, &cards[i], height, face, came);
                 }
             });
         }
@@ -182,7 +199,7 @@ impl App {
                 }
             });
         }
-        self.teams(ui, meta, teams.as_ref(), matchup.as_ref());
+        self.teams(ui, meta, teams.as_ref(), matchup.as_ref(), g.champ);
         if let Some(m) = &matchup {
             self.draft(ui, m, true);
         }
@@ -194,7 +211,7 @@ impl App {
                     let items: Vec<_> = ids.iter().copied().filter(|id| meta.item_lut.contains_key(&id.to_string())).take(6).collect();
                     let saved = self.cfg.plans.iter().any(|p| p.champion == *cid && p.items == items);
                     ui.horizontal(|ui| {
-                        if ui.add_enabled(!saved && !items.is_empty(), egui::Button::new(if saved { "Saved" } else { "Save" })).clicked() {
+                        if button_if(ui, !saved && !items.is_empty(), if saved { "Saved" } else { "Save" }).clicked() {
                             let name = format!("{} build", meta.champ_name(*cid));
                             let name = self.cfg.keep(crate::config::Plan { name, champion: *cid, items, ..Default::default() });
                             self.save_preferences();
@@ -218,7 +235,7 @@ impl App {
             let id = meta.item_lut.iter().find(|(_, i)| i.e == item).and_then(|(id, _)| id.parse::<u32>().ok());
             if let Some(id) = id {
                 let tex = self.tex(ui.ctx(), &meta.item_icon(id));
-                icon(ui, tex, 58., 8.);
+                icon(ui, tex, 58., INNER);
                 ui.add_space(4.);
             }
             ui.vertical(|ui| {
@@ -248,7 +265,7 @@ impl App {
                 let ui = &mut cols[0];
                 ui.horizontal(|ui| {
                     let tex = self.tex(ui.ctx(), &meta.champs.get(&m.champ.to_string()).map(|c| c.image.clone()).unwrap_or_default());
-                    icon(ui, tex, 46., 7.);
+                    icon(ui, tex, 46., INNER);
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 1.;
                         ui.add(egui::Label::new(RichText::new(meta.champ_name(m.champ)).font(semi(14.5))).truncate());
@@ -274,59 +291,78 @@ impl App {
         }
     }
 
-    /// One offered card, drawn as its in-game frame with the verdict on top, and beside that the creature.
-    fn offer_card(&mut self, ui: &mut Ui, meta: &Meta, b: &Badge, height: f32, face: Option<((&str, usize), Face)>) {
+    /// One offered card, with the verdict and what the creature thinks on top. The one to take is yellow.
+    /// `came` is how much of it is here, and how far down its letter is.
+    fn offer_card(&mut self, ui: &mut Ui, meta: &Meta, b: &Badge, height: f32, face: Option<((&str, usize), Face, f64)>, came: [f32; 2]) {
         let w = ui.available_width();
-        let (r, resp) = ui.allocate_exact_size(vec2(w, height), Sense::click());
+        let (all, resp) = ui.allocate_exact_size(vec2(w, height), Sense::click());
+        let all = all.translate(vec2(0., 30. * (1. - came[0])));
+        ui.multiply_opacity(came[0]);
         let rarity = meta.augs.get(&b.aug_id.to_string()).and_then(|a| RARITIES.iter().position(|x| x.0 == a.rarity));
-        let take = b.verdict.as_ref().is_some_and(|v| matches!(v.call, crate::draft::Call::Take | crate::draft::Call::Keep));
-        card_frame(ui, r.shrink(1.), 14., rarity, if take || resp.hovered() { CARD_HI } else { CARD }, 2.);
+        let best = b.verdict.as_ref().is_some_and(|v| v.call.best());
+        let (head, back, light) = if resp.hovered() { (LIT, CARD_HI, CARD_HI) } else { (CARD_HI, CARD, LIT) };
         if resp.hovered() {
-            self.mark.over(b.delta);
+            self.mark.over(crate::face::mood(b.tier, crate::face::good(b.delta)));
         }
-        let (l, right, top) = (r.left() + 18., r.right() - 18., r.top());
+        // the best one is a little bigger too, with its figures level with the others'
+        let r = if best { all } else { all.shrink2(vec2(0., 8.)) };
+        ui.painter().rect_filled(r, ROUND, if best { ACCENT } else { back });
+        // the word is above this, the figures are under it
+        let cut = all.top() + 84.;
+        let (l, right, mut y) = (r.left() + 16., r.right() - 18., cut + 12.);
+        if best {
+            ui.painter().rect_filled(Rect::from_min_max(pos2(r.left() + 5., cut), r.max - vec2(5., 5.)), 4., back);
+        } else if b.verdict.is_some() {
+            ui.painter().rect_filled(r.with_max_y(cut), egui::Rounding { nw: ROUND, ne: ROUND, sw: 0., se: 0. }, head);
+        }
         if let Some(v) = &b.verdict {
-            let ink = rgb(v.call.rgb());
-            let word = v.call.label();
+            let (ink, why, top) = if best { (INK, INK, r.top() + 1.) } else { (rgb(v.call.rgb()), DIM, r.top()) };
             let mut l = l;
-            if let Some((name, face)) = face {
-                let face = self.mark.picture(ui.ctx(), name, Rect::from_min_size(pos2(l, top + 14.), vec2(56., 56.)), face);
-                ui.painter().add(face);
-                l += 68.;
+            if let Some((name, face, age)) = face {
+                // they stand on the figures, and the best one's sticks out at the top
+                let side = if best { (w * 0.24).clamp(60., 97.) } else { (w * 0.165).clamp(46., 68.) };
+                let place = Rect::from_min_size(pos2(l - 2., cut - side * (1. - FEET)), vec2(side, side));
+                let (mood, up) = if pace(ui.ctx(), 1.) > 0. { reacts(face.mood, age) } else { (face.mood, 0.) };
+                if age < REACTS {
+                    ui.ctx().request_repaint();
+                }
+                let light = if best { [ACCENT, rgb(crate::face::LIGHT)] } else { [head, light] };
+                ui.painter().add(glow(ui.ctx(), mood, place.center(), &outline(r.with_max_y(cut), [ROUND, ROUND, 0., 0.]), light));
+                ui.painter().add(art::creature(ui.ctx(), name, place.translate(vec2(0., -side * up as f32)), Face { mood, ..face }));
+                l += side + 11.;
             }
-            text_at(ui, pos2(l, top + 30.), Align2::LEFT_CENTER, &(word[..1].to_string() + &word[1..].to_lowercase()), heavy(24.), ink);
-            confidence(ui, pos2(right, top + 38.), v.sure, ink);
-            clipped_text(ui, pos2(l, top + 47.), &v.why.replace(" · ", ", "), reg(13.5), TEXT, right - l);
+            let size = size_for(ui, v.call.label(), if best { 31. } else { 25. }, right - 34. - l);
+            text_at(ui, pos2(l, top + 29.), Align2::LEFT_CENTER, v.call.label(), heavy(size), ink);
+            clipped_text(ui, pos2(l, top + 46.), &v.why.replace(" \u{b7} ", ", "), semi(14.5), why, right - l);
+            confidence(ui, pos2(right, top + 38.), v.sure, if best { INK } else { DIM });
             let bars = Rect::from_min_max(pos2(right - 24., top + 16.), pos2(right, top + 42.));
             ui.interact(bars, ui.id().with("sure"), Sense::hover())
                 .on_hover_text(["", "Low confidence", "Fair confidence", "High confidence"][v.sure.min(3) as usize]);
+        } else {
+            y -= 40.;
         }
-        let art = Rect::from_min_size(pos2(l, top + 80.), vec2(56., 56.));
+        let art = Rect::from_min_size(pos2(l, y), vec2(60., 60.));
         let tex = self.tex(ui.ctx(), &meta.aug_icon(b.aug_id).unwrap_or_default());
-        if let Some(tex) = tex {
-            paint_icon(ui, art, Some(tex), 0.);
-        }
-        let x = art.right() + 12.;
-        clipped_text(ui, pos2(x, top + 80.), &b.name, heavy(19.), TEXT, right - x);
-        let y = top + 122.;
-        let pill = tier_pill_at(ui, pos2(x, y), b.tier, 13.5);
+        aug_token(ui, art, tex, rarity);
+        let (x, mid) = (art.right() + 13., art.center().y);
+        let end = tier_landing(ui, pos2(right, mid), b.tier, 54., came[1]) - 10.;
+        clipped_text(ui, pos2(x, mid - 27.), &b.name, heavy(19.5), TEXT, end - x);
         let wr = if b.wr.is_finite() { pct(b.wr) } else if crate::advisor::shard(b.aug_id).is_some() { "stat fit".into() } else { String::new() };
-        let wr = text_at(ui, pos2(x + pill + 9., y), Align2::LEFT_CENTER, &wr, semi(14.5), TEXT);
+        let wr = text_at(ui, pos2(x, mid + 14.), Align2::LEFT_CENTER, &wr, heavy(16.5), TEXT);
         if let Some((rank, of)) = b.rank {
             let ink = match rank_band(rank, of) {
                 1 => GOOD,
                 -1 => BAD,
                 _ => DIM,
             };
-            clipped_text(ui, pos2(wr.right() + 10., y - 9.), &format!("{} of {of}", ordinal(rank)), reg(13.5), ink, right - wr.right() - 10.);
+            clipped_text(ui, pos2(wr.right() + 9., mid + 4.5), &format!("{} of {of}", ordinal(rank)), semi(14.), ink, end - wr.right() - 9.);
         }
-        let mut y = top + 152.;
-        if !b.kinds.is_empty() {
-            clipped_text(ui, pos2(l, y), &b.kinds.join(", "), reg(13.), DIM, right - l);
-            y += 21.;
-        }
-        if !b.note.is_empty() {
-            clipped_text(ui, pos2(l, y), &b.note.replace('\n', ", "), reg(13.), DIM, right - l);
+        let mut y = art.bottom() + 11.;
+        for (tags, ink) in [(b.kinds.join(", "), DIM), (b.note.replace('\n', ", "), TEXT)] {
+            if !tags.is_empty() {
+                clipped_text(ui, pos2(l, y), &tags, semi(13.5), ink, right - l);
+                y += 21.;
+            }
         }
         let desc = meta.augs.get(&b.aug_id.to_string()).map(|a| clean_desc(&a.desc_en)).unwrap_or_default();
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -360,38 +396,40 @@ impl App {
                 let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 64.), if offer.is_some() { Sense::click() } else { Sense::hover() });
                 let round = if *n == 0 { "Bonus".to_string() } else { format!("Round {n}") };
                 let at = offer.map(|i| (i, &offers[i]));
-                let (x, w) = (r.left() + 62., r.width() - 74.);
-                let lines = |a: &str, ink: Color32, b: &str, under: Color32| {
-                    clipped_text(ui, pos2(x, r.top() + 12.), a, semi(14.), ink, w);
-                    clipped_text(ui, pos2(x, r.top() + 33.), b, reg(12.5), under, w);
+                let x = r.left() + 67.;
+                let lines = |a: &str, ink: Color32, b: &str, until: f32| {
+                    clipped_text(ui, pos2(x, r.top() + 12.), a, semi(14.5), ink, until - x);
+                    clipped_text(ui, pos2(x, r.top() + 33.), b, reg(13.), DIM, until - x);
                 };
                 let selected = at.is_some_and(|(i, _)| chosen == Some(i));
-                let art = Rect::from_center_size(pos2(r.left() + 33., r.center().y), vec2(42., 42.));
+                let choosing = open && offer.is_none() && *n == g.round;
+                let line = if selected || choosing { Stroke::new(2.0_f32, ACCENT) } else { Stroke::NONE };
+                ui.painter().rect(r.shrink(1.), ROUND, if resp.hovered() && at.is_some() { CARD_HI } else { CARD }, line);
+                let art = Rect::from_center_size(pos2(r.left() + 34., r.center().y), vec2(44., 44.));
                 match at.and_then(|(i, o)| Some((i, o, o.picked?))) {
                     Some((_, o, id)) => {
                         let rarity = meta.augs.get(&id.to_string()).and_then(|a| RARITIES.iter().position(|x| x.0 == a.rarity));
-                        card_frame(ui, r.shrink(1.), 9., rarity, if selected || resp.hovered() { CARD_HI } else { CARD }, if selected { 2.5 } else { 1.5 });
-                        if let Some(tex) = self.images.get(ui.ctx(), &meta.aug_icon(id).unwrap_or_default()) {
-                            paint_icon(ui, art, Some(tex), 0.);
-                        }
-                        let place = o.choices.iter().find(|c| c.0 == id).map(|c| c.1.as_str()).filter(|p| !p.is_empty());
-                        lines(&history::augment_name(Some(meta), id), TEXT, &place.map_or(round.clone(), |p| format!("{round}, {}", place_in_words(p))), DIM);
+                        aug_token(ui, art, self.images.get(ui.ctx(), &meta.aug_icon(id).unwrap_or_default()), rarity);
+                        let (tier, place) = placed(o.choices.iter().find(|c| c.0 == id).map_or("", |c| c.1.as_str()));
+                        let until = tier.map_or(r.right(), |t| tier_until(ui, pos2(r.right() - 13., r.center().y), t, 32.)) - 12.;
+                        // in a small window the letter says it
+                        let more = if place.is_empty() || until - x < 118. { round } else { format!("{round}, {place}") };
+                        lines(&history::augment_name(Some(meta), id), TEXT, &more, until);
                     }
                     None => {
                         let asking = at.is_some();
                         let next = !asking && *n == g.round;
-                        card_frame(ui, r.shrink(1.), 9., None, if resp.hovered() && asking { CARD_HI } else { FIELD }, 1.);
                         let mark = if asking { "?".into() } else { n.to_string() };
-                        text_at(ui, art.center(), Align2::CENTER_CENTER, &mark, heavy(24.), if asking { WARN } else if next { ACCENT } else { FAINT });
+                        text_at(ui, art.center(), Align2::CENTER_CENTER, &mark, heavy(28.), if asking { WARN } else if next { ACCENT } else { FAINT });
                         let level = self.cfg.augment_levels.get((*n as usize).saturating_sub(1)).copied().unwrap_or(0);
                         let (a, ink, b) = match () {
                             _ if asking => ("Which one was it?", WARN, round),
-                            _ if next && open => ("Choosing now", ACCENT, round),
+                            _ if choosing => ("Choosing now", ACCENT, round),
                             _ if next && g.level >= level => ("Next", TEXT, round),
                             _ if *n < g.round => ("Not seen", DIM, round),
                             _ => ("To come", DIM, format!("At level {level}")),
                         };
-                        lines(a, ink, &b, FAINT);
+                        lines(a, ink, &b, r.right() - 12.);
                     }
                 }
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, at.is_some(), format!("Pick {n}")));
@@ -489,13 +527,13 @@ impl App {
         let gain = |cid: u32| comfort(cid).score - comfort(cs.my_champ).score;
 
         for t in cs.trades.iter().filter(|t| t.state == "RECEIVED") {
-            egui::Frame::none().fill(CARD).rounding(10.).stroke(Stroke::new(1.0_f32, ACCENT)).inner_margin(Margin::same(14.)).show(ui, |ui| {
+            egui::Frame::none().fill(CARD).rounding(ROUND).stroke(Stroke::new(2.0_f32, ACCENT)).inner_margin(Margin::same(14.)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(RichText::new("Swap offered").font(heavy(18.)));
                 ui.horizontal(|ui| {
                     for (cid, label) in [(t.champ, "Their"), (cs.my_champ, "Your")] {
                         let tex = self.tex(ui.ctx(), &meta.champs.get(&cid.to_string()).map(|c| c.image.clone()).unwrap_or_default());
-                        icon(ui, tex, 40., 7.);
+                        icon(ui, tex, 40., INNER);
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 0.;
                             ui.label(RichText::new(label).font(reg(12.5)).color(DIM));
@@ -512,7 +550,7 @@ impl App {
                 ui.label(RichText::new(text).font(semi(13.5)).color(color)).on_hover_text("From your own record and mastery. Your team keeps the same five champions.");
                 ui.horizontal(|ui| {
                     let accept = primary(ui, "Accept").clicked().then_some(TradeAct::Accept);
-                    if let Some(act) = accept.or(ui.button("Decline").clicked().then_some(TradeAct::Decline)) {
+                    if let Some(act) = accept.or(button(ui, "Decline").clicked().then_some(TradeAct::Decline)) {
                         let _ = self.tx.send(Msg::Ui(UiCmd::Trade { id: t.id, act }));
                     }
                 });
@@ -525,7 +563,7 @@ impl App {
             if let Some(n) = cs.rerolls {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(8.);
-                    if ui.add_enabled(n > 0, egui::Button::new(format!("Reroll ({n} left)"))).clicked() {
+                    if button_if(ui, n > 0, format!("Reroll ({n} left)")).clicked() {
                         let _ = self.tx.send(Msg::Ui(UiCmd::Reroll));
                     }
                 });
@@ -579,7 +617,7 @@ impl App {
                     for (i, k) in ["Strength", "Team fit", "Your record"].iter().enumerate() {
                         ui.add(egui::Slider::new(&mut self.cfg.bench_weights[i], 0.0..=2.0).text(*k).suffix("×"));
                     }
-                    if ui.button("Reset").clicked() {
+                    if button(ui, "Reset").clicked() {
                         self.cfg.bench_weights = [1.; 3];
                     }
                 });
@@ -599,7 +637,7 @@ impl App {
                     if let Some(t) = swap {
                         let (act, label) = if t.state == "SENT" { (TradeAct::Cancel, "Cancel") } else { (TradeAct::Request, "Swap") };
                         let hint = format!("Ask for this champion. {:+.1} for you, from your record and mastery", gain(cid));
-                        if ui.button(label).on_hover_text(if act == TradeAct::Cancel { "Withdraw your swap request" } else { &hint }).clicked() {
+                        if button(ui, label).on_hover_text(if act == TradeAct::Cancel { "Withdraw your swap request" } else { &hint }).clicked() {
                             let _ = self.tx.send(Msg::Ui(UiCmd::Trade { id: t.id, act }));
                         }
                     }
@@ -616,19 +654,19 @@ impl App {
     fn champ_row(&mut self, ui: &mut Ui, meta: &Meta, cid: u32, h: f32) -> egui::Response {
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
         if resp.hovered() {
-            ui.painter().rect_filled(rect, 8., CARD_HI);
+            ui.painter().rect_filled(rect, INNER, CARD_HI);
         }
         let info = meta.champs.get(&cid.to_string()).cloned().unwrap_or_default();
         let rating = champion_rating(&info, &self.cfg);
         if resp.hovered() {
-            self.mark.over(rating.delta);
+            self.mark.over(rating.mood());
         }
         let y = rect.center().y;
         let art = Rect::from_center_size(pos2(rect.left() + 22., y), vec2(h - 10., h - 10.));
         let tex = self.tex(ui.ctx(), &info.image);
-        paint_icon(ui, art, tex, 6.);
+        paint_icon(ui, art, tex, INNER);
         text_at(ui, pos2(rect.right() - 8., y), Align2::RIGHT_CENTER, &pct(rating.wr), reg(13.), DIM);
-        tier_pill_at(ui, pos2(rect.right() - 86., y), rating.tier, 12.5);
+        tier_until(ui, pos2(rect.right() - 60., y), rating.tier, 19.);
         clipped_text(ui, pos2(art.right() + 10., y - 10.), &info.name_en, semi(14.5), TEXT, rect.right() - 96. - art.right() - 10.);
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     }
@@ -682,31 +720,41 @@ fn place_in_words(saved: &str) -> String {
 fn panel_titles_read_as_words() {
     assert_eq!(place_in_words("A 12/71"), "A, 12th of 71");
     assert_eq!((place_in_words("S+"), place_in_words("")), ("S+".into(), String::new()));
+    assert_eq!([placed("S+ 3/160"), placed("A"), placed("")], [(Some(Tier::SPlus), "3rd of 160".into()), (Some(Tier::A), "".into()), (None, "".into())]);
     assert_eq!(in_plain_words("Possible \u{b7} +12.4 pts"), "Would go well together, +12.4 pts");
     assert_eq!(in_plain_words("Pair \u{b7} On-hit"), "You have this pair, on-hit");
     assert_eq!(in_plain_words("Popular but below average"), "Popular but below average");
 }
 
-/// A small framed card in a pick history; the taken one is lit in its rarity's colour.
-pub(super) fn pick_tile(ui: &mut Ui, images: &mut Images, meta: Option<&Meta>, id: u32, taken: bool, sub: &str) -> bool {
-    tile(ui, images, meta, id, taken, &place_in_words(sub), "You took this one")
+/// A small card in a pick history, with the letter and place it had then: "S 3/160". The taken one is lit.
+pub(super) fn pick_tile(ui: &mut Ui, images: &mut Images, meta: Option<&Meta>, id: u32, taken: bool, had: &str) -> bool {
+    let (tier, place) = placed(had);
+    tile(ui, images, meta, id, taken, tier, &place, "You took this one")
+}
+
+/// "S 3/160" as the tier for its letter, and the place in words.
+fn placed(had: &str) -> (Option<Tier>, String) {
+    let (tier, place) = (Tier::read(had), place_in_words(had));
+    (tier, tier.and_then(|t| place.strip_prefix(t.label())).map_or(place.as_str(), |rest| rest.trim_start_matches(", ")).into())
 }
 
 fn party_tile(ui: &mut Ui, images: &mut Images, meta: &Meta, id: u32, taken: bool, sub: &str) -> bool {
-    tile(ui, images, Some(meta), id, taken, sub, "They took this one")
+    tile(ui, images, Some(meta), id, taken, None, sub, "They took this one")
 }
 
-fn tile(ui: &mut Ui, images: &mut Images, meta: Option<&Meta>, id: u32, taken: bool, sub: &str, said: &str) -> bool {
+fn tile(ui: &mut Ui, images: &mut Images, meta: Option<&Meta>, id: u32, taken: bool, tier: Option<Tier>, sub: &str, said: &str) -> bool {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 50.), Sense::click());
     let rarity = meta.and_then(|m| m.augs.get(&id.to_string())).and_then(|a| RARITIES.iter().position(|x| x.0 == a.rarity));
-    let fill = if taken || resp.hovered() { CARD_HI } else { PANEL };
-    card_frame(ui, r.shrink(1.), 7., rarity.filter(|_| taken), fill, if taken { 2. } else { 1. });
-    let art = Rect::from_center_size(pos2(r.left() + 24., r.center().y), vec2(30., 30.));
-    if let Some(tex) = images.get(ui.ctx(), &meta.and_then(|m| m.aug_icon(id)).unwrap_or_default()) {
-        paint_icon(ui, art, Some(tex), 0.);
-    }
+    ui.painter().rect_filled(r, INNER, if taken || resp.hovered() { CARD_HI } else { CARD });
+    let art = Rect::from_center_size(pos2(r.left() + 25., r.center().y), vec2(34., 34.));
+    let tex = images.get(ui.ctx(), &meta.and_then(|m| m.aug_icon(id)).unwrap_or_default());
+    let end = ui.scope(|ui| {
+        ui.multiply_opacity(if taken { 1. } else { 0.6 }); // the page may be fading in
+        aug_token(ui, art, tex, rarity);
+        tier.map_or(r.right(), |t| tier_until(ui, pos2(r.right() - 11., r.center().y), t, 27.))
+    });
     let name = history::augment_name(meta, id);
-    let (x, w) = (art.right() + 8., r.right() - art.right() - 16.);
+    let (x, w) = (art.right() + 8., end.inner - art.right() - 16.);
     let y = r.center().y - if sub.is_empty() { 9. } else { 18. };
     clipped_text(ui, pos2(x, y), &name, semi(13.), if taken { TEXT } else { DIM }, w);
     if !sub.is_empty() {

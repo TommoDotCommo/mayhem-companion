@@ -19,6 +19,7 @@ mod draft;
 mod odds;
 mod relics;
 mod collection;
+mod art;
 mod face;
 mod balance;
 mod capture;
@@ -340,9 +341,33 @@ fn find_minimap_in(path: &str) {
     }
 }
 
+/// What the overlay shows, on top of a screenshot.
+fn onto(mut out: image::RgbaImage, layers: overlay::Layers) -> image::RgbaImage {
+    let (w, h) = (out.width() as i32, out.height() as i32);
+    for (lx, ly, lw, lh, px) in layers.into_values() {
+        for yy in 0..lh {
+            for xx in 0..lw {
+                let (sx, sy) = (lx + xx, ly + yy);
+                if sx < 0 || sy < 0 || sx >= w || sy >= h {
+                    continue;
+                }
+                let i = ((yy * lw + xx) * 4) as usize;
+                let a = px[i + 3] as u32;
+                let d = out.get_pixel_mut(sx as u32, sy as u32);
+                // premultiplied BGRA over RGBA
+                for (c, s) in [(0usize, px[i + 2]), (1, px[i + 1]), (2, px[i])] {
+                    d.0[c] = (s as u32 + d.0[c] as u32 * (255 - a) / 255).min(255) as u8;
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Debug: draw the real overlay onto a screenshot without showing any window.
-/// `--render <in.png> <out.png> <Champion> [round] [minimap_x minimap_y size] [build=crit] [strip] [loading] [panel]`
-/// Cards are found with the real OCR + matcher; relic timers use demo times.
+/// `--render <in.png> <out.png> <Champion> [round] [minimap_x minimap_y size] [build=crit] [strip] [loading] [panel] [film]`
+/// Cards are found with the real OCR + matcher; relic timers use demo times. `film` is for how the badges move: then
+/// `out` is a folder for a picture every 40 ms.
 fn render_debug(cfg: &Config, data: &Arc<data::Data>, args: &[String]) {
     let run = || -> Result<(), String> {
         let (input, output) = (args.first().ok_or("no input")?, args.get(1).ok_or("no output")?);
@@ -422,7 +447,7 @@ fn render_debug(cfg: &Config, data: &Arc<data::Data>, args: &[String]) {
             r.minimap = Some((mm[0], mm[1], mm[2]));
         }
         let ov = overlay::spawn(cfg.clone(), relics);
-        ov.send(overlay::OverlayCmd::Badges(badges));
+        ov.send(overlay::OverlayCmd::Badges(badges.clone()));
         if args.iter().any(|a| a == "panel") {
             let mut panel = engine::panel(cfg, &meta, &detail, &ctl.rated(), ctl.kit.is_some(), ctl.playing.as_ref(), cid);
             panel.lead = core.first().map(|id| (engine::NEXT_BUY.into(), format!("{} · buy now", meta.item_name(*id))));
@@ -442,28 +467,30 @@ fn render_debug(cfg: &Config, data: &Arc<data::Data>, args: &[String]) {
             let ours: Vec<u32> = std::iter::once(cid).chain(team(3).into_iter().take(4)).collect();
             ov.send(overlay::OverlayCmd::Matchup(Some(overlay::MatchCard::new(&matchup::build(&meta, &ours, &team(8), Some(true))))));
         }
+        let wait = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
         // enough for a debug build too, which is slow to bring the creature to size
-        std::thread::sleep(std::time::Duration::from_millis(3000));
-        let layers = overlay::CAPTURE.lock().unwrap().take().unwrap_or_default();
-        let mut out = img;
-        for (lx, ly, lw, lh, px) in layers.into_values() {
-            for yy in 0..lh {
-                for xx in 0..lw {
-                    let (sx, sy) = (lx + xx, ly + yy);
-                    if sx < 0 || sy < 0 || sx >= w || sy >= h {
-                        continue;
-                    }
-                    let i = ((yy * lw + xx) * 4) as usize;
-                    let a = px[i + 3] as u32;
-                    let d = out.get_pixel_mut(sx as u32, sy as u32);
-                    // premultiplied BGRA over RGBA
-                    for (c, s) in [(0usize, px[i + 2]), (1, px[i + 1]), (2, px[i])] {
-                        d.0[c] = (s as u32 + d.0[c] as u32 * (255 - a) / 255).min(255) as u8;
-                    }
-                }
+        wait(3000);
+        let shown = || overlay::CAPTURE.lock().unwrap().clone().unwrap_or_default();
+        let save = |layers, path: String| onto(img.clone(), layers).save(path).map_err(|e| e.to_string());
+        if args.iter().any(|a| a == "film") {
+            // they come in once more, now that nothing has to be made first
+            ov.send(overlay::OverlayCmd::Badges(vec![]));
+            wait(500);
+            overlay::FILM.store(true, std::sync::atomic::Ordering::Relaxed);
+            ov.send(overlay::OverlayCmd::Badges(badges));
+            let from = std::time::Instant::now();
+            let mut film = vec![];
+            for i in 1..=170u64 {
+                wait((i * 40).saturating_sub(from.elapsed().as_millis() as u64));
+                film.push(shown());
             }
+            std::fs::create_dir_all(output).map_err(|e| e.to_string())?;
+            for (i, layers) in film.into_iter().enumerate() {
+                save(layers, format!("{output}/{i:03}.png"))?;
+            }
+        } else {
+            save(shown(), output.clone())?;
         }
-        out.save(output).map_err(|e| e.to_string())?;
         log::info!("render: wrote {output}");
         Ok(())
     };

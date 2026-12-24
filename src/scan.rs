@@ -1851,22 +1851,22 @@ fn verdicts_skip_seen_cards_shards_and_bonus_screens() {
     };
     // cards 4 and 5 are left: one of the two beats card 1
     let v = run(&ctl, &[1, 2, 3], &[false; 3]);
-    assert_eq!(v[0].as_ref().unwrap().0, "BEST SO FAR");
+    assert_eq!(v[0].as_ref().unwrap().0, "Best so far");
     assert_eq!(v[1].as_ref().unwrap().1, "Free · 50% to beat the best");
     // card 4 was offered in an earlier round, so it can't come back
     ctl.journal.close(Offer { round: 1, choices: vec![(4, "S 1/5".into())], ..Default::default() });
-    assert_eq!(run(&ctl, &[1, 2, 3], &[false; 3]).into_iter().map(|v| v.unwrap().0).collect::<Vec<_>>(), ["TAKE", "SKIP", "SKIP"]);
+    assert_eq!(run(&ctl, &[1, 2, 3], &[false; 3]).into_iter().map(|v| v.unwrap().0).collect::<Vec<_>>(), ["Take", "Skip", "Skip"]);
     // a card you have makes another one the best
     let kit = crate::builds::tests::with_pairs(&[(1, 3, 1e6, 0.60)]);
     ctl.kit = Some(std::sync::Arc::new(kit));
     ctl.journal.close(Offer { round: 2, choices: vec![(1, "A 2/5".into())], picked: Some(1), ..Default::default() });
     let v = run(&ctl, &[2, 3, 5], &[false; 3]);
-    assert_eq!(v.into_iter().map(|v| v.unwrap().0).collect::<Vec<_>>(), ["SKIP", "TAKE", "SKIP"]);
+    assert_eq!(v.into_iter().map(|v| v.unwrap().0).collect::<Vec<_>>(), ["Skip", "Take", "Skip"]);
     let hit = Hit { id: 3, x: 0., y: 0., w: 80., h: 20. };
     let badge = &make_badges(&[hit], &meta, &ctl)[0];
     assert!(badge.delta > 0.03 && badge.tier == Tier::SPlus && badge.rank == Some((2, 7)), "{badge:?}");
     assert!(badge.note.starts_with("Pair with Card 1, +"), "{}", badge.note);
     // bonus screens are judged on what's shown: no rerolls
-    assert_eq!(run(&ctl, &[3170, 3171], &[]).into_iter().map(|v| v.unwrap().0).collect::<Vec<_>>(), ["TAKE", "SKIP"]);
+    assert_eq!(run(&ctl, &[3170, 3171], &[]).into_iter().map(|v| v.unwrap().0).collect::<Vec<_>>(), ["Take", "Skip"]);
     assert!(run(&ctl, &[advisor::SHARD_BASE, advisor::SHARD_BASE + 1], &[]).iter().all(Option::is_none));
 }

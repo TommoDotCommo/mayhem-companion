@@ -18,8 +18,8 @@ fn verdict(f: &Fight) -> (String, Color32) {
 
 /// Kills for your team rise from the middle line, kills against it hang below.
 fn timeline(ui: &mut Ui, fights: &[Fight], log: &Log, end: f32) {
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width() - 4., 150.), Sense::hover());
-    ui.painter().rect_filled(r, 10., PANEL);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 150.), Sense::hover());
+    ui.painter().rect_filled(r, ROUND, CARD);
     let plot = Rect::from_min_max(r.min + vec2(18., 12.), r.max - vec2(18., 28.));
     let mid = plot.center().y;
     let x = |t: f32| plot.left() + plot.width() * (t / end).clamp(0., 1.);
@@ -48,16 +48,16 @@ fn timeline(ui: &mut Ui, fights: &[Fight], log: &Log, end: f32) {
         ui.painter().rect_filled(Rect::from_center_size(pos2(x(s.t), y), vec2(size, size)), 1., ink);
     }
     for k in log.kills.iter().filter(|k| Some(k.victim) == log.me) {
-        ui.painter().circle(pos2(x(k.t), mid), 4.5, TEXT, Stroke::new(1.5_f32, PANEL));
+        ui.painter().circle(pos2(x(k.t), mid), 4.5, TEXT, Stroke::new(1.5_f32, CARD));
     }
 }
 
 fn row(ui: &mut Ui, title: &str, right: (&str, Color32), notes: &[String], art: Option<(Option<egui::TextureId>, bool)>) {
-    egui::Frame::none().fill(PANEL).rounding(9.).inner_margin(Margin::symmetric(14., 10.)).show(ui, |ui| {
+    egui::Frame::none().fill(CARD).rounding(ROUND).inner_margin(Margin::symmetric(14., 10.)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal_top(|ui| {
             if let Some((tex, turret)) = art {
-                let tile = icon(ui, tex, 38., 7.).rect;
+                let tile = icon(ui, tex, 38., INNER).rect;
                 if turret {
                     // the same mark as on the timeline
                     ui.painter().rect_filled(Rect::from_center_size(tile.center(), vec2(12., 12.)), 2., BAD);

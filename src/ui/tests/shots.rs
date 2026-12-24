@@ -1,7 +1,7 @@
 //! The pictures in the README: this PC's cached statistics and icons (only read), and invented
 //! matches. Run it by hand, with `MAYHEM_REAL` as the app's data folder and `MAYHEM_PICTURES`:
-//! `<the test exe> pictures_for_the_readme --ignored`. `offer.png` still needs its badges:
-//! `mayhem-companion --render offer.png out.png "Miss Fortune" 3`.
+//! `<the test exe> pictures_for_the_readme --ignored`. `offer.png` still needs its badges, and what moves has to
+//! be put together. `docs/building.md` says how.
 use super::*;
 use crate::history::MatchRecord;
 use crate::model::Meta;
@@ -10,6 +10,7 @@ use crate::state::ScanCtl;
 
 const HER: u32 = 21; // Miss Fortune
 const OFTEN: [u32; 9] = [HER, 99, 54, 222, 89, 63, 145, 25, 111];
+const STRONG: [u32; 2] = [157, 5]; // Yasuo, an S in 16.24, and Xin Zhao, an S+
 const SIZE: (f32, f32, f32) = (1280., 800., 1.5);
 
 fn copy(from: &std::path::Path, to: &std::path::Path) {
@@ -36,13 +37,14 @@ fn offered(meta: &Meta, c: &ScanCtl, cards: &[u32]) -> Vec<Badge> {
     badges
 }
 
-/// An average card, a strong one and a weak one, so the creatures on them all look different.
+/// A good card, the best one and a weak one, so the letters and the creatures on them all look different.
 fn mixed(data: &Data, meta: &Meta) -> [u32; 3] {
     let c = control(data, meta, HER, 3);
     let all = crate::engine::known_cards(meta, &data.champ(HER).unwrap(), &c.rated(), "kPrismatic", true);
-    let mut ranked: Vec<_> = offered(meta, &c, &all).into_iter().filter_map(|b| Some((b.rank?.0, b.aug_id))).collect();
-    ranked.sort();
-    [ranked.len() / 2, 4, ranked.len() - 5].map(|i| ranked[i].1)
+    let mut ranked: Vec<_> = offered(meta, &c, &all).into_iter().filter_map(|b| Some((b.rank?.0, b.aug_id, b.tier))).collect();
+    ranked.sort_unstable_by_key(|r| r.0);
+    let good: Vec<_> = ranked.iter().filter(|r| r.2 == Tier::A).collect();
+    [good[good.len() / 2].1, ranked[0].1, ranked[ranked.len() - 5].1]
 }
 
 fn matches(data: &Data, meta: &Meta) -> Vec<MatchRecord> {
@@ -143,38 +145,67 @@ fn playing(app: &mut App, cards: &[u32]) {
     s.scan_health = ScanHealth { start: 1., summary: "3 cards".into(), offers: c.journal.offers.clone(), ..Default::default() };
 }
 
-/// Three cards over the app's own artwork, laid out like the game's, for the real scanner to read.
-fn offer(meta: &Meta, cards: &[u32], path: &std::path::Path) {
+/// Something by itself, once `add` has all the pictures for it: how it looks for so many twelfths of a second.
+fn alone(size: egui::Vec2, scale: f32, frames: usize, mut add: impl FnMut(&mut Ui, &mut Images)) -> Vec<image::RgbImage> {
     let ctx = egui::Context::default();
     setup(&ctx);
-    let (mut canvas, mut images, mut art, mut time) = (paint::Canvas::default(), Images::new(), None, 0.);
-    let (size, pitch) = (vec2(1_600., 800.), 480.);
-    loop {
-        time += 0.1;
-        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0., 0.), size)), time: Some(time), ..Default::default() };
+    let (mut canvas, mut images, mut time, mut film) = (paint::Canvas::default(), Images::new(), 0., vec![]);
+    while film.len() < frames {
+        time += 1. / crate::art::RATE;
+        let viewport = egui::ViewportInfo { native_pixels_per_point: Some(scale), ..Default::default() };
+        let input = egui::RawInput {
+            viewports: std::iter::once((egui::ViewportId::ROOT, viewport)).collect(),
+            screen_rect: Some(Rect::from_min_size(pos2(0., 0.), size)),
+            time: Some(time),
+            ..Default::default()
+        };
         let out = ctx.run(input, |ctx| {
-            egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
-                let tex = texture(ctx, &mut art, "art", include_bytes!("../../../assets/bridge.png"));
-                let all = ui.max_rect();
-                let part = Rect::from_min_max(pos2(0.33, 0.), pos2(1., 1.));
-                egui::Image::new(egui::load::SizedTexture::new(tex, all.size())).uv(part).paint_at(ui, all);
-                ui.painter().rect_filled(all, 0., Color32::from_black_alpha(120));
-                for (i, id) in cards.iter().enumerate() {
-                    let info = &meta.augs[&id.to_string()];
-                    let r = Rect::from_center_size(pos2(800. + pitch * (i as f32 - 1.), 525.), vec2(pitch * 0.88, 600.));
-                    card_frame(ui, r, 34., RARITIES.iter().position(|x| x.0 == info.rarity), CARD, 4.);
-                    let icon = images.get(ctx, &meta.aug_icon(*id).unwrap_or_default());
-                    paint_icon(ui, Rect::from_center_size(pos2(r.center().x, r.top() + 165.), vec2(150., 150.)), icon, 0.);
-                    text_at(ui, pos2(r.center().x, r.top() + 0.685 * pitch + 14.), Align2::CENTER_CENTER, &info.name_en, heavy(32.), TEXT);
-                }
-            });
+            egui::CentralPanel::default().frame(egui::Frame::none().fill(BG)).show(ctx, |ui| add(ui, &mut images));
         });
         canvas.update(&out.textures_delta);
         if time > 1. && !images.busy() {
-            let shapes = ctx.tessellate(out.shapes, 1.);
-            return canvas.draw(&shapes, size, 1.).save(path).unwrap();
+            film.push(canvas.draw(&ctx.tessellate(out.shapes, scale), size, scale));
+        } else {
+            std::thread::sleep(Duration::from_millis(5));
         }
-        std::thread::sleep(Duration::from_millis(5));
+    }
+    film
+}
+
+/// Three cards over the app's own artwork, laid out like the game's, for the real scanner to read.
+fn offer(meta: &Meta, cards: &[u32]) -> image::RgbImage {
+    let (mut art, pitch) = (None, 480.);
+    let mut film = alone(vec2(1_600., 800.), 1., 1, |ui, images| {
+        let ctx = &ui.ctx().clone();
+        let tex = texture(ctx, &mut art, "art", include_bytes!("../../../assets/bridge.jpg"));
+        let all = ui.max_rect();
+        let part = Rect::from_min_max(pos2(0.33, 0.), pos2(1., 1.));
+        egui::Image::new(egui::load::SizedTexture::new(tex, all.size())).uv(part).paint_at(ui, all);
+        ui.painter().rect_filled(all, 0., Color32::from_black_alpha(120));
+        for (i, id) in cards.iter().enumerate() {
+            let info = &meta.augs[&id.to_string()];
+            let r = Rect::from_center_size(pos2(800. + pitch * (i as f32 - 1.), 525.), vec2(pitch * 0.88, 600.));
+            card_frame(ui, r, 34., RARITIES.iter().position(|x| x.0 == info.rarity), CARD, 4.);
+            let icon = images.get(ctx, &meta.aug_icon(*id).unwrap_or_default());
+            paint_icon(ui, Rect::from_center_size(pos2(r.center().x, r.top() + 165.), vec2(150., 150.)), icon, 0.);
+            text_at(ui, pos2(r.center().x, r.top() + 0.685 * pitch + 14.), Align2::CENTER_CENTER, &info.name_en, heavy(32.), TEXT);
+        }
+    });
+    film.remove(0)
+}
+
+/// The steps on Home by themselves, for as long as it takes until everything on them starts over.
+fn tiers(to: &std::path::Path) {
+    let mut app = Window::new('e', true, SIZE).app;
+    let film = alone(vec2(960., 304.), 1.5, 10 * crate::art::RATE as usize, |ui, _| {
+        let light = ui.painter().add(egui::Shape::Noop);
+        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(ui.max_rect().shrink2(vec2(20., 14.))), |ui| app.steps(ui));
+        app.mark.paint(ui.ctx());
+        ui.painter().set(light, egui::Shape::Vec(shone(ui.ctx())));
+    });
+    std::fs::create_dir_all(to).unwrap();
+    for (i, picture) in film.iter().enumerate() {
+        picture.save(to.join(format!("{i:03}.png"))).unwrap();
     }
 }
 
@@ -205,11 +236,16 @@ fn pictures_for_the_readme() {
         let mut w = Window::new(USUAL, true, SIZE);
         set(&mut w.app);
         w.settle();
+        if name.ends_with("down") {
+            w.events.push(egui::Event::PointerMoved(pos2(SIZE.0 / 2., SIZE.1 / 2.)));
+            w.events.push(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0., -SIZE.1 * 0.8), modifiers: Default::default() });
+        }
+        (0..6).for_each(|_| w.frame()); // until the creatures have made up their minds
         w.picture(&out.join(format!("{name}.png")));
     };
     shot("home", &|_| {});
     shot("live", &|a| playing(a, &cards));
-    shot("champion", &|a| a.show_champion(HER));
+    shot("champion", &|a| a.show_champion(STRONG[0]));
     shot("augments", &|a| a.show_augment(cards[1]));
     shot("report", &|a| {
         history(a, 0);
@@ -224,6 +260,8 @@ fn pictures_for_the_readme() {
     });
     // not in the README, but worth a look with real pictures
     shot("champions", &|a| a.tab = Tab::Champions);
+    shot("strongest", &|a| a.show_champion(STRONG[1]));
+    shot("champions down", &|a| a.tab = Tab::Champions);
     shot("table", &|a| (a.tab, a.cfg.champion_table) = (Tab::Champions, true));
     shot("loading", &|a| {
         playing(a, &cards);
@@ -237,6 +275,15 @@ fn pictures_for_the_readme() {
         a.shared.write().unwrap().cards.clear();
     });
     shot("practice", &|a| history(a, 2));
+    let questions = crate::draft::past_questions(&games);
+    let answered = |a: &mut App, right: bool| {
+        let q = &questions[if right { 5 } else { 9 }];
+        let worst = q.cards.iter().max_by_key(|c| c.1 .0).unwrap().0;
+        (a.practice.answer, a.practice.question) = (Some(if right { q.best() } else { worst }), Some(q.clone()));
+        history(a, 2);
+    };
+    shot("practice, right", &|a| answered(a, true));
+    shot("practice, wrong", &|a| answered(a, false));
     shot("patch", &|a| a.tab = Tab::Changes);
     shot("goals", &|a| a.tab = Tab::Challenges);
     shot("planner", &|a| {
@@ -251,7 +298,23 @@ fn pictures_for_the_readme() {
     });
     shot("search", &|a| search(a, "mi"));
     shot("keys", &|a| a.shell.keys = true);
+    let game = |id: u64| games.iter().find(|g| g.game_id == id).unwrap();
+    let lost = games.iter().find(|g| !g.win).unwrap();
+    for (name, card) in [
+        ("share won", share::Card::of_match(&games[0], Some(&meta), true)),
+        ("share hers", share::Card::of_match(game(4_996), Some(&meta), true)),
+        ("share lost", share::Card::of_match(lost, Some(&meta), true)),
+        ("share all", share::Card::of_all("My collection", &games, &meta, vec![("139 of 239".into(), "augments played".into()), ("14 of 41".into(), "pairs completed".into())])),
+    ] {
+        if wanted(name) {
+            card.picture(1.).save(out.join(format!("{name}.png"))).unwrap();
+        }
+    }
+    shot("shared", &|a| a.share(share::Card::of_match(&games[0], Some(&meta), true)));
     if wanted("offer") {
-        offer(&meta, &cards, &out.join("offer.png"));
+        offer(&meta, &cards).save(out.join("offer.png")).unwrap();
+    }
+    if wanted("tiers") {
+        tiers(&out.join("tiers"));
     }
 }

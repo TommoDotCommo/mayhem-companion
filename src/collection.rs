@@ -1,7 +1,6 @@
 //! Local milestones. No other player's identity or match identifiers are exported.
 use crate::{
     combos,
-    face::{Face, FONT, INK, TAGLINE, YELLOW},
     history::{MatchRecord, Summary},
     model::Meta,
 };
@@ -77,55 +76,9 @@ pub fn book(meta: &Meta, games: &[MatchRecord]) -> Book {
     b
 }
 
-/// `mood` is the face's: 0 is nay, 1 is aye.
-pub fn share(title: &str, lines: &[String], mood: f64) -> Result<std::path::PathBuf, String> {
-    let svg = card_svg(title, lines, mood);
-    let dir = crate::config::data_dir().join("cards");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let path = dir.join(format!("mayhaps-{}.svg", now_ms()));
-    std::fs::write(&path, svg).map_err(|e| e.to_string())?;
-    Ok(path)
-}
-
-fn card_svg(title: &str, lines: &[String], mood: f64) -> String {
-    use base64::Engine as _;
-    let safe = |s: &str| {
-        s.chars().filter(|c| !c.is_control()).take(64).collect::<String>().replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
-    };
-    // text that would run into the panel is set smaller
-    let fit = |s: &str, most: f64, room: f64| (room / s.chars().count().clamp(1, 64) as f64).min(most);
-    // The panel is for whoever sees this without knowing the app. Who opens it doesn't have the font.
-    let base64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
-    let (face, font) = (base64(&Face { mood, ..Default::default() }.jpeg(YELLOW)), base64(FONT));
-    let [yellow, ink] = [YELLOW, INK].map(|[r, g, b]| format!("#{r:02x}{g:02x}{b:02x}"));
-    let mut svg = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="600" viewBox="0 0 1080 600">
-<style>@font-face{{font-family:Title;src:url(data:font/ttf;base64,{font})}}.title{{font-family:Title,"Segoe UI",sans-serif;font-weight:800}}</style>
-<path d="M761 0H36A36 36 0 0 0 0 36v528a36 36 0 0 0 36 36h725z" fill="#140f24"/><path d="M760 0h284a36 36 0 0 1 36 36v528a36 36 0 0 1-36 36H760z" fill="{yellow}"/>
-<image x="786" y="96" width="268" height="268" href="data:image/jpeg;base64,{face}"/>
-<g font-family="Segoe UI, sans-serif" fill="{ink}" text-anchor="middle"><text class="title" x="920" y="438" font-size="50">Mayhaps</text>
-<g transform="rotate(-3 920 486)"><rect x="777" y="464" width="286" height="44" rx="10"/><text class="title" x="920" y="492" font-size="17.4" fill="{yellow}" textLength="252" lengthAdjust="spacingAndGlyphs">{TAGLINE}</text></g></g>
-<g font-family="Segoe UI, sans-serif" fill="#f7f4ff"><text class="title" x="62" y="136" font-size="{:.0}">{}</text>"##,
-        fit(title, 60., 1_240.),
-        safe(title)
-    );
-    for (i, l) in lines.iter().take(6).enumerate() {
-        svg += &format!(r#"<text x="64" y="{}" font-size="{:.0}">{}</text>"#, 232 + 52 * i, fit(l, 28., 1_380.), safe(l));
-    }
-    svg += "</g></svg>";
-    svg
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn escapes_card_text() {
-        let svg = card_svg("A&B", &["<script>test</script>".into()], 1.);
-        assert!(svg.contains("A&amp;B") && svg.contains("&lt;script&gt;") && !svg.contains("<script>"));
-        assert!(svg.contains(">Mayhaps</text>") && svg.contains(TAGLINE));
-    }
-
     #[test]
     fn counts_distinct_pairs_and_respects_session_breaks() {
         let mut m = Meta::default();

@@ -17,7 +17,6 @@ use std::time::Duration;
 
 mod look;
 mod made_up;
-mod paint;
 mod shots;
 
 const ANNIE: u32 = 1;
@@ -25,7 +24,10 @@ const ANNIE: u32 = 1;
 const SIZES: [(f32, f32, f32); 7] =
     [(980., 620., 1.), (1280., 820., 1.), (2560., 1392., 1.), (980., 620., 1.5), (1536., 816., 1.25), (980., 3600., 1.), (1280., 3600., 1.)]; // the tall ones show whole pages at once
 
-fn home() -> &'static PathBuf {
+/// Between two frames, in seconds: a few of them are enough for anything that moves to arrive.
+const STEP: f64 = 0.15;
+
+pub(super) fn home() -> &'static PathBuf {
     static HOME: OnceLock<PathBuf> = OnceLock::new();
     HOME.get_or_init(|| {
         const NAME: &str = "mayhem-window-test-";
@@ -64,9 +66,11 @@ struct Window {
 impl Window {
     /// `who` is the League account, `loaded` whether the statistics are there.
     fn new(who: char, loaded: bool, (w, h, scale): (f32, f32, f32)) -> Window {
-        assert_eq!(&data_dir(), home());
+        // moved first, then looked up
+        let home = home();
+        assert_eq!(&data_dir(), home);
         let cfg = Config::default();
-        let data = if loaded { Data::new("http://127.0.0.1:9", 1e6) } else { Data::cached_in(home().join("nothing"), "http://127.0.0.1:9", 1.) };
+        let data = if loaded { Data::new("http://127.0.0.1:9", 1e6) } else { Data::cached_in(home.join("nothing"), "http://127.0.0.1:9", 1.) };
         if loaded {
             data.meta().unwrap();
             data.items().unwrap();
@@ -83,7 +87,7 @@ impl Window {
     }
 
     fn frame(&mut self) {
-        self.time += 0.1; // enough for anything that moves to arrive
+        self.time += STEP;
         let viewport = egui::ViewportInfo { native_pixels_per_point: Some(self.scale), focused: Some(true), ..Default::default() };
         let input = egui::RawInput {
             viewports: std::iter::once((egui::ViewportId::ROOT, viewport)).collect(),
@@ -104,7 +108,8 @@ impl Window {
         let mut calm = 0;
         for _ in 0..2_000 {
             self.frame();
-            if self.app.data.busy() || self.app.images.busy() {
+            let making = matches!(self.app.shell.shared, Some(share::Shared::Making { .. }));
+            if self.app.data.busy() || self.app.images.busy() || making {
                 calm = 0;
                 std::thread::sleep(Duration::from_millis(1));
             } else {
@@ -447,6 +452,7 @@ fn scenes() -> Vec<Scene> {
         s("search", USUAL, |a| search(a, "")),
         s("search, found", USUAL, |a| search(a, "an")),
         s("search, nothing found", USUAL, |a| search(a, "a name that no champion, augment or page has ever had, or will")),
+        s("shared", USUAL, |a| a.share(Default::default())),
         s("message", USUAL, |a| a.notify("Saved 25 screenshots and the log to C:\\Users\\somebody\\AppData\\Local\\AramOverlay\\mayhem-diagnostics.zip")),
         bare("no statistics", |_| {}),
         bare("no statistics, matches", |a| history(a, 0)),
@@ -468,24 +474,88 @@ fn every_page_looks_right() {
             if let Some(dir) = pictures() {
                 w.picture(&dir.join(format!("{i} {}.png", s.name)));
             }
-            wrong.extend(w.problems().into_iter().map(|p| format!("{} at {}x{}: {p}", s.name, size.0, size.1)));
+            let empty = !written(&w).iter().any(|(_, y)| *y > shell::BAR);
+            let problems = w.problems().into_iter().chain(empty.then(|| "nothing on the page".into()));
+            wrong.extend(problems.map(|p| format!("{} at {}x{}: {p}", s.name, size.0, size.1)));
         }
     }
     assert!(wrong.is_empty(), "{} problems\n{}", wrong.len(), wrong.join("\n"));
 }
 
-/// Everything written on the page.
-fn words(w: &Window) -> Vec<String> {
-    fn add(s: &egui::Shape, out: &mut Vec<String>) {
+/// With names of every length, and with nothing to say.
+#[test]
+fn pictures_to_share_look_right() {
+    let mut wrong = vec![];
+    for who in [USUAL, ODD, 'e'] {
+        let mut w = Window::new(who, true, SIZES[1]);
+        w.app.tab = Tab::History;
+        w.settle();
+        let (meta, games) = (w.app.data.meta().unwrap(), &w.app.history_records);
+        let more = vec![("119 of 239".into(), "augments played".into()), ("14 of 41".into(), "pairs completed".into()), ("12".into(), "sets completed".into())];
+        let all = share::Card::of_all("My collection", games, &meta, more);
+        let each = games.iter().take(8).map(|g| (format!("match {}", g.game_id), share::Card::of_match(g, Some(&meta), true)));
+        for (name, card) in each.chain([("collection".into(), all)]) {
+            let (ctx, canvas, shapes) = card.laid_out(1.);
+            wrong.extend(look::problems(&ctx, &shapes).into_iter().map(|p| format!("{who} {name}: {p}")));
+            if let Some(dir) = pictures() {
+                canvas.draw(&ctx.tessellate(shapes, 1.), share::SIZE, 1.).save(dir.join(format!("share {who} {name}.png"))).unwrap();
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} problems\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// What was copied since then would be lost.
+#[test]
+fn a_picture_nobody_waits_for_is_not_copied() {
+    home();
+    let mut w = Window::new(USUAL, true, SIZES[1]);
+    let mut share = |closed: bool| {
+        w.app.share(Default::default());
+        let Some(share::Shared::Making { made, _wanted }) = w.app.shell.shared.take() else { panic!() };
+        let _still = (!closed).then_some(_wanted);
+        made.recv().unwrap().is_ok()
+    };
+    assert_eq!((share(false), share(true)), (true, false));
+}
+
+/// Everything written in the window, and how far down.
+fn written(w: &Window) -> Vec<(String, f32)> {
+    fn add(s: &egui::Shape, out: &mut Vec<(String, f32)>) {
         match s {
             egui::Shape::Vec(all) => all.iter().for_each(|s| add(s, out)),
-            egui::Shape::Text(t) => out.push(t.galley.text().into()),
+            egui::Shape::Text(t) => out.push((t.galley.text().into(), t.pos.y)),
             _ => {}
         }
     }
     let mut out = vec![];
     w.out.shapes.iter().for_each(|s| add(&s.shape, &mut out));
     out
+}
+fn words(w: &Window) -> Vec<String> {
+    written(w).into_iter().map(|t| t.0).collect()
+}
+
+/// All of it is drawn again for the smallest thing that moves, so that's only done when there's something new.
+#[test]
+fn a_page_is_drawn_no_more_often_than_it_changes() {
+    home();
+    for s in scenes().into_iter().filter(|s| ["champions", "champion page", "in game", "home", "matches", "settings 9", "no statistics"].contains(&s.name)) {
+        let mut w = Window::new(s.who, s.loaded, SIZES[1]);
+        w.ctx.style_mut(|s| s.animation_time = 0.08); // whatever Windows is set to
+        (s.set)(&mut w.app);
+        w.settle();
+        (0..30).for_each(|_| w.frame());
+        let (from, mut frames) = (w.time, 0);
+        while w.time < from + 3. {
+            let wait = w.out.viewport_output[&egui::ViewportId::ROOT].repaint_delay.as_secs_f64();
+            w.time += wait.clamp(1. / 60., 10.) - STEP; // which a frame adds
+            w.frame();
+            frames += 1;
+        }
+        println!("{}: {frames}", s.name);
+        assert!(frames as f64 <= 3. * crate::art::RATE + 2., "{}: {frames} times in 3 seconds", s.name);
+    }
 }
 
 /// The sticker under the name goes through its lines by itself, or when it's clicked.
@@ -503,7 +573,7 @@ fn the_sticker_says_something_else_now_and_then() {
     wait(&mut w);
     assert_eq!(says(&w), [LINES[1]]);
     // not while the pointer is on it, and a click is quicker
-    let name = w.targets().into_iter().filter(|r| r.height() > 100.).min_by(|a, b| a.top().total_cmp(&b.top())).expect("the name");
+    let name = w.targets().into_iter().find(|r| r.width().min(r.height()) > 100.).expect("the name");
     w.click(name.center());
     assert_eq!(says(&w), [LINES[2]]);
     wait(&mut w);
@@ -512,6 +582,18 @@ fn the_sticker_says_something_else_now_and_then() {
     w.app.mark.line = Some(LINES.len() - 1);
     w.click(name.center());
     assert_eq!(says(&w), [TAGLINE]);
+    // it takes a few clicks in a row, and then it's had enough
+    let says_so = |w: &Window| words(w).into_iter().find(|t| crate::face::POKED.iter().any(|p| p.0 == t));
+    for (i, (line, _)) in crate::face::POKED.into_iter().enumerate() {
+        (0..if i == 0 { 3 } else { 1 }).for_each(|_| w.click(name.center()));
+        assert_eq!(says_so(&w).as_deref(), Some(line));
+    }
+    (0..5).for_each(|_| w.frame());
+    assert!(w.app.mark.mood > 0.99, "{}", w.app.mark.mood);
+    wait(&mut w);
+    assert_eq!((says_so(&w), says(&w).len()), (None, 1));
+    assert!(w.app.mark.mood < 0.6, "{}", w.app.mark.mood);
+    w.app.mark.line = Some(0);
     // and with animations turned off, only when it's clicked
     w.events.push(egui::Event::PointerMoved(pos2(5., 5.)));
     w.ctx.style_mut(|s| s.animation_time = 0.);
