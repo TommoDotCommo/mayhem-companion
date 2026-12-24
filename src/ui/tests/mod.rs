@@ -78,6 +78,7 @@ impl Window {
         setup(&ctx);
         let mut app = App::new(cfg, data, shared, std::sync::mpsc::channel().0);
         app.practice.dice = Some(Dice(7));
+        app.mark.line = Some(0);
         Window { ctx, app, size: vec2(w, h), scale, time: 0., events: vec![], out: Default::default(), canvas: pictures().map(|_| Default::default()) }
     }
 
@@ -230,6 +231,9 @@ fn in_game(app: &mut App) {
         badge(1048, "Jeweled Gauntlet", Some((29, 71)), Word::Reroll, "Free \u{b7} 60% to beat the best", 2),
         badge(4_020, "Upgrade Sword of Blossoming Dawn", Some((2, 71)), Word::Take, "3.1 pts ahead", 3),
     ];
+    for (i, b) in s.cards.iter_mut().enumerate() {
+        (b.x, b.w) = (550. + 490. * i as f32, 300.); // where they'd be on a 1440p screen
+    }
     s.matchup = Some(crate::matchup::build(&meta, &[ANNIE, 32, 222, 2_080, 2_093], &[86, 51, 44, 145, 2_008], Some(true)));
     let call = Call { push: true, down: 3, back: 14, target: Some("inhibitor turret".into()) };
     s.board = Some(Board { rows: [ours, theirs], inhibitors: vec![(false, 151), (true, 17)], call: Some(call) });
@@ -316,7 +320,10 @@ fn scenes() -> Vec<Scene> {
         s("in game, build not clear yet", USUAL, |a| {
             in_game(a);
             let kit = a.data.builds(ANNIE).unwrap();
-            a.shared.write().unwrap().game.as_mut().unwrap().playing = Some(kit.playing(Some((3, 0.5)), crate::builds::Why::Common, &[], None));
+            let mut s = a.shared.write().unwrap();
+            s.game.as_mut().unwrap().playing = Some(kit.playing(Some((3, 0.5)), crate::builds::Why::Common, &[], None));
+            let new = &mut s.cards[1]; // a card nobody has figures for yet
+            (new.wr, new.delta, new.rank) = (f64::NAN, f64::NAN, None);
         }),
         s("champions", USUAL, |a| a.tab = Tab::Champions),
         s("champions, none found", USUAL, |a| (a.tab, a.search) = (Tab::Champions, "zzzz".into())),
@@ -467,26 +474,90 @@ fn every_page_looks_right() {
     assert!(wrong.is_empty(), "{} problems\n{}", wrong.len(), wrong.join("\n"));
 }
 
-/// Searching for a setting leads to a page that has it, by that name.
-#[test]
-fn every_setting_that_can_be_found_is_there() {
-    fn words(s: &egui::Shape, out: &mut Vec<String>) {
+/// Everything written on the page.
+fn words(w: &Window) -> Vec<String> {
+    fn add(s: &egui::Shape, out: &mut Vec<String>) {
         match s {
-            egui::Shape::Vec(all) => all.iter().for_each(|s| words(s, out)),
+            egui::Shape::Vec(all) => all.iter().for_each(|s| add(s, out)),
             egui::Shape::Text(t) => out.push(t.galley.text().into()),
             _ => {}
         }
     }
+    let mut out = vec![];
+    w.out.shapes.iter().for_each(|s| add(&s.shape, &mut out));
+    out
+}
+
+/// The sticker under the name goes through its lines by itself, or when it's clicked.
+#[test]
+fn the_sticker_says_something_else_now_and_then() {
+    use crate::face::{LINES, TAGLINE};
+    home();
+    let says = |w: &Window| words(w).into_iter().filter(|t| LINES.contains(&t.as_str())).collect::<Vec<_>>();
+    let mut w = Window::new('e', true, SIZES[1]);
+    w.ctx.style_mut(|s| s.animation_time = 0.08); // whatever Windows is set to
+    w.app.mark.line = None;
+    w.settle();
+    assert_eq!(says(&w), [TAGLINE], "what it is comes first");
+    let wait = |w: &mut Window| (0..90).for_each(|_| w.frame());
+    wait(&mut w);
+    assert_eq!(says(&w), [LINES[1]]);
+    // not while the pointer is on it, and a click is quicker
+    let name = w.targets().into_iter().filter(|r| r.height() > 100.).min_by(|a, b| a.top().total_cmp(&b.top())).expect("the name");
+    w.click(name.center());
+    assert_eq!(says(&w), [LINES[2]]);
+    wait(&mut w);
+    assert_eq!(says(&w), [LINES[2]]);
+    // after the last one it starts over
+    w.app.mark.line = Some(LINES.len() - 1);
+    w.click(name.center());
+    assert_eq!(says(&w), [TAGLINE]);
+    // and with animations turned off, only when it's clicked
+    w.events.push(egui::Event::PointerMoved(pos2(5., 5.)));
+    w.ctx.style_mut(|s| s.animation_time = 0.);
+    wait(&mut w);
+    assert_eq!(says(&w), [TAGLINE]);
+    w.click(name.center());
+    assert_eq!(says(&w), [LINES[1]]);
+}
+
+/// Each line of it fits under the name, beside your last match and before there are any.
+#[test]
+fn everything_the_sticker_says_fits() {
+    use crate::face::LINES;
+    fn sticker(s: &egui::Shape) -> Option<(Rect, Rect)> {
+        let egui::Shape::Vec(all) = s else { return None };
+        match &all[..] {
+            [egui::Shape::Path(edge), egui::Shape::Text(t)] if LINES.contains(&t.galley.text()) => Some((Rect::from_points(&edge.points), t.visual_bounding_rect())),
+            _ => all.iter().find_map(sticker),
+        }
+    }
+    home();
+    for who in ['e', USUAL] {
+        for size in &SIZES[..5] {
+            let mut w = Window::new(who, true, *size);
+            for (i, line) in LINES.iter().enumerate() {
+                w.app.mark.line = Some(i);
+                w.settle();
+                let (around, says) = w.out.shapes.iter().find_map(|s| Some((s.clip_rect, sticker(&s.shape)?))).map(|(clip, (edge, text))| (clip.contains_rect(edge), edge.contains_rect(text))).expect("a sticker");
+                assert!(around && says, "{line:?} at {size:?}: in the window {around}, on the sticker {says}");
+                assert_eq!(w.problems(), Vec::<String>::new(), "{line:?} at {size:?}");
+            }
+        }
+    }
+}
+
+/// Searching for a setting leads to a page that has it, by that name.
+#[test]
+fn every_setting_that_can_be_found_is_there() {
     home();
     let mut w = Window::new(USUAL, true, (1280., 3600., 1.));
     w.app.cfg.voice = true;
     for (i, (name, _, page)) in settings::FIND.iter().enumerate() {
         w.app.open_hit(shell::Hit::Setting(i));
         w.settle();
-        let mut seen = vec![];
-        w.out.shapes.iter().for_each(|s| words(&s.shape, &mut seen));
         assert_eq!(w.app.settings_page, *page);
-        assert!(seen.iter().any(|t| t == name), "{name:?} isn't on page {page}");
+        assert!(words(&w).iter().any(|t| t == name), "{name:?} isn't on page {page}");
     }
 }
 

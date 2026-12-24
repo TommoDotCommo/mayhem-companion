@@ -562,6 +562,7 @@ impl App {
         let resp = if own { resp } else { resp.on_hover_cursor(egui::CursorIcon::PointingHand) };
         if resp.hovered() {
             self.preview_champ = Some(cid);
+            self.mark.over(rating.delta);
         }
         ui.painter().rect_filled(r, 9., if own || resp.hovered() { CARD_HI } else { CARD });
         let side = (r.height() - 14.).min(46.);

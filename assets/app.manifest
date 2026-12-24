@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <assemblyIdentity type="win32" name="MayhemCompanion.App" version="0.8.0.0" processorArchitecture="amd64"/>
-  <description>Mayhem Companion: unofficial ARAM: Mayhem helper</description>
+  <description>Mayhaps, your ARAM: Mayhem sidekick</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security><requestedPrivileges><requestedExecutionLevel level="asInvoker" uiAccess="false"/></requestedPrivileges></security>
   </trustInfo>

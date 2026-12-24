@@ -2,7 +2,7 @@
 name = "mayhem-companion"
 version = "0.18.0"
 edition = "2021"
-description = "Unofficial companion for League of Legends ARAM: Mayhem: live augment tiers on the pick cards, heal relic timers, champ select helper, build browser"
+description = "Mayhaps, an unofficial ARAM: Mayhem companion app for League of Legends: live augment tiers on the pick cards, heal relic timers, champ select helper, build browser"
 license = "MIT"
 repository = "https://github.com/TommoDotCommo/mayhem-companion"
 readme = "README.md"
@@ -26,9 +26,6 @@ ring = "0.17"
 webpki-roots = "1"
 semver = "1"
 flate2 = "1"
-
-[dev-dependencies]
-image = { version = "0.25", default-features = false, features = ["ico"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 ab_glyph = "0.2"

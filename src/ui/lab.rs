@@ -27,6 +27,8 @@ pub(super) struct Lab {
     pub keys: Option<Vec<String>>,
     pub wizard: usize,
     pub preview: Option<egui::TextureHandle>,
+    /// The badge in the settings, and the settings it was drawn for.
+    pub badge: Option<(String, Option<egui::TextureHandle>)>,
 }
 
 impl Lab {
@@ -634,9 +636,9 @@ impl App {
         });
         if save {
             let mut lines = vec![collection::record(games)];
-            lines.extend(metrics.iter().map(|(k, v, ..)| format!("{k}    {v}")));
+            lines.extend(metrics.iter().map(|(k, v, ..)| format!("{k}: {v}")));
             let title = if self.lab.period > 0 { periods[self.lab.period].1 } else { "My collection" };
-            self.lab.notice = collection::share(title, &lines).map(|p| format!("Saved {}", p.display())).unwrap_or_else(|e| e);
+            self.lab.notice = collection::share(title, &lines, 0.5).map(|p| format!("Saved {}", p.display())).unwrap_or_else(|e| e);
         }
         let mut go = None;
         section_with(ui, "Your best on each champion", |ui| {

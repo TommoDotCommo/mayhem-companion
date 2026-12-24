@@ -250,7 +250,6 @@ impl App {
             };
             (status, s.client == Client::Connected, s.game.is_some() || s.champ_select.is_some() || s.matchup.is_some())
         };
-        let logo = texture(ctx, &mut self.logo, "mark", include_bytes!("../../assets/app.png"));
         let hand = egui::CursorIcon::PointingHand;
         // the art behind the page goes on under it, darker
         let glass = Color32::from_rgba_unmultiplied(BG.r(), BG.g(), BG.b(), 165);
@@ -258,8 +257,8 @@ impl App {
             let r = ui.max_rect();
             let y = r.center().y;
             let wide = r.width() >= 1180.;
-            let mark = Rect::from_center_size(pos2(r.left() + 34., y), vec2(34., 34.));
-            paint_icon(ui, mark, Some(logo), 0.);
+            let mark = Rect::from_center_size(pos2(r.left() + 34., y), vec2(42., 42.));
+            self.mark.place(ui, "mark", mark);
             if ui.interact(mark, ui.id().with("brand"), Sense::click()).on_hover_text(crate::LEGAL).on_hover_cursor(hand).clicked() {
                 self.tab = Tab::ChampSelect;
             }
@@ -465,7 +464,8 @@ impl App {
                     if resp.hovered() && ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
                         finder.at = i;
                     }
-                    if finder.at == i {
+                    let here = finder.at == i;
+                    if here {
                         ui.painter().rect_filled(r, 7., CARD_HI);
                     }
                     let art = Rect::from_center_size(pos2(r.left() + 26., r.center().y), vec2(32., 32.));
@@ -501,6 +501,9 @@ impl App {
                     };
                     let mut right = r.right() - 14.;
                     if let Some(rating) = tier {
+                        if here {
+                            self.mark.over(rating.delta);
+                        }
                         right = text_at(ui, pos2(right, r.center().y), Align2::RIGHT_CENTER, &pct(rating.wr), semi(13.), DIM).left() - 40.;
                         tier_pill_at(ui, pos2(right, r.center().y), rating.tier, 12.5);
                         right -= 12.;

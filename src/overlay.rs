@@ -5,13 +5,15 @@
 
 use crate::capture::View;
 use crate::config::Config;
+use crate::draft::Call;
+use crate::face::{Blank, Face, FONT, FONT_NAME, YELLOW};
 use crate::model::Tier;
 use crate::state::{ordinal, rank_band, Badge, RelicRef};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
-use windows::core::{w, PCWSTR};
+use windows::core::{w, Interface, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
@@ -26,7 +28,6 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const WM_APP_WAKE: u32 = WM_APP + 1;
-pub const COMPANION_TITLE: &str = "Mayhem Companion";
 
 // ------------------------------------------------------------------ public API
 
@@ -42,6 +43,8 @@ pub struct PanelCol {
 pub struct PanelContent {
     /// The one line to read first, e.g. the next item to buy.
     pub lead: Option<(String, String)>,
+    /// What the creature makes of the champion, see `Face`.
+    pub mood: f64,
     pub title: String,
     pub subtitle: String,
     pub cols: Vec<PanelCol>,
@@ -152,6 +155,24 @@ pub fn describe(badges: &[Badge]) -> String {
     badges.iter().map(one).collect::<Vec<_>>().join(", ")
 }
 
+/// What the creature makes of each card, or nothing without figures to go by. The further up the
+/// champion's list a card is, the wider its eyes. All of them look at the best one, which looks at you.
+pub fn faces(badges: &[Badge]) -> Vec<Option<Face>> {
+    let called = |b: &Badge, calls: &[Call]| b.verdict.as_ref().is_some_and(|v| calls.contains(&v.call));
+    let best = badges.iter().find(|b| called(b, &[Call::Take, Call::Keep])).map(|b| b.x + b.w / 2.);
+    let one = |b: &Badge| {
+        let mood = match b.rank {
+            Some((rank, of)) if of > 1 => 1. - (rank - 1) as f64 / (of - 1) as f64,
+            _ if b.delta.is_finite() => crate::face::mood(b.delta),
+            _ => return None,
+        };
+        let aside = best.map_or(0., |x| x - (b.x + b.w / 2.));
+        let gaze = if aside.abs() < b.w.max(1.) { [0., 0.1] } else { [aside.signum() as f64, 0.1] };
+        Some(Face { mood, gaze, asleep: false })
+    };
+    badges.iter().map(one).collect()
+}
+
 /// Debug (`--render`): keep each drawn layer's pixels here instead of showing windows.
 pub static CAPTURE: std::sync::Mutex<Option<HashMap<isize, (i32, i32, i32, i32, Vec<u8>)>>> = std::sync::Mutex::new(None);
 
@@ -174,9 +195,10 @@ pub fn spawn(cfg: Config, relics: RelicRef) -> OverlayHandle {
     OverlayHandle { tx, tid }
 }
 
-fn companion_hwnd() -> Option<HWND> {
-    let title: Vec<u16> = COMPANION_TITLE.encode_utf16().chain(Some(0)).collect();
-    unsafe { FindWindowW(PCWSTR::null(), PCWSTR(title.as_ptr())).ok().filter(|h| !h.is_invalid()) }
+/// By name and by kind, winit's: an Explorer window is called Mayhaps too if the app's folder is.
+/// The other name is what a window left open by a version before 0.19 is called.
+pub fn companion_hwnd() -> Option<HWND> {
+    [crate::NAME, "Mayhem Companion"].map(windows::core::HSTRING::from).iter().find_map(|name| unsafe { FindWindowW(w!("Window Class"), name).ok().filter(|h| !h.is_invalid()) })
 }
 
 /// Show/raise the companion (starting it if needed), or minimise it if it's in front.
@@ -270,7 +292,7 @@ unsafe fn update_tray(hinst: HINSTANCE, activity: Activity, action: NOTIFY_ICON_
     if let Ok(handle) = LoadImageW(hinst, PCWSTR(id as *const u16), IMAGE_ICON, size, size, LR_SHARED) {
         nid.hIcon = HICON(handle.0);
     }
-    for (slot, c) in nid.szTip.iter_mut().zip(format!("Mayhem Companion — {}", activity.label()).encode_utf16()) {
+    for (slot, c) in nid.szTip.iter_mut().zip(format!("{} — {}", crate::NAME, activity.label()).encode_utf16()) {
         *slot = c;
     }
     let _ = Shell_NotifyIconW(action, &nid);
@@ -324,7 +346,7 @@ unsafe fn tray_menu(hwnd: HWND, activity: Activity) -> u32 {
         let _ = AppendMenuW(menu, MF_STRING, 5, w!("Sleep until I resume"));
         let _ = AppendMenuW(menu, MF_STRING, 6, w!("Pause until next game"));
     }
-    let _ = AppendMenuW(menu, MF_STRING, 1, w!("Open companion"));
+    let _ = AppendMenuW(menu, MF_STRING, 1, w!("Open Mayhaps"));
     let flags = if activity == Activity::Mayhem { MF_STRING } else { MF_GRAYED };
     let _ = AppendMenuW(menu, flags, 2, w!("Show / hide in-game panel"));
     let flags = if autostart_enabled() { MF_STRING | MF_CHECKED } else { MF_STRING };
@@ -415,39 +437,85 @@ fn color(rgb: [u8; 3], a: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F { r: rgb[0] as f32 / 255.0, g: rgb[1] as f32 / 255.0, b: rgb[2] as f32 / 255.0, a }
 }
 
-const BG: [u8; 3] = [0x0e, 0x14, 0x24];
-const BG2: [u8; 3] = [0x16, 0x21, 0x39];
-const FG: [u8; 3] = [0xf4, 0xf6, 0xff];
-const DIM: [u8; 3] = [0xaf, 0xbd, 0xd7];
+// the window's colours, see ui/widgets.rs
+const BG: [u8; 3] = [0x14, 0x0f, 0x24];
+const BG2: [u8; 3] = [0x25, 0x1c, 0x40];
+const FG: [u8; 3] = [0xf7, 0xf4, 0xff];
+const DIM: [u8; 3] = [0xc0, 0xb7, 0xd8];
+const GOOD: [u8; 3] = [0x54, 0xe8, 0xb6];
+const BAD: [u8; 3] = [0xff, 0x80, 0x94];
+/// The creature's purple, light enough to read.
+const FUR: [u8; 3] = [0xc6, 0xa8, 0xff];
+/// Words on any of the bright ones.
+const INK: [u8; 3] = [0x1c, 0x0b, 0x40];
+/// How much taller the creature is than the strip it stands in.
+const FACE: f32 = 1.25;
+/// How wide a badge is at least, of the way from one card to the next.
+const CARD: f32 = 0.86;
 
 struct Text {
     layout: IDWriteTextLayout,
     w: f32,
     h: f32,
+    /// From the top to what the first line stands on.
+    base: f32,
 }
 
 struct Painter {
     rt: ID2D1DCRenderTarget,
     dw: IDWriteFactory,
+    /// The app's own font.
+    own: Option<IDWriteFontCollection1>,
     formats: HashMap<(u32, i32), IDWriteTextFormat>,
+    /// The creature in every mood, by how many pixels wide.
+    faces: HashMap<usize, Vec<Blank>>,
 }
 
+/// Windows can't load a font from memory before 10 version 1703. There, everything is in Segoe UI.
+unsafe fn own_font(dw: &IDWriteFactory) -> windows::core::Result<IDWriteFontCollection1> {
+    let dw: IDWriteFactory5 = dw.cast()?;
+    let loader = dw.CreateInMemoryFontFileLoader()?;
+    dw.RegisterFontFileLoader(&loader)?;
+    let file = loader.CreateInMemoryFontFileReference(&dw, FONT.as_ptr().cast(), FONT.len() as u32, None)?;
+    let set = dw.CreateFontSetBuilder()?;
+    set.AddFontFile(&file)?;
+    dw.CreateFontCollectionFromFontSet(&set.CreateFontSet()?)
+}
+
+/// In the app's own font, which has one weight only.
+const TITLE: DWRITE_FONT_WEIGHT = DWRITE_FONT_WEIGHT_EXTRA_BOLD;
+
 impl Painter {
+    /// `kind` says whether the graphics card does the work, which takes a quarter of a second to set up.
+    unsafe fn new(kind: D2D1_RENDER_TARGET_TYPE) -> windows::core::Result<Painter> {
+        let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+        // one of its own, so the font goes when it does
+        let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_ISOLATED)?;
+        let own = own_font(&dw).inspect_err(|e| log::warn!("overlay font: {e}")).ok();
+        let rt = d2d.CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES { r#type: kind, ..rt_props() })?;
+        rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        Ok(Painter { rt, dw, own, formats: HashMap::new(), faces: HashMap::new() })
+    }
+
     unsafe fn text(&mut self, s: &str, size: f32, weight: DWRITE_FONT_WEIGHT) -> Text {
         let key = ((size * 10.0) as u32, weight.0);
         if !self.formats.contains_key(&key) {
+            let own = self.own.as_ref().filter(|_| weight == TITLE);
+            let family = windows::core::HSTRING::from(if own.is_some() { FONT_NAME } else { "Segoe UI" });
+            let own = own.and_then(|c| c.cast::<IDWriteFontCollection>().ok());
             let f = self
                 .dw
-                .CreateTextFormat(w!("Segoe UI"), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))
+                .CreateTextFormat(&family, own.as_ref(), weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))
                 .expect("text format");
             let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
             self.formats.insert(key, f);
         }
         let wide: Vec<u16> = s.encode_utf16().collect();
         let layout = self.dw.CreateTextLayout(&wide, &self.formats[&key], 4000.0, 1000.0).expect("text layout");
-        let mut m = DWRITE_TEXT_METRICS::default();
+        let (mut m, mut line, mut lines) = (DWRITE_TEXT_METRICS::default(), [DWRITE_LINE_METRICS::default()], 0);
         let _ = layout.GetMetrics(&mut m);
-        Text { layout, w: m.widthIncludingTrailingWhitespace, h: m.height }
+        let _ = layout.GetLineMetrics(Some(&mut line), &mut lines);
+        Text { layout, w: m.widthIncludingTrailingWhitespace, h: m.height, base: line[0].baseline }
     }
 
     /// Text that breaks into lines `width` wide.
@@ -474,8 +542,218 @@ impl Painter {
         self.rt.DrawRoundedRectangle(&rr, &self.brush(rgb, 1.0), width, None);
     }
 
+    /// The creature, its top left corner here.
+    unsafe fn face(&mut self, face: Face, size: f32, x: f32, y: f32) {
+        let side = size.round() as usize;
+        let all = self.faces.entry(side).or_insert_with(|| Blank::all(side));
+        let blank = &all[face.which()];
+        let pixels: Vec<[u8; 4]> = blank.looking(face.gaze).into_iter().map(|[r, g, b, a]| [b, g, r, a]).collect();
+        let side = blank.size() as u32;
+        let kind = D2D1_BITMAP_PROPERTIES { pixelFormat: rt_props().pixelFormat, dpiX: 96., dpiY: 96. };
+        if let Ok(picture) = self.rt.CreateBitmap(D2D_SIZE_U { width: side, height: side }, Some(pixels.as_ptr().cast()), side * 4, &kind) {
+            let (x, y) = (x.round(), y.round()); // pixel on pixel, or the fur goes soft
+            let at = D2D_RECT_F { left: x, top: y, right: x + side as f32, bottom: y + side as f32 };
+            self.rt.DrawBitmap(&picture, Some(&at), 1., D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+        }
+    }
+
     unsafe fn draw(&self, t: &Text, x: f32, y: f32, rgb: [u8; 3]) {
         self.rt.DrawTextLayout(D2D_POINT_2F { x, y }, &t.layout, &self.brush(rgb, 1.0), D2D1_DRAW_TEXT_OPTIONS_NONE);
+    }
+}
+
+/// Draws a picture this big and hands it on: the screen, what holds the picture, and its pixels,
+/// with blue, green and red multiplied by how solid they are, which comes last.
+unsafe fn bitmap(painter: &mut Painter, w: i32, h: i32, draw: impl FnOnce(&mut Painter), then: impl FnOnce(HDC, HDC, &[u8])) {
+    let screen = GetDC(HWND::default());
+    let mem = CreateCompatibleDC(screen);
+    let mut bits = std::ptr::null_mut();
+    if let Ok(dib) = CreateDIBSection(mem, &dib_info(w, h), DIB_RGB_COLORS, &mut bits, HANDLE::default(), 0) {
+        let old = SelectObject(mem, dib);
+        if painter.rt.BindDC(mem, &RECT { left: 0, top: 0, right: w, bottom: h }).is_ok() {
+            painter.rt.BeginDraw();
+            painter.rt.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
+            draw(painter);
+            let _ = painter.rt.EndDraw(None, None);
+            then(screen, mem, std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize));
+        }
+        SelectObject(mem, old);
+        let _ = DeleteObject(dib);
+    }
+    let _ = DeleteDC(mem);
+    ReleaseDC(HWND::default(), screen);
+}
+
+// ------------------------------------------------------------------ one badge
+
+/// One card's badge: how big it is, and what draws it. Everything on it is measured in `u`.
+unsafe fn badge<'a>(
+    p: &mut Painter,
+    b: &'a Badge,
+    face: Option<Face>,
+    cfg: &Config,
+    u: f32,
+    card_w: f32,
+) -> ([f32; 2], impl FnOnce(&mut Painter) + 'a) {
+    let pad = u * 0.55;
+    let tier_t = p.text(b.tier.label(), u * 1.25, TITLE);
+    let shard = crate::advisor::shard(b.aug_id).is_some();
+    let wr = if shard {
+        "Stat fit".into()
+    } else if b.wr.is_finite() {
+        format!("{:.1}%", b.wr * 100.0)
+    } else {
+        "no data".into()
+    };
+    let wr_t = p.text(&wr, u * 1.1, TITLE);
+    let sub = match (b.round, b.global) {
+        (_, true) => "all champions".to_string(),
+        (Some(r), _) if !b.build.is_empty() => format!("round {r}, {}", b.build),
+        (Some(r), _) => format!("round {r} win rate"),
+        (None, _) if !b.build.is_empty() => format!("with {}", b.build),
+        (None, _) => "win rate".to_string(),
+    };
+    let sub = if shard { "estimate".into() } else { sub };
+    let sub_t = p.text(&sub, u * 0.62, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+    let compact = cfg.badge_mode == "Compact";
+    let rank_t = b.rank.map(|(r, of)| {
+        (p.text(&ordinal(r), u * 1.0, TITLE), p.text(&format!("of {of}"), u * 0.62, DWRITE_FONT_WEIGHT_SEMI_BOLD))
+    });
+    let kinds_t = (!compact && !b.kinds.is_empty())
+        .then(|| p.text(&b.kinds.join(" / "), u * 0.66, DWRITE_FONT_WEIGHT_SEMI_BOLD));
+    // the one thing to read first: what to do with this card
+    let verdict = b.verdict.as_ref().filter(|_| cfg.badge_verdict).map(|v| {
+        let head = p.text(v.call.label(), u * 1.0, TITLE);
+        let why = (!compact).then(|| p.text(&v.why, u * 0.66, DWRITE_FONT_WEIGHT_SEMI_BOLD));
+        (v, head, why)
+    });
+    let strip_h = verdict.as_ref().map_or(0., |(_, head, why)| head.h + why.as_ref().map_or(0., |t| t.h) + u * 0.35);
+    let meter_w = u * 1.9;
+    // it stands in the strip, and its eyebrows stick out when they're up
+    let face = face.filter(|_| strip_h > 0. && cfg.badge_face);
+    let face_w = if face.is_some() { (strip_h * FACE).round() } else { 0. };
+    let over = if face.is_some() { (face_w - strip_h).max(0.) } else { 0. };
+    let strip_w = verdict.as_ref().map_or(0., |(_, head, why)| {
+        face_w + (head.w + meter_w + pad * 3.).max(why.as_ref().map_or(0., |t| t.w) + pad * 2.) + 6.
+    });
+    let row1 = u * 2.5;
+    let row2 = kinds_t.as_ref().map(|t| t.h + pad * 0.9).unwrap_or(0.0);
+    let tier_w = (tier_t.w + 2.0 * pad).max(row1 - 6.0);
+    let rank_w = rank_t.as_ref().map(|(a, b)| a.w.max(b.w) + 2.0 * pad).unwrap_or(0.0);
+    let content_w = tier_w + pad + wr_t.w.max(sub_t.w) + pad * 2.0 + rank_w;
+    let kinds_w = kinds_t.as_ref().map(|t| t.w + 2.0 * pad).unwrap_or(0.0);
+    let w = card_w.max(content_w).max(kinds_w).max(strip_w).ceil();
+    let notes: Vec<_> = b
+        .note
+        .split(" · ")
+        .filter(|s| !s.is_empty() && !compact)
+        .take(if cfg.badge_mode == "Detailed" { 6 } else { 3 })
+        .map(|s| p.text(s, u * 0.67, DWRITE_FONT_WEIGHT_SEMI_BOLD))
+        .collect();
+    let w = notes.iter().fold(w, |width, text| width.max((text.w + u).ceil()));
+    let note_h = notes.len() as f32 * u * 0.95;
+    // everything below the strip starts at `top`
+    let top = over + 3.0 + if strip_h > 0.0 { strip_h + 3.0 } else { 0.0 };
+    let h = (top + note_h + row1 + row2 + 3.0 + if row2 > 0.0 { 3.0 } else { 0.0 }).ceil();
+    let tier = b.tier;
+    // the single best / worst augment of the whole set gets a coloured frame
+    let border = match b.rank {
+        Some((1, _)) => GOOD,
+        Some((r, of)) if r == of && of > 1 => BAD,
+        _ => verdict.as_ref().map_or(tier.rgb(), |(v, ..)| v.call.rgb()),
+    };
+    let band = b.rank.map(|(r, of)| rank_band(r, of)).unwrap_or(0);
+    let draw = move |p: &mut Painter| {
+        p.fill(0.5, over + 0.5, w - 1.0, h - over - 1.0, 7.0, BG, 0.95);
+        if let Some((v, head, why)) = &verdict {
+            let left = 3.0 + pad + (face_w - pad * 0.1).max(0.);
+            p.fill(3.0, over + 3.0, w - 6.0, strip_h, 5.0, v.call.rgb(), 1.0);
+            p.draw(head, left, over + 3.0 + u * 0.12, INK);
+            // how sure the samples are: one to three bars
+            let (bar, gap) = (u * 0.42, u * 0.18);
+            for i in 0..3 {
+                let height = u * (0.38 + 0.2 * i as f32);
+                let x = w - 3.0 - pad - (3 - i) as f32 * (bar + gap) + gap;
+                let alpha = if i < v.sure as usize { 1.0 } else { 0.25 };
+                p.fill(x, over + 3.0 + u * 0.12 + head.h * 0.82 - height, bar, height, 1.0, INK, alpha);
+            }
+            if let Some(why) = why {
+                p.draw(why, left, over + 3.0 + u * 0.12 + head.h, INK);
+            }
+        }
+        // tier block
+        p.fill(3.0, top, tier_w, row1, 5.0, tier.rgb(), 1.0);
+        p.draw(&tier_t, 3.0 + (tier_w - tier_t.w) / 2.0, top + (row1 - tier_t.h) / 2.0, tier.text_rgb());
+        // win rate + what it is
+        let tx = 3.0 + tier_w + pad;
+        let block = wr_t.h + sub_t.h * 0.9;
+        let ty = top + (row1 - block) / 2.0;
+        p.draw(&wr_t, tx, ty, FG);
+        p.draw(&sub_t, tx, ty + wr_t.h * 0.95, DIM);
+        // rank, right-aligned
+        if let Some((big, small)) = &rank_t {
+            let rx = w - 3.0 - rank_w;
+            let rgb = match band {
+                1 => [0x1f, 0x7a, 0x45],
+                -1 => [0x9b, 0x2c, 0x2c],
+                _ => [0x32, 0x27, 0x4f],
+            };
+            p.fill(rx, top, rank_w, row1, 5.0, rgb, 1.0);
+            let block = big.h + small.h * 0.85;
+            let ry = top + (row1 - block) / 2.0;
+            p.draw(big, rx + (rank_w - big.w) / 2.0, ry, FG);
+            p.draw(small, rx + (rank_w - small.w) / 2.0, ry + big.h * 0.92, [0xdd, 0xd6, 0xee]);
+        }
+        if let Some(t) = &kinds_t {
+            let fy = top + row1 + 3.0;
+            p.fill(3.0, fy, w - 6.0, row2, 4.0, BG2, 1.0);
+            p.draw(t, (w - t.w) / 2.0, fy + (row2 - t.h) / 2.0, DIM);
+        }
+        for (index, note) in notes.iter().enumerate() {
+            p.draw(note, (w - note.w) / 2., h - note_h - 3. + index as f32 * u * 0.95, FG);
+        }
+        p.stroke(1.0, over + 1.0, w - 2.0, h - over - 2.0, 7.0, border, 2.0);
+        if let Some(face) = face {
+            p.face(face, face_w, 3.0 + pad * 0.45, over + 3.0 + strip_h - face_w);
+        }
+    };
+    ([w, h], draw)
+}
+
+/// A made-up card worth taking.
+fn example() -> Badge {
+    Badge {
+        note: "Pair with Terror, +4.2 pts · Needs Infinity Edge · ★ 5/5 · 1240 games".into(),
+        aug_id: 0,
+        name: "Jeweled Gauntlet".into(),
+        x: 0.,
+        y: 0.,
+        w: 0.,
+        h: 0.,
+        tier: Tier::SPlus,
+        wr: 0.584,
+        delta: 0.07,
+        round: Some(3),
+        global: false,
+        rank: Some((2, 47)),
+        kinds: vec!["AP".into(), "Cooldown".into()],
+        verdict: Some(crate::draft::Verdict { call: Call::Take, why: "3.4 pts ahead".into(), sure: 3 }),
+        build: "crit".into(),
+    }
+}
+
+/// How badges look with these settings, for the page where you choose them: the size, and pixels with
+/// red, green and blue multiplied by how solid they are. From one card to the next is `pitch`.
+pub fn sample(cfg: &Config, pitch: f32) -> Option<([usize; 2], Vec<[u8; 4]>)> {
+    let b = example();
+    let face = faces(std::slice::from_ref(&b))[0];
+    unsafe {
+        // while somebody drags the slider there's one of these every frame
+        let mut p = Painter::new(D2D1_RENDER_TARGET_TYPE_SOFTWARE).inspect_err(|e| log::warn!("no badge to show: {e}")).ok()?;
+        let ([w, h], draw) = badge(&mut p, &b, face, cfg, pitch / 19. * cfg.badge_scale, pitch * CARD);
+        let mut out = vec![];
+        bitmap(&mut p, w as i32, h as i32, draw, |_, _, pixels| out = pixels.chunks_exact(4).map(|c| [c[2], c[1], c[0], c[3]]).collect());
+        (!out.is_empty()).then_some(([w as usize, h as usize], out))
     }
 }
 
@@ -641,11 +919,7 @@ impl Overlay {
     }
 
     unsafe fn start_rendering(&mut self) -> windows::core::Result<()> {
-        let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
-        let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-        let rt = d2d.CreateDCRenderTarget(&rt_props())?;
-        rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-        self.painter = Some(Painter { rt, dw, formats: HashMap::new() });
+        self.painter = Some(Painter::new(D2D1_RENDER_TARGET_TYPE_DEFAULT)?);
         self.raise_timer = SetTimer(HWND::default(), 0, 1500, None);
         self.relic_timer = SetTimer(HWND::default(), 0, 200, None);
         if !capturing() {
@@ -727,26 +1001,10 @@ impl Overlay {
     /// Render `draw` into a w x h premultiplied bitmap and push it to the layered window.
     unsafe fn present(painter: &mut Painter, layer: &mut Layer, x: i32, y: i32, w: i32, h: i32, draw: impl FnOnce(&mut Painter)) {
         let (w, h) = (w.max(1), h.max(1));
-        let screen = GetDC(HWND::default());
-        let mem = CreateCompatibleDC(screen);
-        let info = dib_info(w, h);
-        let mut bits = std::ptr::null_mut();
-        let Ok(dib) = CreateDIBSection(mem, &info, DIB_RGB_COLORS, &mut bits, HANDLE::default(), 0) else {
-            let _ = DeleteDC(mem);
-            ReleaseDC(HWND::default(), screen);
-            return;
-        };
-        let old = SelectObject(mem, dib);
-        let rect = RECT { left: 0, top: 0, right: w, bottom: h };
-        if painter.rt.BindDC(mem, &rect).is_ok() {
-            painter.rt.BeginDraw();
-            painter.rt.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
-            draw(painter);
-            let _ = painter.rt.EndDraw(None, None);
+        bitmap(painter, w, h, draw, |screen, mem, pixels| {
             if let Ok(mut cap) = CAPTURE.lock() {
                 if let Some(cap) = cap.as_mut() {
-                    let px = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize).to_vec();
-                    cap.insert(layer.hwnd.0 as isize, (x, y, w, h, px));
+                    cap.insert(layer.hwnd.0 as isize, (x, y, w, h, pixels.to_vec()));
                 }
             }
             let blend =
@@ -763,11 +1021,7 @@ impl Overlay {
                 ULW_ALPHA,
             );
             layer.rect = (x, y, w, h);
-        }
-        SelectObject(mem, old);
-        let _ = DeleteObject(dib);
-        let _ = DeleteDC(mem);
-        ReleaseDC(HWND::default(), screen);
+        });
     }
 
     unsafe fn show(layer: &mut Layer, on: bool) {
@@ -842,9 +1096,10 @@ impl Overlay {
         let gap = if gap > cap * 32.0 { gap / 2.0 } else { gap }; // cards 1 and 3 only
         let pitch = if gap.is_finite() { gap } else { cap * 20.0 };
         let u = pitch / 19.0 * self.cfg.badge_scale;
-        let card_w = pitch * 0.86;
+        let card_w = pitch * CARD;
         let title_top = badges.iter().map(|b| b.y).fold(f32::INFINITY, f32::min);
         let bottom = title_top - pitch * 0.685 - u * 0.3;
+        let faces = faces(badges);
         for (i, layer) in self.badges.iter_mut().enumerate() {
             let Some(b) = badges.get(i) else {
                 if layer.visible {
@@ -853,123 +1108,10 @@ impl Overlay {
                 continue;
             };
             let Some(p) = self.painter.as_mut() else { return };
-            let pad = u * 0.55;
-            let tier_t = p.text(b.tier.label(), u * 1.25, DWRITE_FONT_WEIGHT_BOLD);
-            let shard = crate::advisor::shard(b.aug_id).is_some();
-            let wr = if shard {
-                "Stat fit".into()
-            } else if b.wr.is_finite() {
-                format!("{:.1}%", b.wr * 100.0)
-            } else {
-                "no data".into()
-            };
-            let wr_t = p.text(&wr, u * 1.1, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-            let sub = match (b.round, b.global) {
-                (_, true) => "all champions".to_string(),
-                (Some(r), _) if !b.build.is_empty() => format!("round {r}, {}", b.build),
-                (Some(r), _) => format!("round {r} win rate"),
-                (None, _) if !b.build.is_empty() => format!("with {}", b.build),
-                (None, _) => "win rate".to_string(),
-            };
-            let sub = if shard { "estimate".into() } else { sub };
-            let sub_t = p.text(&sub, u * 0.62, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-            let compact = self.cfg.badge_mode == "Compact";
-            let rank_t = b.rank.map(|(r, of)| {
-                (p.text(&ordinal(r), u * 1.0, DWRITE_FONT_WEIGHT_BOLD), p.text(&format!("of {of}"), u * 0.62, DWRITE_FONT_WEIGHT_SEMI_BOLD))
-            });
-            let kinds_t = (!compact && !b.kinds.is_empty())
-                .then(|| p.text(&b.kinds.join(" / "), u * 0.66, DWRITE_FONT_WEIGHT_SEMI_BOLD));
-            // the one thing to read first: what to do with this card
-            let verdict = b.verdict.as_ref().filter(|_| self.cfg.badge_verdict).map(|v| {
-                let head = p.text(v.call.label(), u * 0.98, DWRITE_FONT_WEIGHT_BOLD);
-                let why = (!compact).then(|| p.text(&v.why, u * 0.66, DWRITE_FONT_WEIGHT_SEMI_BOLD));
-                (v, head, why)
-            });
-            let strip_h = verdict.as_ref().map_or(0., |(_, head, why)| head.h + why.as_ref().map_or(0., |t| t.h) + u * 0.35);
-            let meter_w = u * 1.9;
-            let strip_w = verdict.as_ref().map_or(0., |(_, head, why)| {
-                (head.w + meter_w + pad * 3.).max(why.as_ref().map_or(0., |t| t.w) + pad * 2.) + 6.
-            });
-            let row1 = u * 2.5;
-            let row2 = kinds_t.as_ref().map(|t| t.h + pad * 0.9).unwrap_or(0.0);
-            let tier_w = (tier_t.w + 2.0 * pad).max(row1 - 6.0);
-            let rank_w = rank_t.as_ref().map(|(a, b)| a.w.max(b.w) + 2.0 * pad).unwrap_or(0.0);
-            let content_w = tier_w + pad + wr_t.w.max(sub_t.w) + pad * 2.0 + rank_w;
-            let kinds_w = kinds_t.as_ref().map(|t| t.w + 2.0 * pad).unwrap_or(0.0);
-            let w = card_w.max(content_w).max(kinds_w).max(strip_w).ceil();
-            let notes: Vec<_> = b
-                .note
-                .split(" · ")
-                .filter(|s| !s.is_empty() && !compact)
-                .take(if self.cfg.badge_mode == "Detailed" { 6 } else { 3 })
-                .map(|s| p.text(s, u * 0.67, DWRITE_FONT_WEIGHT_SEMI_BOLD))
-                .collect();
-            let w = notes.iter().fold(w, |width, text| width.max((text.w + u).ceil()));
-            let note_h = notes.len() as f32 * u * 0.95;
-            // everything below the strip starts at `top`
-            let top = 3.0 + if strip_h > 0.0 { strip_h + 3.0 } else { 0.0 };
-            let h = (top + note_h + row1 + row2 + 3.0 + if row2 > 0.0 { 3.0 } else { 0.0 }).ceil();
+            let ([w, h], draw) = badge(p, b, faces[i], &self.cfg, u, card_w);
             let x = (b.x + b.w / 2.0 - w / 2.0) as i32;
             let y = (bottom - h).max(0.0) as i32;
-            let tier = b.tier;
-            // the single best / worst augment of the whole set gets a coloured frame
-            let border = match b.rank {
-                Some((1, _)) => [0x4a, 0xde, 0x80],
-                Some((r, of)) if r == of && of > 1 => [0xf8, 0x71, 0x71],
-                _ => tier.rgb(),
-            };
-            let band = b.rank.map(|(r, of)| rank_band(r, of)).unwrap_or(0);
-            Self::present(p, layer, x + self.view.x, y + self.view.y, w as i32, h as i32, |p| {
-                p.fill(0.5, 0.5, w - 1.0, h - 1.0, 7.0, BG, 0.95);
-                if let Some((v, head, why)) = &verdict {
-                    let ink = [0x0b, 0x10, 0x17];
-                    p.fill(3.0, 3.0, w - 6.0, strip_h, 5.0, v.call.rgb(), 1.0);
-                    p.draw(head, 3.0 + pad, 3.0 + u * 0.12, ink);
-                    // how sure the samples are: one to three bars
-                    let (bar, gap) = (u * 0.42, u * 0.18);
-                    for i in 0..3 {
-                        let height = u * (0.38 + 0.2 * i as f32);
-                        let x = w - 3.0 - pad - (3 - i) as f32 * (bar + gap) + gap;
-                        let alpha = if i < v.sure as usize { 1.0 } else { 0.25 };
-                        p.fill(x, 3.0 + u * 0.12 + head.h * 0.82 - height, bar, height, 1.0, ink, alpha);
-                    }
-                    if let Some(why) = why {
-                        p.draw(why, 3.0 + pad, 3.0 + u * 0.12 + head.h, ink);
-                    }
-                }
-                // tier block
-                p.fill(3.0, top, tier_w, row1, 5.0, tier.rgb(), 1.0);
-                p.draw(&tier_t, 3.0 + (tier_w - tier_t.w) / 2.0, top + (row1 - tier_t.h) / 2.0, tier.text_rgb());
-                // win rate + what it is
-                let tx = 3.0 + tier_w + pad;
-                let block = wr_t.h + sub_t.h * 0.9;
-                let ty = top + (row1 - block) / 2.0;
-                p.draw(&wr_t, tx, ty, FG);
-                p.draw(&sub_t, tx, ty + wr_t.h * 0.95, DIM);
-                // rank, right-aligned
-                if let Some((big, small)) = &rank_t {
-                    let rx = w - 3.0 - rank_w;
-                    let rgb = match band {
-                        1 => [0x1f, 0x7a, 0x45],
-                        -1 => [0x9b, 0x2c, 0x2c],
-                        _ => [0x2a, 0x31, 0x3d],
-                    };
-                    p.fill(rx, top, rank_w, row1, 5.0, rgb, 1.0);
-                    let block = big.h + small.h * 0.85;
-                    let ry = top + (row1 - block) / 2.0;
-                    p.draw(big, rx + (rank_w - big.w) / 2.0, ry, [0xff, 0xff, 0xff]);
-                    p.draw(small, rx + (rank_w - small.w) / 2.0, ry + big.h * 0.92, [0xd8, 0xde, 0xe6]);
-                }
-                if let Some(t) = &kinds_t {
-                    let fy = top + row1 + 3.0;
-                    p.fill(3.0, fy, w - 6.0, row2, 4.0, BG2, 1.0);
-                    p.draw(t, (w - t.w) / 2.0, fy + (row2 - t.h) / 2.0, DIM);
-                }
-                for (index, note) in notes.iter().enumerate() {
-                    p.draw(note, (w - note.w) / 2., h - note_h - 3. + index as f32 * u * 0.95, FG);
-                }
-                p.stroke(1.0, 1.0, w - 2.0, h - 2.0, 7.0, border, 2.0);
-            });
+            Self::present(p, layer, x + self.view.x, y + self.view.y, w as i32, h as i32, draw);
             if !layer.visible {
                 Self::show(layer, true);
             }
@@ -997,11 +1139,11 @@ impl Overlay {
         let dpi = view.dpi as f32 / 96.;
         let s = (15.0 * dpi * self.cfg.panel_scale).min(view.width as f32 / 78.).min(view.height as f32 / 42.);
         let pad = s;
-        let title = p.text(&c.title, s * 1.45, DWRITE_FONT_WEIGHT_BOLD);
+        let title = p.text(&c.title, s * 1.5, TITLE);
         let sub = p.text(&c.subtitle, s * 0.85, DWRITE_FONT_WEIGHT_NORMAL);
-        let lead = c.lead.as_ref().map(|(k, v)| {
-            (p.text(&k.to_uppercase(), s * 0.8, DWRITE_FONT_WEIGHT_BOLD), p.text(v, s * 1.2, DWRITE_FONT_WEIGHT_BOLD))
-        });
+        let top_h = title.h + sub.h;
+        let face_w = (top_h * 1.05).round();
+        let lead = c.lead.as_ref().map(|(k, v)| (p.text(k, s * 0.95, TITLE), p.text(v, s * 1.15, TITLE)));
         let lead_h = lead.as_ref().map_or(0., |(_, v)| v.h + s * 1.1);
         let row_h = s * 1.55;
         struct ColT {
@@ -1014,14 +1156,14 @@ impl Overlay {
         }
         let mut cols = vec![];
         for col in &c.cols {
-            let head = p.text(&col.title.to_uppercase(), s * 0.82, DWRITE_FONT_WEIGHT_BOLD);
+            let head = p.text(&col.title, s, TITLE);
             let rows: Vec<_> = col
                 .rows
                 .iter()
                 .map(|(t, n, wr)| {
                     (
                         *t,
-                        p.text(t.label(), s, DWRITE_FONT_WEIGHT_BOLD),
+                        p.text(t.label(), s, TITLE),
                         p.text(n, s, DWRITE_FONT_WEIGHT_NORMAL),
                         p.text(&format!("{:.1}%", wr * 100.0), s * 0.85, DWRITE_FONT_WEIGHT_NORMAL),
                     )
@@ -1047,13 +1189,13 @@ impl Overlay {
         let max_rows = cols.iter().map(|c| c.rows.len()).max().unwrap_or(0) as f32;
         let max_avoid = cols.iter().map(|c| c.avoid.len()).max().unwrap_or(0) as f32;
         let lead_w = lead.as_ref().map_or(0., |(k, v)| k.w + v.w + s * 1.6);
-        let inner_w = cols_w.max(lead_w).max(title.w + s + sub.w).max(builds_w).max(footer.w);
+        let inner_w = cols_w.max(lead_w).max(face_w + s * 0.6 + title.w.max(sub.w)).max(builds_w).max(footer.w);
         let w = (inner_w + 2.0 * pad).ceil();
         let h = (pad
-            + title.h
-            + s * 0.5
+            + top_h
+            + s * 0.7
             + lead_h
-            + s * 1.3
+            + s * 1.5
             + max_rows * row_h
             + max_avoid * s * 1.15
             + s * 0.6
@@ -1070,43 +1212,44 @@ impl Overlay {
         let layer = self.panel.as_mut().unwrap();
         Self::present(p, layer, x + view.x, y + view.y, w as i32, h as i32, |p| {
             p.fill(0.5, 0.5, w - 1.0, h - 1.0, 8.0, BG, 0.94);
-            p.stroke(0.5, 0.5, w - 1.0, h - 1.0, 8.0, [0x2a, 0x33, 0x40], 1.0);
+            p.stroke(0.5, 0.5, w - 1.0, h - 1.0, 8.0, [0x35, 0x2c, 0x4e], 1.0);
             let mut y = pad;
-            p.fill(4.0, y, 3.0, title.h, 1.5, [0xff, 0x64, 0xa8], 1.0);
-            p.draw(&title, pad, y, FG);
-            p.draw(&sub, pad + title.w + s, y + title.h - sub.h - s * 0.1, DIM);
-            y += title.h + s * 0.5;
+            p.face(Face { mood: c.mood, ..Default::default() }, face_w, pad, y + (top_h - face_w) / 2.);
+            let left = pad + face_w + s * 0.6;
+            p.draw(&title, left, y, FG);
+            p.draw(&sub, left, y + title.h, DIM);
+            y += top_h + s * 0.7;
             if let Some((k, v)) = &lead {
                 p.fill(pad * 0.5, y, w - pad, v.h + s * 0.6, 6.0, BG2, 1.0);
-                p.fill(pad * 0.5, y, 3.0, v.h + s * 0.6, 1.5, [0x4a, 0xde, 0x80], 1.0);
-                p.draw(k, pad + s * 0.2, y + s * 0.3 + (v.h - k.h) / 2.0, [0x4a, 0xde, 0x80]);
+                p.draw(k, pad + s * 0.2, y + s * 0.3 + v.base - k.base, GOOD);
                 p.draw(v, pad + s * 0.9 + k.w, y + s * 0.3, FG);
                 y += lead_h;
             }
             let mut x = pad;
             for col in &cols {
                 p.draw(&col.head, x, y, col.color);
-                let mut ry = y + s * 1.3;
+                let mut ry = y + s * 1.5;
                 for (tier, tt, nt, wt) in &col.rows {
-                    p.draw(tt, x, ry, tier.rgb());
+                    let on = ry + nt.base;
+                    p.draw(tt, x, on - tt.base, tier.rgb());
                     p.draw(nt, x + s * 1.9, ry, FG);
-                    p.draw(wt, x + col.w - wt.w, ry + (nt.h - wt.h) / 2.0, DIM);
+                    p.draw(wt, x + col.w - wt.w, on - wt.base, DIM);
                     ry += row_h;
                 }
                 ry += s * 0.2;
                 for a in &col.avoid {
-                    p.draw(a, x, ry, [0xc0, 0x6c, 0x6c]);
+                    p.draw(a, x, ry, [0xd6, 0x7a, 0x92]);
                     ry += s * 1.15;
                 }
                 let _ = col.name_w;
                 x += col.w + gap;
             }
-            y += s * 1.3 + max_rows * row_h + max_avoid * s * 1.15 + s * 0.6;
+            y += s * 1.5 + max_rows * row_h + max_avoid * s * 1.15 + s * 0.6;
             if !builds.is_empty() {
                 p.fill(pad * 0.5, y - 0.25 * s, w - pad, builds.len() as f32 * 1.35 * s + 0.5 * s, 6.0, BG2, 0.96);
             }
             for (k, v) in &builds {
-                p.draw(k, pad, y, [0x5e, 0xe7, 0xfb]);
+                p.draw(k, pad, y, FUR);
                 p.draw(v, pad + label_w + s * 0.5, y, FG);
                 y += s * 1.35;
             }
@@ -1158,14 +1301,14 @@ impl Overlay {
         let (pad, gap) = (s * 0.6, s * 0.45);
         let call = hud.call.as_ref().map(|(push, word, why, target)| {
             let next = target.as_ref().map(|t| p.text(&format!("Next: {t}"), s * 0.8, DWRITE_FONT_WEIGHT_SEMI_BOLD));
-            (*push, p.text(word, s * 1.35, DWRITE_FONT_WEIGHT_BOLD), p.text(why, s * 0.95, DWRITE_FONT_WEIGHT_SEMI_BOLD), next)
+            (*push, p.text(word, s * 1.35, TITLE), p.text(why, s * 0.95, DWRITE_FONT_WEIGHT_SEMI_BOLD), next)
         });
         let clocks: Vec<_> = hud
             .inhibitors
             .iter()
             .map(|(ours, left)| {
                 let label = p.text(if *ours { "Your inhibitor" } else { "Their inhibitor" }, s * 0.8, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-                (*ours, *left, label, p.text(&format!("{}:{:02}", left / 60, left % 60), s, DWRITE_FONT_WEIGHT_BOLD))
+                (*ours, *left, label, p.text(&format!("{}:{:02}", left / 60, left % 60), s, TITLE))
             })
             .collect();
         // the call, then the clocks under it
@@ -1185,11 +1328,11 @@ impl Overlay {
         let layer = self.hud_layer.as_mut().unwrap();
         Self::present(p, layer, self.view.x + x as i32, self.view.y + y as i32, w as i32, h as i32, |p| {
             if let Some((push, word, why, next)) = &call {
-                let ink = if *push { [0x4a, 0xde, 0x80] } else { [0xf8, 0x71, 0x71] };
+                let ink = if *push { GOOD } else { BAD };
                 let x = (w - call_w) / 2.;
                 p.fill(x, 1., call_w, call_h, s * 0.35, BG, 0.92);
                 p.fill(x, 1., word.w + pad * 2., call_h, s * 0.35, ink, 1.);
-                p.draw(word, x + pad, 1. + (call_h - word.h) / 2., [0x0b, 0x10, 0x17]);
+                p.draw(word, x + pad, 1. + (call_h - word.h) / 2., INK);
                 let left = x + word.w + pad * 3.;
                 let top = 1. + (call_h - why.h - next.as_ref().map_or(0., |t| t.h)) / 2.;
                 p.draw(why, left, top, FG);
@@ -1205,7 +1348,7 @@ impl Overlay {
                 p.fill(x, y, chip(c), clocks_h, s * 0.3, BG, 0.92);
                 p.fill(x, y, s * 0.2, clocks_h, s * 0.1, side, 1.);
                 p.draw(label, x + pad, y + (clocks_h - label.h) / 2., DIM);
-                p.draw(time, x + pad * 1.6 + label.w, y + (clocks_h - time.h) / 2., if *left <= 20 { [0xf5, 0xc5, 0x18] } else { FG });
+                p.draw(time, x + pad * 1.6 + label.w, y + (clocks_h - time.h) / 2., if *left <= 20 { YELLOW } else { FG });
                 x += chip(c) + gap;
             }
         });
@@ -1235,9 +1378,9 @@ impl Overlay {
         // beside the players' cards, not over them
         let w = (vw * 0.155).clamp(s * 10., s * 17.).ceil();
         let (pad, room) = (s * 0.9, w - s * 1.8);
-        let head = p.text("Your draft", s * 0.95, DWRITE_FONT_WEIGHT_BOLD);
+        let head = p.text("Your draft", s, TITLE);
         let chance = m.chance.map(|c| {
-            let big = p.text(&format!("{:.0}%", c * 100.), s * 2.6, DWRITE_FONT_WEIGHT_BOLD);
+            let big = p.text(&format!("{:.0}%", c * 100.), s * 2.6, TITLE);
             (c as f32, big, p.block("to win, going by the champions alone", s * 0.78, DWRITE_FONT_WEIGHT_SEMI_BOLD, room))
         });
         let damage = m.physical.map(|a| {
@@ -1266,7 +1409,10 @@ impl Overlay {
             if let Some((c, big, sub)) = &chance {
                 p.draw(big, pad, y, FG);
                 y += big.h;
-                split(p, y, *c, [0x4a, 0xde, 0x80], [0xf8, 0x71, 0x71]);
+                // beside the number, which it's looking at
+                let side = (head.h + big.h).min(room - big.w - s * 0.4);
+                p.face(Face { mood: crate::face::mood(*c as f64 - 0.5), gaze: [-1., 0.2], asleep: false }, side, w - pad - side, y - side);
+                split(p, y, *c, GOOD, BAD);
                 y += bar + s * 0.35;
                 p.draw(sub, pad, y, DIM);
                 y += sub.h;
@@ -1280,7 +1426,7 @@ impl Overlay {
             }
             for t in &tips {
                 y += gap;
-                p.fill(pad, y + s * 0.12, 3., t.h - s * 0.24, 1.5, [0x5e, 0xe7, 0xfb], 1.);
+                p.fill(pad, y + s * 0.12, 3., t.h - s * 0.24, 1.5, FUR, 1.);
                 p.draw(t, pad + s * 0.7, y, FG);
                 y += t.h;
             }
@@ -1356,7 +1502,7 @@ impl Overlay {
                 let side = if i < 2 { [0x3a, 0xa0, 0xff] } else { [0xff, 0x5a, 0x5a] };
                 p.fill(bx, by, bw, bh, bh * 0.3, BG, 0.92);
                 p.stroke(bx + 0.5, by + 0.5, bw - 1.0, bh - 1.0, bh * 0.3, side, 1.5);
-                let rgb = if *rem <= 10.0 { [0xf5, 0xc5, 0x18] } else { FG };
+                let rgb = if *rem <= 10.0 { YELLOW } else { FG };
                 p.draw(t, bx + (bw - t.w) / 2.0, by + (bh - t.h) / 2.0, rgb);
             }
         });
@@ -1454,9 +1600,10 @@ impl Overlay {
                 self.auto_panel.by_hand(self.panel_shown);
                 if self.panel_content.is_none() && self.panel_shown {
                     self.panel_content = Some(PanelContent {
-                        title: "Mayhem Companion".into(),
+                        mood: Face::default().mood,
+                        title: crate::NAME.into(),
                         subtitle: "waiting for a Mayhem game".into(),
-                        footer: format!("{} hide · {} companion", self.cfg.panel_hotkey, self.cfg.companion_hotkey),
+                        footer: format!("{} hide · {} open Mayhaps", self.cfg.panel_hotkey, self.cfg.companion_hotkey),
                         ..Default::default()
                     });
                 }
@@ -1550,6 +1697,46 @@ unsafe fn run(cfg: Config, rx: Receiver<OverlayCmd>, tid: Arc<AtomicU32>, relics
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn faces_go_by_the_rank_and_look_at_the_best_card() {
+        let card = |x: f32, rank, delta, call: Option<Call>| Badge {
+            x,
+            w: 200.,
+            rank,
+            delta,
+            verdict: call.map(|call| crate::draft::Verdict { call, why: String::new(), sure: 1 }),
+            ..example()
+        };
+        let of = |cards: &[Badge]| -> Vec<_> { faces(cards).into_iter().map(|f| f.map(|f| (f.mood, f.gaze[0]))).collect() };
+        // the worst of its kind, one from the middle and the best, which is the one to take
+        let three = [card(100., Some((47, 47)), 0.05, Some(Call::Reroll)), card(600., Some((24, 47)), -0.05, Some(Call::Skip)), card(1_100., Some((1, 47)), 0., Some(Call::Take))];
+        assert_eq!(of(&three), [Some((0., 1.)), Some((0.5, 1.)), Some((1., 0.))]);
+        // the same when it's in the middle and the others are still to be rerolled
+        let middle = [card(100., None, 0.05, Some(Call::Reroll)), card(600., Some((1, 1)), 0., Some(Call::Keep)), card(1_100., None, -0.05, Some(Call::Reroll))];
+        assert_eq!(of(&middle), [Some((1., 1.)), Some((0.5, 0.)), Some((0., -1.))]);
+        // nothing to go by, and no card to look at
+        assert_eq!(of(&[card(100., None, f64::NAN, None), card(600., Some((1, 9)), 0., Some(Call::Close))]), [None, Some((1., 0.))]);
+        assert_eq!(of(&[]), []);
+    }
+
+    /// Straight from what draws it over the game.
+    #[test]
+    fn the_sample_badge_follows_the_settings() {
+        let of = |mode: &str, verdict, face, scale| {
+            let cfg = Config { badge_mode: mode.into(), badge_verdict: verdict, badge_face: face, badge_scale: scale, ..Default::default() };
+            let ([w, h], pixels) = sample(&cfg, 228.).expect("a badge");
+            assert_eq!(pixels.len(), w * h);
+            // the fur is the only thing on it this purple
+            (w, h, pixels.iter().filter(|p| p[3] == 255 && p[2] > 180 && p[0] > 90 && p[1] < 100).count())
+        };
+        let (w, h, fur) = of("Standard", true, true, 1.);
+        assert!(w >= 196 && h > 100 && fur > 150, "{w}x{h}, {fur} pixels of fur");
+        let plain = of("Standard", true, false, 1.);
+        assert!(plain.1 < h && plain.2 < 5, "{plain:?}");
+        assert!(of("Standard", false, true, 1.).2 < 5, "nowhere for it to stand");
+        assert!(of("Compact", true, true, 1.).1 < h && of("Detailed", true, true, 1.).1 > h && of("Standard", true, true, 1.25).1 > h);
+    }
 
     #[test]
     fn dormant_releases_renderer_and_timers_and_can_wake_again() {

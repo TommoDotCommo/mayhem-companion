@@ -132,6 +132,9 @@ impl App {
         if selected || resp.hovered() || resp.has_focus() {
             ui.painter().rect_filled(r, 8., CARD_HI);
         }
+        if resp.hovered() || resp.has_focus() {
+            self.mark.over(row.rating.delta);
+        }
         if selected {
             ui.painter().rect_stroke(r.shrink(0.5), 8., Stroke::new(1.0_f32, ACCENT));
         }
@@ -183,6 +186,7 @@ impl App {
         };
         let (name, url, desc, labels, rating, rarity) =
             (row.name.clone(), row.icon.clone(), row.desc.clone(), row.cat_labels.join(", "), row.rating, row.rarity);
+        self.mark.about(rating.delta);
         let w = ui.available_width() - 8.;
         ui.set_max_width(w);
 
@@ -280,6 +284,9 @@ impl App {
                 let (t, c) = delta_text(rating.delta);
                 if app.champ_tile(ui, meta, r, *cid, (&t, c), None) {
                     open = Some(*cid);
+                }
+                if ui.rect_contains_pointer(r) {
+                    app.mark.over(rating.delta); // with this augment, not on their own
                 }
             })
         };

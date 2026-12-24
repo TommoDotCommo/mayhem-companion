@@ -74,7 +74,7 @@ impl App {
         let mut open = None;
         ui.add_space(10.);
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 150.), Sense::hover());
-        ui.painter().rect_filled(r, 12., Color32::from_rgba_unmultiplied(0x0d, 0x12, 0x20, 214));
+        ui.painter().rect_filled(r, 12., Color32::from_rgba_unmultiplied(0x13, 0x0e, 0x22, 214));
         let middle = if m.chance.is_some() { 190. } else { 40. };
         let half = (r.width() - middle) / 2. - 14.;
         let cell = half / m.ours.len().max(m.theirs.len()).max(5) as f32;

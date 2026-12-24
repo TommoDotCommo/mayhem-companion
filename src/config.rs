@@ -98,6 +98,8 @@ pub struct Config {
     pub badge_mode: String,
     /// Lead each badge with what to do: take, reroll, close call or skip.
     pub badge_verdict: bool,
+    /// The creature beside it, which shows how good the card is.
+    pub badge_face: bool,
     /// Open the F8 panel on death and close it on respawn.
     pub panel_on_death: bool,
     pub rescan_hotkey: String,
@@ -200,6 +202,7 @@ impl Default for Config {
             min_sample: 0,
             badge_mode: "Standard".into(),
             badge_verdict: true,
+            badge_face: true,
             panel_on_death: true,
             rescan_hotkey: "F10".into(),
             performance: "Balanced".into(),

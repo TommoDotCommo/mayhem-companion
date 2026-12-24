@@ -1,14 +1,14 @@
-<img src="assets/app.png" width="72" alt="">
+![The name Mayhaps in shaggy purple fur on yellow. Its m has googly eyes, one half closed and one wide open. A label stuck on it says: Your ARAM: Mayhem sidekick](docs/pictures/mayhaps.webp)
 
-# Mayhem Companion
+# Mayhaps
 
-Know which card to take in **ARAM: Mayhem**. When your augment cards come up, each one gets its tier, win rate and rank for your champion and the build you're playing, and a plain answer: take it, reroll it or skip it.
+A companion app for **ARAM: Mayhem** in League of Legends. When your augment cards come up, each one gets its tier, win rate and rank for your champion and the build you're playing, and a plain answer: take it, reroll it or skip it.
 
-![Three augment cards with a badge above each. The first says Best so far, 52.4% win rate for round 3 with an AP build, 6th of 72. The others say Reroll.](docs/pictures/badges.webp)
+![Three augment cards with a badge above each. The middle one says Best so far, 51.1% win rate for round 3 with an AP build, 8th of 72, and the furry m on it has its eyes wide open. The others say Reroll, and the less a card wins, the sleepier the m on it.](docs/pictures/badges.webp)
 
 ## Get it
 
-**[Download the latest version](https://github.com/TommoDotCommo/mayhem-companion/releases/latest)** for Windows. It's one 13 MB file with nothing to install.
+**[Download the latest version](https://github.com/TommoDotCommo/mayhem-companion/releases/latest)** for Windows. It's one 13 MB file with nothing to install. Mayhaps used to be called Mayhem Companion, and the file still is.
 
 1. Put `mayhem-companion.exe` in a folder of its own and run it.
 2. In League, set the window mode to **Borderless** or **Windowed**. Nothing can draw over Fullscreen.
@@ -86,8 +86,8 @@ Change them under **Settings → Shortcuts**. [All keys](docs/guide.md#keys)
 - Items and images: Riot's [Data Dragon](https://developer.riotgames.com/docs/lol#data-dragon).
 - Balance changes: the [League of Legends Wiki](https://wiki.leagueoflegends.com/en-us/ARAM:_Mayhem), [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/).
 - Card names in other languages: [CommunityDragon](https://communitydragon.org).
-- Titles are set in [Chakra Petch](https://github.com/m4rc1e/Chakra-Petch) by Cadson Demak, [SIL Open Font License](assets/fonts/OFL.txt).
+- Titles are set in [Bricolage Grotesque](https://github.com/ateliertriay/bricolage) by Mathieu Triay, [SIL Open Font License](assets/fonts/OFL.txt).
 
 The code is under the [MIT licence](LICENSE).
 
-Mayhem Companion isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games, and all associated properties are trademarks or registered trademarks of Riot Games, Inc.
+Mayhaps isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games, and all associated properties are trademarks or registered trademarks of Riot Games, Inc.

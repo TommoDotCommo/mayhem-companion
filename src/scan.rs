@@ -635,12 +635,7 @@ fn add_front_window(out: &mut Vec<(f32, f32, f32, f32)>) {
         let mut pid = 0u32;
         GetWindowThreadProcessId(fg, Some(&mut pid));
         let mut r = RECT::default();
-        let companion = windows::Win32::UI::WindowsAndMessaging::FindWindowW(
-            windows::core::PCWSTR::null(),
-            &HSTRING::from(crate::overlay::COMPANION_TITLE),
-        )
-        .ok();
-        if (pid == std::process::id() || Some(fg) == companion) && GetWindowRect(fg, &mut r).is_ok() {
+        if (pid == std::process::id() || Some(fg) == crate::overlay::companion_hwnd()) && GetWindowRect(fg, &mut r).is_ok() {
             out.push((r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32));
         }
     }

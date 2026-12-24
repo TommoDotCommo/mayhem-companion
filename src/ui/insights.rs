@@ -117,6 +117,9 @@ impl App {
         let click = self.change_group != 2;
         let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 52.), if click { Sense::click() } else { Sense::hover() });
         ui.painter().rect_filled(r, 9., if click && resp.hovered() { CARD_HI } else { PANEL });
+        if resp.hovered() {
+            self.mark.over(row.current_wr - 0.5);
+        }
         let y = r.center().y;
         let art = Rect::from_center_size(pos2(r.left() + 29., y), vec2(38., 38.));
         self.change_art(ui, meta, row.id, art);

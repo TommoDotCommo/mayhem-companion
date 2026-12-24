@@ -1,4 +1,4 @@
-//! Companion window (egui, GPU-rendered, repaints only on input or new data).
+//! Companion window (egui, GPU-rendered, repaints only on input or new data, or for the sticker on Home).
 
 mod augments;
 mod backdrop;
@@ -11,6 +11,7 @@ mod history;
 mod insights;
 mod lab;
 mod live;
+mod mark;
 mod placement;
 mod practice;
 mod settings;
@@ -81,7 +82,7 @@ pub struct App {
     shared: SharedRef,
     tx: Sender<Msg>,
     images: Images,
-    logo: Option<egui::TextureHandle>,
+    mark: mark::Mark,
     bridge: Option<egui::TextureHandle>,
     back: backdrop::Backdrop,
     tab: Tab,
@@ -148,7 +149,7 @@ impl App {
             shared,
             tx,
             images: Images::new(),
-            logo: None,
+            mark: Default::default(),
             bridge: None,
             back: Default::default(),
             tab: Tab::ChampSelect,
@@ -337,10 +338,13 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if !self.placed {
             self.placed = true;
-            if crate::updates::just_updated() {
-                self.notify(concat!("Updated to ", env!("CARGO_PKG_VERSION"), ". What's new is under Settings, Updates and data."));
+            if let Some(before) = crate::updates::just_updated() {
+                let renamed = semver::Version::parse(&before).is_ok_and(|v| v < semver::Version::new(0, 19, 0));
+                let new = if renamed { "Mayhem Companion is now called Mayhaps" } else { concat!("Updated to ", env!("CARGO_PKG_VERSION")) };
+                self.notify(format!("{new}. What's new is under Settings, Updates and data."));
             }
-            if let Some(hwnd) = placement::own_window(crate::overlay::COMPANION_TITLE) {
+            if let Some(hwnd) = placement::own_window(crate::NAME) {
+                placement::set_icon(hwnd);
                 placement::restore(hwnd);
                 placement::move_to(hwnd,&self.cfg.companion_monitor);
                 placement::keep_saved(hwnd);
@@ -356,7 +360,9 @@ impl App {
     fn draw(&mut self, ctx: &egui::Context) {
         let behind = ctx.layer_painter(egui::LayerId::background()).add(egui::Shape::Noop);
         set_scrolled(ctx, 0.);
+        self.mark.asleep = self.data.meta_cached().is_none() && self.data.load_error("meta").is_some();
         self.draw_page(ctx);
+        self.mark.paint(ctx);
         self.paint_backdrop(ctx, behind);
     }
 
@@ -373,15 +379,15 @@ impl App {
                 _ => {
                     self.behind_bridge(0.9);
                     page(ctx, |ui| {
-                        ui.add_space(ui.available_height() * 0.3);
+                        ui.add_space(ui.available_height() * 0.2);
                         ui.vertical_centered(|ui| {
+                            let (r, _) = ui.allocate_exact_size(vec2(150., 150.), Sense::hover());
+                            ui.painter().add(self.mark.waiting(ctx, r));
                             if let Some(err) = self.data.load_error("meta") {
                                 ui.label(RichText::new("Couldn't load Mayhem statistics").font(heavy(22.)));
                                 ui.colored_label(BAD, err);
                                 ui.colored_label(DIM, "Match history, challenges and settings still work. Trying again shortly.");
                             } else {
-                                ui.spinner();
-                                ui.add_space(6.);
                                 ui.label(RichText::new("Loading this patch's statistics").font(heavy(20.)));
                             }
                         });

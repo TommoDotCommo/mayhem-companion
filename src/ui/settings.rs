@@ -21,7 +21,7 @@ pub(super) const UPDATES: usize = 7;
 pub(super) const WINDOW: usize = 9;
 
 /// What can be searched for: the setting's name, other words for it, and its page.
-pub(super) const FIND: [(&str, &str, usize); 45] = [
+pub(super) const FIND: [(&str, &str, usize); 46] = [
     ("Open when champion select starts", "launch start popup", WINDOW),
     ("Keep this window open during matches", "close hide", WINDOW),
     ("Use it as a live dashboard", "second monitor screen", WINDOW),
@@ -40,6 +40,7 @@ pub(super) const FIND: [(&str, &str, usize); 45] = [
     ("Panel size", "position move scale layout", 1),
     ("Detail", "badge compact standard detailed", 2),
     ("Lead with what to do", "badge verdict take reroll skip", 2),
+    ("Show the creature", "badge face eyes logo mascot", 2),
     ("Size", "badge scale bigger smaller", 2),
     ("Language of the cards in League", "translation ocr", 2),
     ("Voice callouts", "sound speech speak audio", 3),
@@ -216,7 +217,7 @@ impl App {
                     }
                 }
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                    ui.label(RichText::new(format!("Mayhem Companion {}", env!("CARGO_PKG_VERSION"))).font(reg(12.5)).color(FAINT));
+                    ui.label(RichText::new(concat!("Mayhaps ", env!("CARGO_PKG_VERSION"))).font(reg(12.5)).color(FAINT));
                 });
             });
         page(ctx, |ui| {
@@ -280,7 +281,7 @@ impl App {
         }
         row(ui, "Screen for this window", |ui| {
             if monitor(ui, "companion-screen", &mut c.companion_monitor, "Where I left it") {
-                if let Some(hwnd) = placement::own_window(crate::overlay::COMPANION_TITLE) {
+                if let Some(hwnd) = placement::own_window(crate::NAME) {
                     placement::move_to(hwnd, &c.companion_monitor);
                 }
                 changed = true;
@@ -348,13 +349,16 @@ impl App {
         let c = &mut self.cfg;
         let mut changed = false;
         hint(ui, "Badges sit above each card while an offer is open. This is how yours look now.");
-        sample(ui, c);
+        sample(ui, c, &mut self.lab.badge);
         row(ui, "Detail", |ui| {
             let options = ["Compact", "Standard", "Detailed"].map(|s| (s.to_string(), s));
             changed |= segmented(ui, &mut c.badge_mode, &options);
         });
         hint(ui, "Compact shows the tier, win rate and rank. Standard adds what the card gives and up to three notes, Detailed up to six.");
         changed |= toggle(ui, "Lead with what to do", "Puts take, reroll or skip at the top of each badge.", &mut c.badge_verdict);
+        if c.badge_verdict {
+            changed |= toggle(ui, "Show the creature", "Its eyes show how good each card is. All three look at the best one.", &mut c.badge_face);
+        }
         row(ui, "Size", |ui| changed |= ui.add(size_slider(&mut c.badge_scale, 0.65..=1.25)).changed());
         section(ui, "Card language");
         row(ui, "Language of the cards in League", |ui| {
@@ -795,35 +799,29 @@ fn layout_editor(ui: &mut Ui, cfg: &mut Config) -> bool {
     changed
 }
 
-fn sample(ui: &mut Ui, c: &Config) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 164.), Sense::hover());
-    ui.painter().rect_filled(rect, 10., PANEL);
-    let x = rect.center().x;
-    let y = rect.top();
-    let width = (154. * c.badge_scale).min(rect.width() - 12.);
-    let lines = ["AP / Cooldown", "My set → 2/3", "Needs Infinity Edge", "★ 5/5", "1,240 games"];
-    let rows = match c.badge_mode.as_str() {
-        "Compact" => &lines[..0],
-        "Detailed" => &lines,
-        _ => &lines[..4],
-    };
-    let strip = if c.badge_verdict { 20. } else { 0. };
-    let h = 32. + strip + rows.len() as f32 * 14.;
-    let r = Rect::from_center_size(pos2(x, y + 126. - h / 2.), vec2(width, h));
-    ui.painter().rect_filled(r, 6., CARD_HI);
-    ui.painter().rect_stroke(r, 6., Stroke::new(1_f32, ACCENT));
-    if c.badge_verdict {
-        let call = crate::draft::Call::Take;
-        ui.painter().rect_filled(Rect::from_min_size(r.min + vec2(3., 3.), vec2(width - 6., 18.)), 4., rgb(call.rgb()));
-        text_at(ui, pos2(x, r.top() + 12.), Align2::CENTER_CENTER, call.label(), bold(12.), BG);
+/// A badge as the overlay draws it with these settings, above a card of which only the top shows.
+fn sample(ui: &mut Ui, c: &Config, drawn: &mut Option<(String, Option<egui::TextureHandle>)>) {
+    /// From one card to the next.
+    const PITCH: f32 = 290.;
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 272.), Sense::hover());
+    ui.painter().rect_filled(r, 10., PANEL);
+    let ctx = ui.ctx().clone();
+    let scale = ctx.pixels_per_point();
+    let looks = format!("{} {} {} {} {scale}", c.badge_mode, c.badge_verdict, c.badge_face, c.badge_scale);
+    if drawn.as_ref().map_or(true, |d| d.0 != looks) {
+        let badge = crate::overlay::sample(c, PITCH * scale).map(|(size, pixels)| ctx.load_texture("badge", mark::image(size, pixels), Default::default()));
+        *drawn = Some((looks, badge));
     }
-    for (dx, text) in [(-49., "S+"), (-4., "58.4%"), (46., "2/47")] {
-        text_at(ui, pos2(x + dx, r.top() + strip + 15.), Align2::CENTER_CENTER, text, bold(13.), TEXT);
+    let card = Rect::from_min_size(pos2(r.center().x - PITCH * 0.45, r.bottom() - 40.), vec2(PITCH * 0.9, 90.));
+    ui.scope(|ui| {
+        ui.set_clip_rect(ui.clip_rect().intersect(r));
+        card_frame(ui, card, 14., Some(0), CARD, 2.);
+        text_at(ui, pos2(card.center().x, card.top() + 22.), Align2::CENTER_CENTER, "Jeweled Gauntlet", semi(14.), DIM);
+    });
+    if let Some((_, Some(badge))) = drawn {
+        let size = badge.size_vec2() / scale;
+        ui.painter().add(mark::sharp(&ctx, badge, Rect::from_min_size(pos2(card.center().x - size.x / 2., card.top() - 4. - size.y), size)));
     }
-    for (i, line) in rows.iter().enumerate() {
-        text_at(ui, pos2(x, r.top() + strip + 33. + 14. * i as f32), Align2::CENTER_CENTER, line, reg(11.), DIM);
-    }
-    text_at(ui, pos2(x, y + 144.), Align2::CENTER_CENTER, "Jeweled Gauntlet", semi(12.), DIM);
 }
 
 fn latest_preview(ctx: &egui::Context) -> Result<egui::TextureHandle, String> {

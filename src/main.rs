@@ -7,8 +7,11 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+/// What the app and its window are called. The exe, the folder with its data and the repository go
+/// by its first name, Mayhem Companion: copies from before 0.19 look for those when they update.
+pub const NAME: &str = "Mayhaps";
 /// Riot's legal notice for fan projects.
-pub const LEGAL: &str = "Mayhem Companion isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games, and all associated properties are trademarks or registered trademarks of Riot Games, Inc.";
+pub const LEGAL: &str = "Mayhaps isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games, and all associated properties are trademarks or registered trademarks of Riot Games, Inc.";
 
 mod advisor;
 mod combos;
@@ -16,6 +19,7 @@ mod draft;
 mod odds;
 mod relics;
 mod collection;
+mod face;
 mod balance;
 mod capture;
 mod config;
@@ -197,19 +201,12 @@ fn run_companion(cfg: Config, data: Arc<data::Data>, args: &[String]) {
             state::repaint();
         });
     }
-    let icon = image::load_from_memory(include_bytes!("../assets/app.png")).ok().map(|image| {
-        let rgba = image.into_rgba8();
-        let (width, height) = rgba.dimensions();
-        Arc::new(egui::IconData { rgba: rgba.into_raw(), width, height })
-    });
-    let mut viewport = egui::ViewportBuilder::default()
-        .with_title(overlay::COMPANION_TITLE)
+    let viewport = egui::ViewportBuilder::default()
+        .with_title(NAME)
+        .with_icon(egui::IconData::default()) // none; `placement::set_icon` has better ones
         .with_inner_size([1280.0, 820.0])
         .with_min_inner_size([980.0, 620.0])
         .with_visible(false); // shown on the first frame, at the remembered position
-    if let Some(icon) = icon {
-        viewport = viewport.with_icon(icon);
-    }
     let options = eframe::NativeOptions {
         viewport,
         renderer: eframe::Renderer::Glow,
@@ -217,7 +214,7 @@ fn run_companion(cfg: Config, data: Arc<data::Data>, args: &[String]) {
         ..Default::default()
     };
     let result = eframe::run_native(
-        overlay::COMPANION_TITLE,
+        NAME,
         options,
         Box::new(move |cc| {
             let _ = state::EGUI_CTX.set(cc.egui_ctx.clone());
@@ -344,7 +341,7 @@ fn find_minimap_in(path: &str) {
 }
 
 /// Debug: draw the real overlay onto a screenshot without showing any window.
-/// `--render <in.png> <out.png> <Champion> [round] [minimap_x minimap_y size] [build=crit] [strip] [loading]`
+/// `--render <in.png> <out.png> <Champion> [round] [minimap_x minimap_y size] [build=crit] [strip] [loading] [panel]`
 /// Cards are found with the real OCR + matcher; relic timers use demo times.
 fn render_debug(cfg: &Config, data: &Arc<data::Data>, args: &[String]) {
     let run = || -> Result<(), String> {
@@ -426,6 +423,12 @@ fn render_debug(cfg: &Config, data: &Arc<data::Data>, args: &[String]) {
         }
         let ov = overlay::spawn(cfg.clone(), relics);
         ov.send(overlay::OverlayCmd::Badges(badges));
+        if args.iter().any(|a| a == "panel") {
+            let mut panel = engine::panel(cfg, &meta, &detail, &ctl.rated(), ctl.kit.is_some(), ctl.playing.as_ref(), cid);
+            panel.lead = core.first().map(|id| (engine::NEXT_BUY.into(), format!("{} · buy now", meta.item_name(*id))));
+            ov.send(overlay::OverlayCmd::Panel(Some(panel)));
+            ov.send(overlay::OverlayCmd::PanelVisible(Some(true)));
+        }
         if args.iter().any(|a| a == "strip") {
             ov.send(overlay::OverlayCmd::Hud(overlay::Hud {
                 call: Some((true, "Push".into(), "3 enemies down, first back in 14 s".into(), Some("inhibitor turret".into()))),
@@ -439,7 +442,8 @@ fn render_debug(cfg: &Config, data: &Arc<data::Data>, args: &[String]) {
             let ours: Vec<u32> = std::iter::once(cid).chain(team(3).into_iter().take(4)).collect();
             ov.send(overlay::OverlayCmd::Matchup(Some(overlay::MatchCard::new(&matchup::build(&meta, &ours, &team(8), Some(true))))));
         }
-        std::thread::sleep(std::time::Duration::from_millis(1200));
+        // enough for a debug build too, which is slow to bring the creature to size
+        std::thread::sleep(std::time::Duration::from_millis(3000));
         let layers = overlay::CAPTURE.lock().unwrap().take().unwrap_or_default();
         let mut out = img;
         for (lx, ly, lw, lh, px) in layers.into_values() {

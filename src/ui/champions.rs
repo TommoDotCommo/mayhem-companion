@@ -57,6 +57,7 @@ impl App {
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &info.name_en));
         if resp.hovered() || resp.has_focus() {
             ui.painter().rect_filled(r, 8., CARD_HI);
+            self.mark.over(champion_rating(info, &self.cfg).delta);
         }
         let side = (r.height() - 44.).min(r.width() - 12.);
         let face = Rect::from_min_size(pos2(r.center().x - side / 2., r.top() + 6.), vec2(side, side));
@@ -234,7 +235,11 @@ impl App {
             for (cid, rating, name) in &rows[range] {
                 let (r, resp) = ui.allocate_exact_size(vec2(w, ROW), Sense::click());
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
-                ui.painter().rect_filled(r, 8., if resp.hovered() || resp.has_focus() { CARD_HI } else { PANEL });
+                let here = resp.hovered() || resp.has_focus();
+                ui.painter().rect_filled(r, 8., if here { CARD_HI } else { PANEL });
+                if here {
+                    self.mark.over(rating.delta);
+                }
                 let (y, x) = (r.center().y, |i: usize| r.left() + w * at[i]);
                 let tex = self.tex(ui.ctx(), &meta.champs.get(&cid.to_string()).map(|c| c.image.clone()).unwrap_or_default());
                 paint_icon(ui, Rect::from_center_size(pos2(r.left() + 28., y), vec2(34., 34.)), tex, 6.);
@@ -322,6 +327,7 @@ impl App {
 
     fn champion_header(&mut self, ui: &mut Ui, meta: &Meta, cid: u32, info: &ChampInfo, full: bool) {
         let rating = champion_rating(info, &self.cfg);
+        self.mark.about(rating.delta);
         // the art shows who it is; without it, or further down a page, the portrait does
         let art = full && self.behind(meta, cid, 0.9);
         if art {
@@ -745,6 +751,7 @@ impl App {
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.), Sense::click());
         if resp.hovered() || resp.has_focus() {
             ui.painter().rect_filled(rect.expand2(vec2(6., 0.)), 6., CARD_HI);
+            self.mark.over(r.delta);
         }
         let y = rect.center().y;
         let art = Rect::from_center_size(pos2(rect.left() + 14., y), vec2(28., 28.));

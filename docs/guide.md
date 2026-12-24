@@ -1,6 +1,6 @@
 # Guide
 
-Everything Mayhem Companion does, in the order you meet it. New here? Start with the [README](../README.md).
+Everything Mayhaps does, in the order you meet it. New here? Start with the [README](../README.md).
 
 - [Before a match](#before-a-match)
 - [Champion select](#champion-select)
@@ -25,6 +25,8 @@ Everything Mayhem Companion does, in the order you meet it. New here? Start with
 
 Press **Ctrl+K** or **/** to find a champion, augment, page or setting, or to do something from anywhere, such as getting new matches from League. **Ctrl+1–7** opens the tabs, and **?** lists every key. **Alt+Left** or the mouse's back button returns to where you were, and so does **Esc** on a champion page. The window reopens on the same monitor, position and size as last time.
 
+**The creature in the corner** goes by the win rate of the champion or augment you're looking at or pointing to. Two wide eyes mean well above average, two half-closed ones well below, and one of each about average. When it's asleep, it couldn't get this patch's statistics. On **Home**, the label under the name changes every few seconds. Click it for the next line.
+
 ## Champion select
 
 The window opens with your pick, the bench and your team, each with a tier and win rate.
@@ -41,6 +43,7 @@ The window opens with your pick, the bench and your team, each with a tier and w
 Each card gets a badge just above it.
 
 - **What to do** comes first: **Take**, **Best so far**, **Reroll**, **Close call** or **Skip**, with the reason underneath. Each card has one reroll and a card you've seen never comes back, so rerolling anything but the best card is free. The best card is only worth rerolling if the average result is better. The app keeps track of the rerolls you've spent and the cards that are gone.
+- **The creature** beside it shows how good the card is. The higher the card's rank, the wider its eyes, so three sleepy ones mean a weak offer even if one says **Best so far**. They all look at the best card. You can turn it off under **Settings → Card badges**.
 - **Three bars** show how clearly the best card beats the next one. One bar is close to a coin flip.
 - **Tier and win rate** are for your champion and build, in the round you're on, and count the cards you already have where two are known to do more or less together. Tiers run S+, S, A, B, C, D, F.
 - **Rank** is among every augment of that rarity, for your champion, build and round. The top 10% are green and the bottom 10% red.
@@ -84,7 +87,7 @@ The bonus offer after a pentakill is recognised and doesn't use up a round. Ther
 
 **Push or back off** is a strip at the top of the game. It appears when one side has at least two more players alive for six seconds or more, and names the next structure in the way. It hides while you choose a card or hold the scoreboard. It also counts down until a destroyed inhibitor is back.
 
-**Both teams.** While a match loads you see your chance to win going by the ten champions, each team's kind of damage and what to look out for. The chance comes from ARAMMeta's model. On matches it hadn't seen, its percentages were right to within half a point on average, but it only names the winner 58% of the time and knows nothing about the players. During play, Live compares everyone's items in gold, with levels, scores and respawn times.
+**Both teams.** While a match loads you see your chance to win going by the ten champions, what the creature makes of that, each team's kind of damage and what to look out for. The chance comes from ARAMMeta's model. On matches it hadn't seen, its percentages were right to within half a point on average, but it only names the winner 58% of the time and knows nothing about the players. During play, Live compares everyone's items in gold, with levels, scores and respawn times.
 
 **Live** has a place for each round: what you took, what's being offered, and the level the next one comes at. Click one to correct it. Your next buy and skills are right below, above both teams.
 
@@ -186,9 +189,9 @@ Close the window and only the tray icon is left. Hover over it to see what it's 
 
 | Tray icon | Status | What happens |
 | --- | --- | --- |
-| Blue moon | Dormant · Waiting for League | Windows wakes the app when League starts. |
-| Blue moon | Dormant · Waiting for Mayhem | League is open. Matches and challenges can still sync. |
-| Pink M | Active · ARAM Mayhem | You're in champion select or a match, and the badges, timers and keys are on. |
+| Grey and asleep | Dormant · Waiting for League | Windows wakes the app when League starts. |
+| Grey and asleep | Dormant · Waiting for Mayhem | League is open. Matches and challenges can still sync. |
+| Yellow and awake | Active · ARAM Mayhem | You're in champion select or a match, and the badges, timers and keys are on. |
 
 Asleep, it lets go of the screen capture, text recognition, overlay windows and game data. **F7** and update checks still work. From the tray menu, **Pause until next game** and **Sleep until I resume** switch it off for longer.
 
@@ -196,7 +199,7 @@ Under **Settings → Performance**, choose how often it looks for cards (Eco, Ba
 
 ## Playing on another monitor
 
-The badges, panel and timers follow the League window, wherever it is and whatever its size. **Use it as a live dashboard** under **Settings → This window** keeps the companion window open on your other monitor during the match and shows the report when it ends. The F8 panel can have a monitor of its own.
+The badges, panel and timers follow the League window, wherever it is and whatever its size. **Use it as a live dashboard** under **Settings → This window** keeps the window open on your other monitor during the match and shows the report when it ends. The F8 panel can have a monitor of its own.
 
 ## If something looks wrong
 

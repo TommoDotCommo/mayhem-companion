@@ -36,6 +36,15 @@ fn offered(meta: &Meta, c: &ScanCtl, cards: &[u32]) -> Vec<Badge> {
     badges
 }
 
+/// An average card, a strong one and a weak one, so the creatures on them all look different.
+fn mixed(data: &Data, meta: &Meta) -> [u32; 3] {
+    let c = control(data, meta, HER, 3);
+    let all = crate::engine::known_cards(meta, &data.champ(HER).unwrap(), &c.rated(), "kPrismatic", true);
+    let mut ranked: Vec<_> = offered(meta, &c, &all).into_iter().filter_map(|b| Some((b.rank?.0, b.aug_id))).collect();
+    ranked.sort();
+    [ranked.len() / 2, 4, ranked.len() - 5].map(|i| ranked[i].1)
+}
+
 fn matches(data: &Data, meta: &Meta) -> Vec<MatchRecord> {
     let mut dice = Dice(4);
     let now = crate::collection::now_ms();
@@ -187,8 +196,7 @@ fn pictures_for_the_readme() {
         log.players[0].champion = meta.champ_name(g.champion).into();
         log.save(&crate::fights::Log::file(&dir, &key, g.game_id)).unwrap();
     }
-    let card = |name: &str| meta.augs.iter().find(|a| a.1.name_en == name).unwrap_or_else(|| panic!("{name}")).0.parse().unwrap();
-    let cards: [u32; 3] = ["Giant Slayer", "Eureka", "Mad Scientist"].map(card);
+    let cards = mixed(&data, &meta);
     let shot = |name: &str, set: &dyn Fn(&mut App)| {
         if !wanted(name) {
             return;
@@ -201,7 +209,7 @@ fn pictures_for_the_readme() {
     shot("home", &|_| {});
     shot("live", &|a| playing(a, &cards));
     shot("champion", &|a| a.show_champion(HER));
-    shot("augments", &|a| a.show_augment(cards[2]));
+    shot("augments", &|a| a.show_augment(cards[1]));
     shot("report", &|a| {
         history(a, 0);
         a.report_id = Some(4_996);

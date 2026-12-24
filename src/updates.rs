@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const RELEASE: &str = "https://api.github.com/repos/TommoDotCommo/mayhem-companion/releases/latest";
-const DOWNLOAD: &str = "https://github.com/TommoDotCommo/mayhem-companion/releases/download/";
+/// What the repository, and the program in a release, may be called. Versions before 0.19 know only
+/// the first, so both keep it until hardly anybody has one of those.
+const NAMES: [&str; 2] = ["mayhem-companion", "mayhaps"];
 const CHECK: Duration = Duration::from_secs(6 * 3600);
 /// How often to look for a quiet moment while an update waits.
 const RETRY: Duration = Duration::from_secs(600);
@@ -30,6 +32,9 @@ fn newer(tag: &str) -> bool {
         return false;
     };
     version.pre.is_empty() && version > semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap()
+}
+fn ours(url: &str) -> bool {
+    NAMES.iter().any(|n| url.starts_with(&format!("https://github.com/TommoDotCommo/{n}/releases/download/")))
 }
 fn folder() -> std::path::PathBuf {
     data_dir().join("updates")
@@ -101,10 +106,10 @@ fn check(asked: bool) -> Result<String, String> {
         .as_array()
         .ok_or("Release has no assets")?
         .iter()
-        .find(|a| a["name"] == "mayhem-companion.exe")
+        .find(|a| NAMES.iter().any(|n| a["name"] == format!("{n}.exe")))
         .ok_or("Release has no Windows executable")?;
     let url = asset["browser_download_url"].as_str().ok_or("Missing download URL")?;
-    if !url.starts_with(DOWNLOAD) {
+    if !ours(url) {
         return Err("Unexpected release download URL".into());
     }
     let expected = asset["digest"]
@@ -157,14 +162,14 @@ pub fn start(shared: SharedRef) {
         }
     });
 }
-/// True once after the app has changed version. The first run ever only takes note.
-pub fn just_updated() -> bool {
+/// The version before, once after the app has changed version. The first run ever only takes note.
+pub fn just_updated() -> Option<String> {
     let (file, now) = (data_dir().join("last-version.txt"), env!("CARGO_PKG_VERSION"));
     let before = std::fs::read_to_string(&file).ok();
     if before.as_deref() != Some(now) {
         let _ = std::fs::write(file, now);
     }
-    before.is_some_and(|v| v != now)
+    before.filter(|v| v != now)
 }
 /// Nobody would notice a restart.
 fn idle(shared: &SharedRef) -> bool {
@@ -280,6 +285,9 @@ mod tests {
         assert!(!newer("v0.1.0"));
         assert!(!newer("bad"));
         assert_eq!(ps_quote("Tom's folder"), "'Tom''s folder'");
+        let from = |place: &str| ours(&format!("https://github.com/{place}/releases/download/v1.0.0/mayhaps.exe"));
+        assert!(from("TommoDotCommo/mayhem-companion") && from("TommoDotCommo/mayhaps"));
+        assert!(!from("TommoDotCommo/other") && !from("Somebody/mayhaps") && !ours("http://github.com/TommoDotCommo/mayhaps/releases/download/"));
         let dir = std::env::temp_dir().join(format!("mayhem-staged-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let stage = |version: &str, hash: String| {

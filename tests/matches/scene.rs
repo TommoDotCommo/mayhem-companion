@@ -217,9 +217,9 @@ impl Scene {
         }
     }
 
-    /// Text centred on a dark box.
+    /// Text centred on a dark box. The font stands in for the game's, so it has nothing to do with the app's own.
     fn write(&mut self, t: f64, text: &str, (cx, cy): (i32, i32), (w, h): (i32, i32), height: f32) {
-        let font = FontRef::try_from_slice(include_bytes!("../../assets/fonts/ChakraPetch-Bold.ttf")).unwrap();
+        let font = FontRef::try_from_slice(include_bytes!("ChakraPetch-Bold.ttf")).unwrap();
         let scaled = font.as_scaled(PxScale::from(height));
         let mut glyphs = vec![];
         let mut width = 0.;

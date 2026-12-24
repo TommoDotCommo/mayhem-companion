@@ -325,7 +325,7 @@ pub struct DdItemFile {
 
 pub const RARITIES: [(&str, &str, [u8; 3]); 3] = [
     ("kPrismatic", "Prismatic", [0xe3, 0xb8, 0xff]),
-    ("kGold", "Gold", [0xf5, 0xc5, 0x18]),
+    ("kGold", "Gold", [0xe8, 0xae, 0x5c]),
     ("kSilver", "Silver", [0xc3, 0xca, 0xd4]),
 ];
 

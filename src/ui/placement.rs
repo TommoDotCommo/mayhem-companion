@@ -7,8 +7,11 @@
 use crate::config::data_dir;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -50,6 +53,20 @@ pub fn own_window(title: &str) -> Option<isize> {
         let _ = EnumWindows(Some(each), LPARAM(&mut f as *mut Find as isize));
     }
     (f.found != 0).then_some(f.found)
+}
+
+/// The icon as it's drawn for each size. Given one picture, eframe would shrink it and the fur would go soft.
+pub fn set_icon(hwnd: isize) {
+    let hwnd = HWND(hwnd as _);
+    unsafe {
+        let Ok(app) = GetModuleHandleW(None) else { return };
+        for (kind, across) in [(ICON_BIG, SM_CXICON), (ICON_SMALL, SM_CXSMICON)] {
+            let size = GetSystemMetricsForDpi(across, GetDpiForWindow(hwnd));
+            if let Ok(icon) = LoadImageW(app, PCWSTR(1 as _), IMAGE_ICON, size, size, LR_DEFAULTCOLOR) {
+                SendMessageW(hwnd, WM_SETICON, WPARAM(kind as usize), LPARAM(icon.0 as isize));
+            }
+        }
+    }
 }
 
 /// Put the window back where it was last time. Windows moves it onto a monitor if that

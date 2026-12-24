@@ -791,50 +791,7 @@ impl Engine {
             let c = self.scan.lock().unwrap();
             (c.rated(), c.kit.is_some(), c.playing.clone())
         };
-        let info = meta.champs.get(&cid.to_string()).cloned().unwrap_or_default();
-        let rows = self.cfg.panel_rows;
-        let cols = RARITIES
-            .iter()
-            .map(|(key, title, rgb)| {
-                let mut list: Vec<(u32, Rating)> =
-                    known_cards(meta, detail, &ratings, key, kit).into_iter().filter_map(|id| Some((id, ratings.get(&id)?.overall))).collect();
-                list.sort_by(|a, b| b.1.delta.total_cmp(&a.1.delta).then(a.0.cmp(&b.0)));
-                let name = |id: u32| meta.augs.get(&id.to_string()).map(|a| a.name_en.clone()).unwrap_or_default();
-                PanelCol {
-                    title: title.to_string(),
-                    color: *rgb,
-                    rows: list.iter().take(rows).map(|(id, r)| (r.tier, name(*id), r.wr)).collect(),
-                    avoid: list.iter().rev().take(3).map(|(id, r)| (r.tier, name(*id))).collect(),
-                }
-            })
-            .collect();
-        let builds = detail
-            .clusters
-            .groups
-            .iter()
-            .take(2)
-            .map(|g| {
-                let core: Vec<String> = g.core.iter().map(|i| meta.item_name(i.id)).collect();
-                let next: Vec<String> = g.options.iter().take(2).map(|i| meta.item_name(i.id)).collect();
-                (g.name_en.clone(), format!("{}  →  {}", core.join(" + "), next.join(" / ")))
-            })
-            .collect();
-        let rating = champion_rating(&info, &self.cfg);
-        PanelContent {
-            lead: None,
-            title: info.name_en.clone(),
-            subtitle: format!(
-                "Mayhem {} · {} tier · {:.1}% WR · {:.0}k games{}",
-                meta.patch_prefix,
-                rating.tier.label(),
-                info.wr * 100.0,
-                info.g / 1000.0,
-                playing.map(|p| format!(" · augments for {}", p.name)).unwrap_or_default()
-            ),
-            cols,
-            builds,
-            footer: format!("{} hide · {} companion · data: arammeta.com", self.cfg.panel_hotkey, self.cfg.companion_hotkey),
-        }
+        panel(&self.cfg, meta, detail, &ratings, kit, playing.as_ref(), cid)
     }
 
     // ------------------------------------------------------------------ companion commands
@@ -1688,6 +1645,62 @@ impl Engine {
         }
         repaint();
         Ok(())
+    }
+}
+
+/// What the in-game panel says about a champion.
+pub fn panel(
+    cfg: &Config,
+    meta: &Meta,
+    detail: &ChampDetail,
+    ratings: &HashMap<u32, AugRating>,
+    kit: bool,
+    playing: Option<&Playing>,
+    cid: u32,
+) -> PanelContent {
+    let info = meta.champs.get(&cid.to_string()).cloned().unwrap_or_default();
+    let cols = RARITIES
+        .iter()
+        .map(|(key, title, rgb)| {
+            let mut list: Vec<(u32, Rating)> =
+                known_cards(meta, detail, ratings, key, kit).into_iter().filter_map(|id| Some((id, ratings.get(&id)?.overall))).collect();
+            list.sort_by(|a, b| b.1.delta.total_cmp(&a.1.delta).then(a.0.cmp(&b.0)));
+            let name = |id: u32| meta.augs.get(&id.to_string()).map(|a| a.name_en.clone()).unwrap_or_default();
+            PanelCol {
+                title: title.to_string(),
+                color: *rgb,
+                rows: list.iter().take(cfg.panel_rows).map(|(id, r)| (r.tier, name(*id), r.wr)).collect(),
+                avoid: list.iter().rev().take(3).map(|(id, r)| (r.tier, name(*id))).collect(),
+            }
+        })
+        .collect();
+    let builds = detail
+        .clusters
+        .groups
+        .iter()
+        .take(2)
+        .map(|g| {
+            let core: Vec<String> = g.core.iter().map(|i| meta.item_name(i.id)).collect();
+            let next: Vec<String> = g.options.iter().take(2).map(|i| meta.item_name(i.id)).collect();
+            (g.name_en.clone(), format!("{}  →  {}", core.join(" + "), next.join(" / ")))
+        })
+        .collect();
+    let rating = champion_rating(&info, cfg);
+    PanelContent {
+        lead: None,
+        mood: crate::face::mood(rating.delta),
+        title: info.name_en.clone(),
+        subtitle: format!(
+            "Mayhem {} · {} tier · {:.1}% WR · {:.0}k games{}",
+            meta.patch_prefix,
+            rating.tier.label(),
+            info.wr * 100.0,
+            info.g / 1000.0,
+            playing.map(|p| format!(" · augments for {}", p.name)).unwrap_or_default()
+        ),
+        cols,
+        builds,
+        footer: format!("{} hide · {} open Mayhaps · data: arammeta.com", cfg.panel_hotkey, cfg.companion_hotkey),
     }
 }
 

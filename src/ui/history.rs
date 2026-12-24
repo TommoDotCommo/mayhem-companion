@@ -556,14 +556,15 @@ fn match_row(ui: &mut Ui, images: &mut Images, r: Rect, g: &MatchRecord, meta: O
 }
 
 fn save_card(game: &MatchRecord, meta: Option<&Meta>) -> String {
-    let lines = vec![
-        format!("{} / {} / {}, {} damage", game.kills, game.deaths, game.assists, game.damage),
+    let mut lines = vec![
+        format!("{} / {} / {}, {} damage", game.kills, game.deaths, game.assists, crate::facts::thousands(game.damage)),
         format!("{}:{:02}, patch {}", game.duration_secs / 60, game.duration_secs % 60, game.patch),
-        game.augments.iter().map(|id| augment_name(meta, *id)).collect::<Vec<_>>().join(" + "),
     ];
+    // two to a line, all of them on one would be cut off
+    lines.extend(game.augments.chunks(2).map(|two| two.iter().map(|id| augment_name(meta, *id)).collect::<Vec<_>>().join(" + ")));
     let title = format!("{}  /  {}", champion_name(meta, game.champion), if game.win { "Victory" } else { "Defeat" });
 
-    crate::collection::share(&title, &lines).map(|p| format!("Saved {}", p.display())).unwrap_or_else(|e| e)
+    crate::collection::share(&title, &lines, if game.win { 1. } else { 0. }).map(|p| format!("Saved {}", p.display())).unwrap_or_else(|e| e)
 }
 /// How you pick across the selected games.
 fn draft_habits(ui: &mut Ui, games: &[MatchRecord], meta: Option<&Meta>) {

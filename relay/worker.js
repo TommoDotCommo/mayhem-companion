@@ -8,7 +8,7 @@ const BURST = 30; // messages in ten seconds
 export default {
   async fetch(request, env) {
     const room = new URL(request.url).pathname.match(/^\/room\/([0-9a-f]{32})$/)?.[1];
-    if (!room) return new Response("Mayhem Companion party relay", { status: 404 });
+    if (!room) return new Response("Mayhaps party relay", { status: 404 });
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return new Response("Expected a websocket", { status: 426 });
     return env.ROOMS.get(env.ROOMS.idFromName(room)).fetch(request);
   },

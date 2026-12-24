@@ -12,13 +12,14 @@ BEGIN
   BEGIN
     BLOCK "040904b0"
     BEGIN
-      VALUE "CompanyName", "Mayhem Companion (open source)"
-      VALUE "FileDescription", "Mayhem Companion (unofficial ARAM: Mayhem helper)"
+      VALUE "Comments", "Your ARAM: Mayhem sidekick"
+      VALUE "CompanyName", "Mayhaps (open source)"
+      VALUE "FileDescription", "Mayhaps"
       VALUE "FileVersion", "0.18.0"
       VALUE "InternalName", "mayhem-companion"
       VALUE "LegalCopyright", "MIT licence. Not endorsed by Riot Games."
       VALUE "OriginalFilename", "mayhem-companion.exe"
-      VALUE "ProductName", "Mayhem Companion"
+      VALUE "ProductName", "Mayhaps"
       VALUE "ProductVersion", "0.18.0"
     END
   END

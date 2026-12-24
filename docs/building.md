@@ -11,8 +11,6 @@ From WSL or Linux, with `rustup target add x86_64-pc-windows-gnu` and mingw-w64 
 
     cargo build --release --target x86_64-pc-windows-gnu
 
-`cargo run --locked --example make_icon` draws the app icon again. The results are checked in.
-
 ## Test
 
 Everything is tested, built and published locally. There is no CI.
@@ -33,13 +31,31 @@ They use this PC's downloaded statistics and icons with made-up matches, so open
 
 Save them as WebP in `docs/pictures`.
 
+## The art
+
+The furry m is a Blender model in `art/creature.py`. `art/make.py` renders it in every mood and makes the icons, the pictures in the app and the banner from that. The results are checked in, so you only need this to change how it looks.
+
+With Python 3.13 and the variable font file of [Bricolage Grotesque](https://fonts.google.com/specimen/Bricolage+Grotesque), which the label on the banner is set in:
+
+    pip install bpy==5.3.1 scipy pillow
+    python art/make.py --font BricolageGrotesque.ttf
+
+That takes about 10 minutes. To do only some of it, name the steps: `faces`, `letters`, `tiles` and `banner` render into `target/art`, then `app`, `icons` and `docs` put the results where they're used.
+
+- **In the app:** `faces` and `letters` in `assets`. The eyes are blank there, and `src/face.rs` paints the pupils in, so they can follow the pointer. The numbers at its top go with the ones in the two scripts.
+- **The exe and the tray:** `app.ico` and `dormant.ico` in `assets`.
+- **Titles and numbers** are in the same font as the label. `python art/font.py BricolageGrotesque.ttf` cuts it down to the one weight and the letters the app uses. It needs `fonttools`.
+- **On GitHub:** `mayhaps.webp` and `social.png` in `docs/pictures`. The second is what a link to the repository shows, once you upload it under the repository's **Settings → General → Social preview**.
+
+The tagline is in `src/face.rs`, `art/make.py`, `assets/app.rc` and `assets/app.manifest`. The other lines the label goes through in the window are in `LINES` in `src/face.rs`.
+
 ## Debug tools
 
 | | |
 | --- | --- |
 | `--demo <Champion> [round]` | a pretend champion select |
 | `--scan <Champion>` | one look at the screen, logged |
-| `--render <in.png> <out.png> <Champion> [round] [build=crit]` | draws the badges onto a screenshot |
+| `--render <in.png> <out.png> <Champion> [round] [build=crit] [panel]` | draws the badges onto a screenshot, and the F8 panel |
 | `--replay <file.rec>` | runs the real app over a recorded match, in a folder of its own and faster than real time, then lists every decision that differs in a `.txt` beside it |
 | `--balance` | logs the balance changes |
 

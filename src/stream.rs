@@ -3,6 +3,7 @@
 //! can't change anything, and has no player names.
 use crate::data::Data;
 use crate::draft;
+use crate::face::FONT;
 use crate::state::SharedRef;
 use serde_json::{json, Value};
 use std::io::{Read, Write};
@@ -12,7 +13,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const PAGE: &str = include_str!("../assets/stream.html");
-const FONT: &[u8] = include_bytes!("../assets/fonts/ChakraPetch-Bold.ttf");
 
 pub struct Server {
     pub port: u16,

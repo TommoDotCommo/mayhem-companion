@@ -46,10 +46,10 @@ impl Call {
 
     pub fn rgb(self) -> [u8; 3] {
         match self {
-            Call::Keep | Call::Take => [0x4a, 0xde, 0x80],
-            Call::Reroll => [0x5e, 0xc8, 0xfb],
-            Call::Close => [0xf5, 0xc5, 0x18],
-            Call::Skip => [0x8a, 0x90, 0x9a],
+            Call::Keep | Call::Take => crate::face::YELLOW,
+            Call::Close => [0xff, 0xe2, 0x8a],
+            Call::Reroll => [0xc6, 0xa8, 0xff],
+            Call::Skip => [0x93, 0x8a, 0xad],
         }
     }
 }

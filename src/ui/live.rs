@@ -1,5 +1,6 @@
 //! While a match is on: champion select, then the in-game board.
 use super::*;
+use crate::face::Face;
 use crate::insights::Recommendation;
 
 impl App {
@@ -130,9 +131,11 @@ impl App {
         } else {
             let lines = cards.iter().map(|b| !b.kinds.is_empty() as u8 + !b.note.is_empty() as u8).max().unwrap_or(0);
             let height = 156. + 21. * lines as f32 + if lines > 0 { 8. } else { 0. };
+            let faces = crate::overlay::faces(cards);
             split(ui, 14., &vec![1.; cards.len()], |cols| {
-                for (ui, b) in cols.iter_mut().zip(cards) {
-                    self.offer_card(ui, meta, b, height);
+                for (i, ui) in cols.iter_mut().enumerate() {
+                    let face = faces[i].filter(|_| self.cfg.badge_face).map(|f| (("offer", i), f));
+                    self.offer_card(ui, meta, &cards[i], height, face);
                 }
             });
         }
@@ -271,17 +274,26 @@ impl App {
         }
     }
 
-    /// One offered card, drawn as its in-game frame with the verdict on top.
-    fn offer_card(&mut self, ui: &mut Ui, meta: &Meta, b: &Badge, height: f32) {
+    /// One offered card, drawn as its in-game frame with the verdict on top, and beside that the creature.
+    fn offer_card(&mut self, ui: &mut Ui, meta: &Meta, b: &Badge, height: f32, face: Option<((&str, usize), Face)>) {
         let w = ui.available_width();
         let (r, resp) = ui.allocate_exact_size(vec2(w, height), Sense::click());
         let rarity = meta.augs.get(&b.aug_id.to_string()).and_then(|a| RARITIES.iter().position(|x| x.0 == a.rarity));
         let take = b.verdict.as_ref().is_some_and(|v| matches!(v.call, crate::draft::Call::Take | crate::draft::Call::Keep));
         card_frame(ui, r.shrink(1.), 14., rarity, if take || resp.hovered() { CARD_HI } else { CARD }, 2.);
+        if resp.hovered() {
+            self.mark.over(b.delta);
+        }
         let (l, right, top) = (r.left() + 18., r.right() - 18., r.top());
         if let Some(v) = &b.verdict {
             let ink = rgb(v.call.rgb());
             let word = v.call.label();
+            let mut l = l;
+            if let Some((name, face)) = face {
+                let face = self.mark.picture(ui.ctx(), name, Rect::from_min_size(pos2(l, top + 14.), vec2(56., 56.)), face);
+                ui.painter().add(face);
+                l += 68.;
+            }
             text_at(ui, pos2(l, top + 30.), Align2::LEFT_CENTER, &(word[..1].to_string() + &word[1..].to_lowercase()), heavy(24.), ink);
             confidence(ui, pos2(right, top + 38.), v.sure, ink);
             clipped_text(ui, pos2(l, top + 47.), &v.why.replace(" · ", ", "), reg(13.5), TEXT, right - l);
@@ -608,6 +620,9 @@ impl App {
         }
         let info = meta.champs.get(&cid.to_string()).cloned().unwrap_or_default();
         let rating = champion_rating(&info, &self.cfg);
+        if resp.hovered() {
+            self.mark.over(rating.delta);
+        }
         let y = rect.center().y;
         let art = Rect::from_center_size(pos2(rect.left() + 22., y), vec2(h - 10., h - 10.));
         let tex = self.tex(ui.ctx(), &info.image);

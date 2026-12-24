@@ -1,9 +1,12 @@
 //! Look and feel + the shared controls of the companion window.
 //!
-//! Colour carries one meaning each: ACCENT = clickable or selected, GOOD/BAD = better or worse,
-//! tier and rarity colours only on tiers and rarities. Pink is the logo and S+.
+//! Everything is one of the logo's two colours: its purple, nearly black, behind it all, and its yellow
+//! on what matters. Colour carries one meaning each: ACCENT = clickable, selected or the card to take,
+//! GOOD/BAD = better or worse, tier and rarity colours only on tiers and rarities. Bright purple is the
+//! creature's own. The overlay and the page for OBS have the same colours.
 //! Augments always sit in the game's cut-corner card frame; nothing else has cut corners.
-//! What moves does so because of something you did: a page opening, a choice changing.
+//! What moves does so because of something you did: a page opening, a choice changing. Only the sticker
+//! under the name changes by itself.
 
 use crate::model::{Tier, RARITIES};
 use egui::{
@@ -11,20 +14,20 @@ use egui::{
     Response, RichText, Rounding, Sense, Shape, Stroke, TextStyle, Ui, UiBuilder, Vec2,
 };
 
-pub const BG: Color32 = Color32::from_rgb(0x09, 0x0d, 0x19);
-pub const PANEL: Color32 = Color32::from_rgb(0x0e, 0x14, 0x24);
-pub const CARD: Color32 = Color32::from_rgb(0x13, 0x1b, 0x2e);
-pub const CARD_HI: Color32 = Color32::from_rgb(0x22, 0x2e, 0x49);
-pub const BORDER: Color32 = Color32::from_rgb(0x26, 0x30, 0x4a);
-pub const TEXT: Color32 = Color32::from_rgb(0xf4, 0xf6, 0xff);
-pub const DIM: Color32 = Color32::from_rgb(0xaf, 0xbd, 0xd7);
-pub const FAINT: Color32 = Color32::from_rgb(0x86, 0x96, 0xb7);
-pub const ACCENT: Color32 = Color32::from_rgb(0x5e, 0xe7, 0xfb);
+pub const BG: Color32 = Color32::from_rgb(0x0d, 0x09, 0x19);
+pub const PANEL: Color32 = Color32::from_rgb(0x14, 0x0f, 0x24);
+pub const CARD: Color32 = Color32::from_rgb(0x1b, 0x15, 0x30);
+pub const CARD_HI: Color32 = Color32::from_rgb(0x32, 0x27, 0x4f);
+pub const BORDER: Color32 = Color32::from_rgb(0x35, 0x2c, 0x4e);
+pub const TEXT: Color32 = Color32::from_rgb(0xf7, 0xf4, 0xff);
+pub const DIM: Color32 = Color32::from_rgb(0xc0, 0xb7, 0xd8);
+pub const FAINT: Color32 = Color32::from_rgb(0x9a, 0x90, 0xb8);
+pub const ACCENT: Color32 = Color32::from_rgb(0xff, 0xc8, 0x14);
 pub const GOOD: Color32 = Color32::from_rgb(0x54, 0xe8, 0xb6);
 pub const BAD: Color32 = Color32::from_rgb(0xff, 0x80, 0x94);
 pub const WARN: Color32 = Color32::from_rgb(0xfb, 0x92, 0x3c);
 /// Sunken: text fields, tracks and segmented controls.
-pub const FIELD: Color32 = Color32::from_rgb(0x06, 0x09, 0x13);
+pub const FIELD: Color32 = Color32::from_rgb(0x09, 0x06, 0x13);
 /// Every control on a toolbar is this tall, so rows line up.
 pub const CONTROL: f32 = 32.0;
 
@@ -62,8 +65,7 @@ pub fn setup(ctx: &egui::Context) {
     let has_sb = add("segoe_sb", "seguisb.ttf");
     let has_b = add("segoe_b", "segoeuib.ttf");
     let has_sym = add("segoe_sym", "seguisym.ttf");
-    // Chakra Petch (OFL, assets/fonts): its clipped corners match the cards.
-    fonts.font_data.insert("display".into(), FontData::from_static(include_bytes!("../../assets/fonts/ChakraPetch-Bold.ttf")));
+    fonts.font_data.insert("display".into(), FontData::from_static(crate::face::FONT));
     let base = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
     let family = |first: Option<&str>| {
         let mut v: Vec<String> = first.into_iter().map(String::from).collect();
@@ -120,7 +122,7 @@ pub fn setup(ctx: &egui::Context) {
         v.faint_bg_color = CARD;
         v.override_text_color = Some(TEXT);
         v.hyperlink_color = ACCENT;
-        v.selection.bg_fill = Color32::from_rgb(44, 65, 101);
+        v.selection.bg_fill = Color32::from_rgb(0x4e, 0x3a, 0x82);
         v.selection.stroke = Stroke::new(1.0_f32, ACCENT);
         v.window_rounding = Rounding::same(10.0);
         v.window_stroke = Stroke::new(1.0_f32, BORDER);
@@ -134,8 +136,8 @@ pub fn setup(ctx: &egui::Context) {
         v.widgets.active.fg_stroke = Stroke::new(2.0_f32, ACCENT);
         v.widgets.inactive.weak_bg_fill = CARD_HI;
         v.widgets.inactive.bg_fill = CARD_HI;
-        v.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x30, 0x42, 0x66);
-        v.widgets.hovered.bg_fill = Color32::from_rgb(0x30, 0x42, 0x66);
+        v.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x45, 0x36, 0x6c);
+        v.widgets.hovered.bg_fill = Color32::from_rgb(0x45, 0x36, 0x6c);
         v.widgets.active.weak_bg_fill = ACCENT.linear_multiply(0.5);
     });
 }
