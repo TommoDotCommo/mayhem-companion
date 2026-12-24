@@ -3,8 +3,8 @@
 2 ICON "dormant.ico"
 1 24 "app.manifest"
 1 VERSIONINFO
-FILEVERSION 0,19,0,0
-PRODUCTVERSION 0,19,0,0
+FILEVERSION 0,20,0,0
+PRODUCTVERSION 0,20,0,0
 FILEOS VOS_NT_WINDOWS32
 FILETYPE VFT_APP
 BEGIN
@@ -15,12 +15,12 @@ BEGIN
       VALUE "Comments", "Your ARAM: Mayhem sidekick"
       VALUE "CompanyName", "Mayhaps (open source)"
       VALUE "FileDescription", "Mayhaps"
-      VALUE "FileVersion", "0.19.0"
+      VALUE "FileVersion", "0.20.0"
       VALUE "InternalName", "mayhem-companion"
       VALUE "LegalCopyright", "MIT licence. Not endorsed by Riot Games."
       VALUE "OriginalFilename", "mayhem-companion.exe"
       VALUE "ProductName", "Mayhaps"
-      VALUE "ProductVersion", "0.19.0"
+      VALUE "ProductVersion", "0.20.0"
     END
   END
   BLOCK "VarFileInfo"
