@@ -1,6 +1,6 @@
 [package]
 name = "mayhem-companion"
-version = "0.18.0"
+version = "0.19.0"
 edition = "2021"
 description = "Mayhaps, an unofficial ARAM: Mayhem companion app for League of Legends: live augment tiers on the pick cards, heal relic timers, champ select helper, build browser"
 license = "MIT"
