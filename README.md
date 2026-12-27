@@ -11,7 +11,7 @@ A companion app for **ARAM: Mayhem** in League of Legends. When your augment car
 **[Download the latest version](https://github.com/TommoDotCommo/mayhem-companion/releases/latest)** for Windows. It's one 13 MB file with nothing to install. Mayhaps used to be called Mayhem Companion, and the file still is.
 
 1. Put `mayhem-companion.exe` in a folder of its own and run it.
-2. In League, set the window mode to **Borderless** or **Windowed**. Nothing can draw over Fullscreen.
+2. The first start checks that everything works. League has to be in **Borderless** or **Windowed** mode, because nothing can draw over Fullscreen.
 3. Play. The app wakes up for champion select and goes back to sleep after the match.
 
 Windows may warn you about it, because the app isn't code-signed yet. [What to do about that](docs/guide.md#if-windows-warns-you).
