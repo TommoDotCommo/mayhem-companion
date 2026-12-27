@@ -162,14 +162,28 @@ pub fn start(shared: SharedRef) {
         }
     });
 }
-/// The version before, once after the app has changed version. The first run ever only takes note.
-pub fn just_updated() -> Option<String> {
-    let (file, now) = (data_dir().join("last-version.txt"), env!("CARGO_PKG_VERSION"));
+/// Whether the window has been open before, and with this version.
+#[derive(Debug, PartialEq)]
+pub enum Opened {
+    First,
+    /// From this version.
+    Updated(String),
+    Again,
+}
+pub fn opened() -> Opened {
+    opened_in(&data_dir())
+}
+fn opened_in(dir: &std::path::Path) -> Opened {
+    let (file, now) = (dir.join("last-version.txt"), env!("CARGO_PKG_VERSION"));
     let before = std::fs::read_to_string(&file).ok();
     if before.as_deref() != Some(now) {
         let _ = std::fs::write(file, now);
     }
-    before.filter(|v| v != now)
+    match before {
+        None => Opened::First,
+        Some(v) if v == now => Opened::Again,
+        Some(v) => Opened::Updated(v),
+    }
 }
 /// Nobody would notice a restart.
 fn idle(shared: &SharedRef) -> bool {
@@ -278,6 +292,18 @@ pub fn install_pending(background: bool, asked: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn it_knows_the_first_time_and_an_update() {
+        let dir = std::env::temp_dir().join(format!("mayhem-opened-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(opened_in(&dir), Opened::First);
+        assert_eq!(opened_in(&dir), Opened::Again);
+        std::fs::write(dir.join("last-version.txt"), "0.14.0").unwrap();
+        assert_eq!(opened_in(&dir), Opened::Updated("0.14.0".into()));
+        assert_eq!(opened_in(&dir), Opened::Again);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn release_order_and_quoting() {
         assert!(newer("v99.0.0"));

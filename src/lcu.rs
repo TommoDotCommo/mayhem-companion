@@ -85,9 +85,14 @@ pub fn spawn(league_dir: String, tx: Sender<crate::engine::Msg>) {
     std::thread::Builder::new()
         .name("lcu".into())
         .spawn(move || {
+            let mut league_dir = league_dir;
             loop {
                 let Some(lcu) = Lcu::from_lockfile(&league_dir) else {
                     wait_for_client(&league_dir);
+                    if !crate::setup::is_league(&league_dir) {
+                        // installed or pointed out since
+                        league_dir = crate::config::Config::load().league_dir;
+                    }
                     continue;
                 };
                 let mut connected = false;

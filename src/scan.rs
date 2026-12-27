@@ -237,6 +237,14 @@ fn fingerprint(pixels: &[u8]) -> u64 {
 
 // ------------------------------------------------------------------ OCR
 
+/// Text recognition needs this once on every thread.
+fn winrt() {
+    thread_local! {
+        static INITIALIZED: () = unsafe { let _ = RoInitialize(RO_INIT_MULTITHREADED); };
+    }
+    INITIALIZED.with(|_| ());
+}
+
 fn recognizer(tags: &[&str]) -> Option<OcrEngine> {
     tags.iter().find_map(|tag| OcrEngine::TryCreateFromLanguage(&Language::CreateLanguage(&HSTRING::from(*tag)).ok()?).ok())
 }
@@ -255,6 +263,19 @@ fn missing(lang: Option<&Lang>) -> Option<String> {
     })
 }
 
+/// What the cards will be read in, or what's in the way. `league` is the client's own language.
+pub fn reads(cfg: &Config, league: &str) -> Result<String, String> {
+    winrt();
+    let lang = crate::lang::pick(&cfg.card_language, league);
+    if let Some(problem) = missing(lang) {
+        return Err(problem);
+    }
+    if lang.is_none() && recognizer(&[&cfg.ocr_language]).is_none() {
+        return Err("Windows can't read English yet, so cards may not be recognised. In Windows, open Settings, Time and language, Language and region, and add English (United States).".into());
+    }
+    Ok(lang.map_or("English", |l| l.name).into())
+}
+
 pub struct Reader {
     engine: OcrEngine,
     capture: crate::capture::Grabber,
@@ -270,10 +291,7 @@ impl Reader {
 
     /// `lang` = what the cards are written in, `language` = the usual one (English).
     fn at(language: &str, lang: Option<&Lang>, view: View) -> Result<Reader, String> {
-        thread_local! {
-            static INITIALIZED: () = unsafe { let _ = RoInitialize(RO_INIT_MULTITHREADED); };
-        }
-        INITIALIZED.with(|_| ());
+        winrt();
         let engine = recognizer(lang.map_or(&[], |l| l.ocr))
             .or_else(|| recognizer(&[language]))
             .map_or_else(OcrEngine::TryCreateFromUserProfileLanguages, Ok)

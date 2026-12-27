@@ -431,6 +431,29 @@ pub struct Rating {
     pub games: f64,
 }
 
+/// A champion with fewer games than this could be anything. The statistics leave them out of what moved, too.
+const FEW: f64 = 500.;
+
+/// How good a champion is, by `champion_rating`.
+#[derive(Clone, Copy, Debug)]
+pub struct ChampRating(pub Rating);
+impl std::ops::Deref for ChampRating {
+    type Target = Rating;
+    fn deref(&self) -> &Rating {
+        &self.0
+    }
+}
+impl ChampRating {
+    /// None while there are too few games to say, as in the first hours of a patch.
+    pub fn tier(&self) -> Option<Tier> {
+        (self.0.games >= FEW).then_some(self.0.tier)
+    }
+    /// What the creature makes of it, if anything.
+    pub fn mood(&self) -> f64 {
+        self.tier().map_or(f64::NAN, |_| self.0.mood())
+    }
+}
+
 impl Rating {
     /// What the creature makes of it.
     pub fn mood(&self) -> f64 {
@@ -531,10 +554,10 @@ pub fn global_aug_rating(a: &AugInfo, cfg: &Config) -> Rating {
     Rating { tier: Tier::from_delta(delta, &cfg.tier_cutoffs), wr: 0.5 + delta, delta, games: a.g }
 }
 
-pub fn champion_rating(c: &ChampInfo, cfg: &Config) -> Rating {
+pub fn champion_rating(c: &ChampInfo, cfg: &Config) -> ChampRating {
     let k = cfg.champion_smoothing_games;
     let delta = (c.wr - 0.5) * c.g / (c.g + k);
-    Rating { tier: Tier::from_delta(delta, &cfg.champion_tier_cutoffs), wr: 0.5 + delta, delta, games: c.g }
+    ChampRating(Rating { tier: Tier::from_delta(delta, &cfg.champion_tier_cutoffs), wr: 0.5 + delta, delta, games: c.g })
 }
 
 // ------------------------------------------------------------------ build detection
@@ -617,6 +640,17 @@ mod tests {
         assert_eq!(pick_spell_slots((14, 4), &[4, 32]), Some((32, 4)));
         assert_eq!(pick_spell_slots((4, 14), &[4, 32]), Some((4, 32)));
         assert_eq!(pick_spell_slots((3, 14), &[4, 32]), Some((4, 32)));
+    }
+
+    #[test]
+    fn a_champion_needs_some_games_for_a_letter() {
+        let cfg = Config::default();
+        let rated = |g: f64| champion_rating(&ChampInfo { wr: 0.7, g, ..Default::default() }, &cfg);
+        assert_eq!(rated(12.).tier(), None);
+        assert!(rated(12.).mood().is_nan());
+        assert_eq!(rated(499.).tier(), None);
+        assert_eq!(rated(50_000.).tier(), Some(Tier::SPlus));
+        assert!(rated(50_000.).mood() > 0.9);
     }
 
     #[test]

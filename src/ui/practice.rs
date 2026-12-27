@@ -4,6 +4,9 @@ use crate::draft::{self, Dice, Question};
 use crate::face::reacts;
 use crate::history::{self, Group};
 
+/// How many answers stay on the page.
+const LATELY: usize = 10;
+
 #[derive(Default)]
 pub(super) struct Practice {
     pub(super) question: Option<Question>,
@@ -16,7 +19,19 @@ pub(super) struct Practice {
     /// Right answers in a row.
     streak: usize,
     total: usize,
+    /// The best card of each offer lately and whether it was chosen, the oldest first.
+    lately: std::collections::VecDeque<(u32, bool)>,
     pub(super) dice: Option<Dice>,
+}
+
+#[cfg(test)]
+impl Practice {
+    pub(super) fn answered(&mut self, all: &[(u32, bool)]) {
+        self.lately = all.iter().copied().collect();
+        self.total = all.len();
+        self.right = all.iter().filter(|a| a.1).count();
+        self.streak = all.iter().rev().take_while(|a| a.1).count();
+    }
 }
 
 impl App {
@@ -98,21 +113,11 @@ impl App {
                 let source = if q.took.is_some() { "This offer is from one of your games." } else { "A made-up offer with this patch's numbers." };
                 ui.colored_label(DIM, source);
             });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let p = &self.practice;
-                if p.total > 0 {
-                    ui.vertical(|ui| {
-                        ui.with_layout(Layout::top_down(Align::Max), |ui| {
-                            ui.label(RichText::new(format!("{} of {} right", p.right, p.total)).font(heavy(22.)));
-                            if p.streak > 1 {
-                                ui.label(RichText::new(format!("{} in a row", p.streak)).font(semi(14.)).color(GOOD));
-                            }
-                        });
-                    });
-                }
-            });
         });
         ui.add_space(14.);
+        // the cards are as high as the page leaves room for, with the creature under them
+        let high = (ui.ctx().screen_rect().bottom() - ui.cursor().top() - 206.).clamp(286., 420.);
+        let k = (high / 286.).min(1.3);
         let best = q.best();
         // 1, 2 and 3 pick a card; Enter goes on
         let key = ui.input(|i| {
@@ -131,7 +136,7 @@ impl App {
                     ui.label(format!("Augment #{id}"));
                     continue;
                 };
-                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 286.), Sense::click());
+                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), high), Sense::click());
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, answer.is_none(), &info.name_en));
                 let right = answer.is_some() && *id == best;
                 let wrong = answer == Some(*id) && !right;
@@ -146,7 +151,7 @@ impl App {
                 let (edge, line) = frame_shapes(r.shrink(1.5), 18., rarity.filter(|_| !faded), back, if right { 4. } else { 2. });
                 ui.painter().add(edge);
                 let inner = r.shrink2(vec2(20., 22.));
-                let art = Rect::from_center_size(pos2(r.center().x, inner.top() + 38.), vec2(76., 76.));
+                let art = Rect::from_center_size(pos2(r.center().x, inner.top() + 38. * k), egui::Vec2::splat(76. * k));
                 if right {
                     ui.painter().add(rays(art.center(), &cut_corners(r.shrink(1.5), 18.), rgb(crate::face::LIGHT), turning(ui.ctx(), 1.)));
                 }
@@ -165,17 +170,18 @@ impl App {
                     ui.painter().galley(pos2(r.center().x, y), galley, color);
                     y + h
                 };
-                let y = center(ui, art.bottom() + 9., info.name_en.clone(), heavy(20.), ink, 2);
-                let rows = ((r.bottom() - 46. - y - 6.) / 17.).max(1.) as usize; // the answer goes underneath
-                center(ui, y + 6., clean_desc(&info.desc_en), reg(13.), small, rows);
+                let y = center(ui, art.bottom() + 9. * k, info.name_en.clone(), heavy(20. * k), ink, 2);
+                let words = 13. * k.min(1.12);
+                let rows = ((r.bottom() - 46. * k - y - 6.) / (words * 1.31)).max(1.) as usize; // the answer goes underneath
+                center(ui, y + 6., clean_desc(&info.desc_en), reg(words), small, rows);
                 if answer.is_some() {
                     let color = if right { INK } else if wrong { BAD } else { DIM };
                     let took = if q.took == Some(*id) { ", you took it" } else { "" };
-                    center(ui, r.bottom() - 40., format!("{} of {of}{took}", ordinal(*rank)), semi(15.), color, 1);
+                    center(ui, r.bottom() - 40. * k, format!("{} of {of}{took}", ordinal(*rank)), semi(15. * k), color, 1);
                     // their letters come down one after the other
                     if let Some(tier) = tier {
-                        let (middle, from) = (r.right_top() + vec2(-46., 44.), 0.08 + 0.12 * i as f32);
-                        ui.painter().add(art::landing(art::rank(ui.ctx(), middle, *tier, 58.), middle, done(age, from, from + 0.18)));
+                        let (middle, from) = (r.right_top() + vec2(-46., 44.) * k, 0.08 + 0.12 * i as f32);
+                        ui.painter().add(art::landing(art::rank(ui.ctx(), middle, *tier, 58. * k), middle, done(age, from, from + 0.18)));
                     }
                 } else if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     chosen = Some(*id);
@@ -187,6 +193,10 @@ impl App {
             self.practice.total += 1;
             self.practice.right += usize::from(id == best);
             self.practice.streak = if id == best { self.practice.streak + 1 } else { 0 };
+            self.practice.lately.push_back((best, id == best));
+            if self.practice.lately.len() > LATELY {
+                self.practice.lately.pop_front();
+            }
         }
         let place = |id: u32| q.cards.iter().find(|c| c.0 == id).map_or(0, |c| c.1 .0);
         // the creature has seen it: three in a row set it on fire
@@ -198,14 +208,15 @@ impl App {
         self.mark.about(mood);
         let room = ui.ctx().screen_rect().bottom() - ui.cursor().top() - 26.;
         let side = (room * 0.7).clamp(58., 118.);
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), side * 1.38), Sense::hover());
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), (side * 1.38).max(96.)), Sense::hover());
         let up = if answer == Some(best) && pace(ui.ctx(), 1.) > 0. { reacts(mood, age as f64).1 } else { 0. };
         let stands = Rect::from_min_size(pos2(r.left() + side * 0.2, r.bottom() - side * (1. + up as f32)), vec2(side, side));
         if answer.is_some() {
             shine(ui.ctx(), burst(stands.center(), side * 4., mark::light(mood).gamma_multiply(done(age, 0., 0.3)), turning(ui.ctx(), mood)));
         }
         self.mark.place(ui, "practice", stands);
-        let mut says = ui.new_child(egui::UiBuilder::new().max_rect(r.with_min_x(stands.right() + side * 0.35)).layout(Layout::left_to_right(Align::Center)));
+        let score = self.score(ui, meta, r);
+        let mut says = ui.new_child(egui::UiBuilder::new().max_rect(r.with_min_x(stands.right() + side * 0.35).with_max_x(score - 20.)).layout(Layout::left_to_right(Align::Center)));
         let ui = &mut says;
         let Some(a) = answer else {
             ui.add(egui::Label::new(RichText::new("Click a card or press 1, 2 or 3. Your pairs can still make another card the better pick in a real game.").color(DIM)).wrap());
@@ -227,5 +238,47 @@ impl App {
                 self.practice.question = None;
             }
         });
+    }
+
+    /// The last answers on the right of `r`, with a place for each one to come. Returns where they start.
+    fn score(&mut self, ui: &mut Ui, meta: &Meta, r: Rect) -> f32 {
+        const GAP: f32 = 6.;
+        let across = LATELY / 2;
+        let side = ((r.height() - 34.) / 2. - GAP).clamp(24., 46.);
+        let all = Rect::from_min_size(
+            pos2(r.right() - (side + GAP) * across as f32 + GAP, r.bottom() - (side + GAP) * 2.),
+            vec2((side + GAP) * across as f32 - GAP, side * 2. + GAP),
+        );
+        let p = &self.practice;
+        let head = if p.total == 0 { "Your score".into() } else { format!("{} of {} right", p.right, p.total) };
+        let right = text_at(ui, all.left_top() - vec2(0., 7.), Align2::LEFT_BOTTOM, &head, heavy(17.), TEXT).right();
+        if p.streak > 1 && right + 60. < all.right() {
+            text_at(ui, pos2(all.right(), all.top() - 8.), Align2::RIGHT_BOTTOM, &format!("{} in a row", p.streak), semi(13.), GOOD);
+        }
+        for i in 0..LATELY {
+            let at = Rect::from_min_size(all.min + vec2((i % across) as f32, (i / across) as f32) * (side + GAP), egui::Vec2::splat(side));
+            let Some(&(id, right)) = self.practice.lately.get(i) else {
+                ui.painter().rect_filled(at, INNER, CARD);
+                continue;
+            };
+            // the newest one lands
+            let grown = if i + 1 == self.practice.lately.len() { done(age_of(ui.ctx(), "score", self.practice.total), 0.1, 0.26) } else { 1. };
+            if grown < 1. {
+                ui.ctx().request_repaint();
+            }
+            let at = Rect::from_center_size(at.center(), at.size() * grown);
+            let ink = if right { GOOD } else { BAD };
+            ui.painter().rect_filled(at, INNER, ink);
+            if grown == 1. {
+                let tex = self.tex(ui.ctx(), &meta.aug_icon(id).unwrap_or_default());
+                paint_icon(ui, at.shrink(3.), None, 4.);
+                if tex.is_some() {
+                    paint_icon(ui, at.shrink(3.), tex, 4.);
+                }
+                let tip = format!("{}: {}", if right { "Right" } else { "Missed" }, crate::combos::name(meta, id));
+                ui.interact(at, ui.id().with(("score", i)), Sense::hover()).on_hover_text(tip);
+            }
+        }
+        all.left()
     }
 }

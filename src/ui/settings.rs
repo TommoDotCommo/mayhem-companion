@@ -13,7 +13,7 @@ const PAGES: [(&str, &str); 10] = [
     ("Performance", "\u{ec4a}"),
     ("Updates and data", "\u{e895}"),
     ("Troubleshooting", "\u{e90f}"),
-    ("This window", "\u{e737}"),
+    ("Start and window", "\u{e737}"),
 ];
 const ORDER: [usize; 10] = [WINDOW, 0, 1, 2, 3, 4, 5, 6, 7, 8];
 
@@ -23,7 +23,8 @@ pub(super) const UPDATES: usize = 7;
 pub(super) const WINDOW: usize = 9;
 
 /// What can be searched for: the setting's name, other words for it, and its page.
-pub(super) const FIND: [(&str, &str, usize); 46] = [
+pub(super) const FIND: [(&str, &str, usize); 47] = [
+    ("Start with Windows", "autostart launch boot login tray", WINDOW),
     ("Open when champion select starts", "launch start popup", WINDOW),
     ("Keep this window open during matches", "close hide", WINDOW),
     ("Use it as a live dashboard", "second monitor screen", WINDOW),
@@ -110,7 +111,7 @@ fn mark(ui: &Ui, label: &str, r: Rect) {
 }
 
 /// A switch with its label and, below, what it does.
-fn toggle(ui: &mut Ui, label: &str, hint: &str, value: &mut bool) -> bool {
+pub(super) fn toggle(ui: &mut Ui, label: &str, hint: &str, value: &mut bool) -> bool {
     let w = ui.available_width();
     let note = (!hint.is_empty()).then(|| ui.painter().layout(hint.to_string(), reg(13.), DIM, w - 100.));
     let h = 44. + note.as_ref().map_or(0., |n| n.size().y + 4.);
@@ -155,7 +156,7 @@ fn size_slider(value: &mut f32, range: std::ops::RangeInclusive<f32>) -> egui::S
         .custom_parser(|s| s.trim().trim_end_matches('%').parse::<f64>().ok().map(|v| v / 100.))
 }
 
-fn hint(ui: &mut Ui, text: &str) {
+pub(super) fn hint(ui: &mut Ui, text: &str) {
     ui.add(egui::Label::new(RichText::new(text).font(reg(13.)).color(DIM)).wrap());
 }
 
@@ -270,6 +271,7 @@ impl App {
     }
 
     fn set_window(&mut self, ui: &mut Ui) -> bool {
+        self.starts_with_windows(ui);
         let c = &mut self.cfg;
         let mut changed = toggle(ui, "Open when champion select starts", "", &mut c.open_companion_in_champ_select);
         let mut keep = !c.close_companion_in_game;
@@ -505,7 +507,7 @@ impl App {
         changed |= toggle(ui, "Use Eco on battery", "", &mut c.battery_saver);
         changed |= toggle(ui, "Free unused memory after games", "", &mut c.trim_on_idle);
         changed |= toggle(ui, "Check for updates while asleep", "", &mut c.idle_updates);
-        hint(ui, "Sleep, pause and start with Windows are in the tray icon's menu.");
+        hint(ui, "Sleep and pause are in the tray icon's menu.");
         changed
     }
 
@@ -525,8 +527,8 @@ impl App {
             if button(ui, "Check for app updates").clicked() {
                 let _ = self.tx.send(Msg::Ui(UiCmd::CheckUpdates));
             }
-            if button(ui, "What's new").on_hover_text("Opens this version's notes on GitHub").clicked() {
-                ui.ctx().open_url(egui::OpenUrl::new_tab(concat!("https://github.com/TommoDotCommo/mayhem-companion/releases/tag/v", env!("CARGO_PKG_VERSION"))));
+            if button(ui, "What's new").clicked() {
+                self.show_news();
             }
             if button(ui, "Refresh statistics now").clicked() {
                 self.refresh_statistics();
@@ -552,8 +554,11 @@ impl App {
         };
         hint(ui, "If badges don't show up on your cards, go through these.");
         let step = self.lab.wizard;
-        let steps = ["League", "Reading cards", "Alignment"];
+        let steps = ["Checks", "Reading cards", "Alignment"];
         segmented(ui, &mut self.lab.wizard, &[(0, steps[0]), (1, steps[1]), (2, steps[2])]);
+        if step == 0 {
+            self.checks(ui);
+        }
         card(ui, |ui| {
             ui.set_width(ui.available_width());
             match step {
@@ -563,7 +568,7 @@ impl App {
                 }
                 0 => {
                     ui.colored_label(WARN, "League isn't connected.");
-                    ui.label("Open the League client. If this doesn't change, check league_dir in config.json.");
+                    ui.label("Open the League client.");
                 }
                 1 => {
                     ui.label(if !self.cfg.scan_cards {
@@ -808,7 +813,7 @@ fn layout_editor(ui: &mut Ui, cfg: &mut Config) -> bool {
 }
 
 /// A badge as the overlay draws it with these settings, above a card of which only the top shows.
-fn sample(ui: &mut Ui, c: &Config, drawn: &mut Option<(String, Option<egui::TextureHandle>)>) {
+pub(super) fn sample(ui: &mut Ui, c: &Config, drawn: &mut Option<(String, Option<egui::TextureHandle>)>) {
     /// From one card to the next.
     const PITCH: f32 = 290.;
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 272.), Sense::hover());

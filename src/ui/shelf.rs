@@ -59,6 +59,14 @@ pub(super) fn shelf(ui: &mut Ui, tier: Tier, count: usize, add: impl FnOnce(&mut
     });
 }
 
+/// The ones there's no letter for yet.
+pub(super) fn unsure(ui: &mut Ui, count: usize, add: impl FnOnce(&mut Ui)) {
+    let sign = Sign { id: egui::Id::new("unsure"), name: "Dunno", count: count.to_string(), mood: 0.5, line: FAINT, ink: BORDER };
+    put(ui, sign, add, |ui, middle, slab| {
+        text_at(ui, middle, Align2::CENTER_CENTER, UNSURE, heavy(slab.letter), DIM);
+    });
+}
+
 /// What the figures for a rarity are made of, see `solid`, and the slab behind them.
 const METALS: [[u32; 4]; 3] = [[0xffe0f6, 0xd08cff, 0x7434c8, 0xa945d8], [0xffeeb0, 0xffb52e, 0xa05c08, 0xb06c14], [0xffffff, 0xb4c0d4, 0x5c6a86, 0x66748f]];
 

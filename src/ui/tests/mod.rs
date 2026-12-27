@@ -5,6 +5,7 @@
 //! `MAYHEM_PICTURES=<folder>` also saves every page as a picture, and what the clicker found
 //! wrong. `MAYHEM_ONLY=<text>` keeps to pages with that in their name.
 use super::*;
+use crate::setup::{Found, WindowMode};
 use crate::advisor::Offer;
 use crate::board::{Board, Call, Row};
 use crate::config::{data_dir, OTHER_DIR};
@@ -290,12 +291,27 @@ fn search(app: &mut App, text: &str) {
     app.shell.finder = Some(finder);
 }
 
+fn first_steps(app: &mut App, window: Option<WindowMode>, good: bool) {
+    app.cfg.first_steps = true;
+    checked(app, window, good);
+}
+fn checked(app: &mut App, window: Option<WindowMode>, good: bool) {
+    let reads = if good { Ok("English".into()) } else { Err("Windows can't read Korean yet, so cards aren't recognised. In Windows, open Settings, Time and language, Language and region, and add Korean. Then start a new match.".into()) };
+    app.checks.set(Found { league: good.then(|| r"C:\Riot Games\League of Legends".into()), window, reads: Some(reads) });
+}
+
 fn scenes() -> Vec<Scene> {
     let s = |name, who, set| Scene { name, who, loaded: true, set };
     let bare = |name, set| Scene { name, who: FIRST, loaded: false, set };
     vec![
         s("home", USUAL, |_| {}),
         s("home with nothing", 'e', |_| {}),
+        s("first steps", 'e', |a| first_steps(a, Some(WindowMode::Borderless), true)),
+        s("first steps, to fix", 'e', |a| first_steps(a, Some(WindowMode::Fullscreen), false)),
+        s("first steps, before a match", USUAL, |a| first_steps(a, None, true)),
+        s("first steps, checking", 'e', |a| a.cfg.first_steps = true),
+        s("news", USUAL, |a| a.show_news()),
+        s("news, a small update", USUAL, |a| a.updated_from("0.20.0")),
         s("home after one match", FIRST, |a| a.shared.write().unwrap().client = Client::Connected),
         s("home with odd matches", ODD, |a| {
             let mut s = a.shared.write().unwrap();
@@ -378,6 +394,13 @@ fn scenes() -> Vec<Scene> {
             history(a, 2);
             a.history_records[0].offers.clear();
         }),
+        s("practice, some answers", USUAL, |a| {
+            history(a, 2);
+            a.practice.answered(&[(1048, true), (4_020, false), (1077, true), (1047, true), (1029, true)]);
+        }),
+        s("champions, one hardly played", USUAL, |a| (a.tab, a.search, a.sort) = (Tab::Champions, "fi".into(), ChampSort::Name)),
+        s("champions, by tier with one hardly played", USUAL, |a| (a.tab, a.search) = (Tab::Champions, "fi".into())),
+        s("champions table", USUAL, |a| (a.tab, a.cfg.champion_table) = (Tab::Champions, true)),
         s("goals", USUAL, |a| a.tab = Tab::Challenges),
         s("goals, none", FIRST, |a| a.tab = Tab::Challenges),
         s("goals, all done", ODD, |a| a.tab = Tab::Challenges),
@@ -436,6 +459,7 @@ fn scenes() -> Vec<Scene> {
             settings(a, 7);
         }),
         s("settings 8", USUAL, |a| {
+            checked(a, Some(WindowMode::Borderless), true);
             a.shared.write().unwrap().scan_health.missing = "Cards are read with English text recognition, which misses some titles. In Windows, open Settings, Time and language, Language and region, and add German for better results.".into();
             settings(a, 8);
         }),
@@ -629,6 +653,39 @@ fn everything_the_sticker_says_fits() {
     }
 }
 
+/// The first steps go away for good, and the last match comes back.
+#[test]
+fn done_with_the_first_steps() {
+    home();
+    let mut w = Window::new(USUAL, true, SIZES[1]);
+    first_steps(&mut w.app, Some(WindowMode::Borderless), true);
+    w.settle();
+    assert!(words(&w).iter().any(|t| t == "You're all set"));
+    let (ctx, size) = (w.ctx.clone(), w.size);
+    click_text(&ctx, size, "Done", |ctx| w.app.draw(ctx));
+    w.settle();
+    assert!(!w.app.cfg.first_steps && !Config::load().first_steps);
+    assert!(words(&w).iter().any(|t| t == "Recent form") && !words(&w).iter().any(|t| t == "Window mode"));
+}
+
+/// The window opens by itself in champion select, which is no time to read.
+#[test]
+fn news_waits_for_the_match() {
+    home();
+    let mut w = Window::new(USUAL, true, SIZES[1]);
+    let shown = |w: &Window| words(w).iter().any(|t| t == "What's new");
+    champ_select(&mut w.app);
+    w.app.updated_from("0.14.0");
+    w.settle();
+    assert!(!shown(&w));
+    *w.app.shared.write().unwrap() = Default::default();
+    w.settle();
+    assert!(shown(&w));
+    w.key(egui::Key::Escape, Default::default());
+    w.settle();
+    assert!(!shown(&w));
+}
+
 /// Searching for a setting leads to a page that has it, by that name.
 #[test]
 fn every_setting_that_can_be_found_is_there() {
@@ -713,7 +770,7 @@ fn wander(name: &str, seed: u64, steps: usize) -> Vec<String> {
 #[test]
 fn nothing_breaks_when_everything_is_pressed() {
     home();
-    let from = ["home", "champion select", "in game", "champion page", "augments", "matches", "matches, unknown champion", "insights", "goals", "goals, all done", "planner", "odds", "settings 9", "settings 8", "settings, searched", "practice", "patch", "no statistics", "presets", "collection"];
+    let from = ["home", "champion select", "in game", "champion page", "augments", "matches", "matches, unknown champion", "insights", "goals", "goals, all done", "planner", "odds", "settings 9", "settings 8", "settings, searched", "practice", "patch", "no statistics", "presets", "collection", "first steps, to fix", "news", "practice, some answers"];
     let steps = std::env::var("MAYHEM_STEPS").ok().and_then(|n| n.parse().ok()).unwrap_or(150);
     let runs: Vec<_> = from.into_iter().enumerate().filter(|(_, name)| wanted(name)).map(|(i, name)| std::thread::spawn(move || wander(name, i as u64, steps))).collect();
     let wrong: Vec<_> = runs.into_iter().flat_map(|r| r.join().expect("the window broke")).collect();

@@ -21,6 +21,8 @@ Everything Mayhaps does, in the order you meet it. New here? Start with the [REA
 
 ## Before a match
 
+**The first time,** Home starts with three checks: whether League is found, whether its window mode lets anything show over it, and whether Windows can read your cards. Each says what to do if something's in the way. League is looked up where Riot's launcher installed it. If that fails, you can paste its folder. Below that you see what a badge looks like, and you can have the app start with Windows. **Done** makes room for your last match. The checks stay under **Settings → Troubleshooting**.
+
 **Home** shows your last match, recent form, the strongest champions, what moved this patch and your closest challenges. The steps show every tier from F to S+. Point at one to see what it takes to get there. During champion select and play the page turns into **Live**.
 
 Press **Ctrl+K** or **/** to find a champion, augment, page or setting, or to do something from anywhere, such as getting new matches from League. **Ctrl+1–7** opens the tabs, and **?** lists every key. **Alt+Left** or the mouse's back button returns to where you were, and so does **Esc** on a champion page. The window reopens on the same monitor, position and size as last time.
@@ -111,7 +113,7 @@ Fights, offers and the item timeline need the app to be running during the match
 
 **Insights** adds your matches up: your last 40 as a path that rises with each win and falls with each loss, highlights of what goes well and badly for you, your deaths, and your picks over time. **Does the advice work for you?** compares your wins when you mostly took the strongest card with the rest. It gives no answer below 20 matches of each kind, and says when the difference could be luck. All of this describes your games. It can't say what caused a win.
 
-**Practice** shows you offers from your own games, then makes up new ones. Pick the card with the highest win rate, and the tiers drop in with what the creature makes of your answer.
+**Practice** shows you offers from your own games, then makes up new ones. Pick the card with the highest win rate, and the tiers drop in with what the creature makes of your answer. Your last ten answers stay on the page until you close the window.
 
 ## Champions, augments and patches
 
@@ -157,13 +159,13 @@ Both are off until you turn them on in **Settings**.
 | **Alt+1–4** | relic taken: blue inner, blue outer, red outer, red inner |
 | **Ctrl+Shift+F8** | quit |
 
-All of these can be changed under **Settings → Shortcuts**. Left-click the tray icon to open the window. Right-click it for **Start with Windows**, pausing and **Quit**.
+All of these can be changed under **Settings → Shortcuts**. Left-click the tray icon to open the window. Right-click it for **Start with Windows**, which is also under **Settings → Start and window**, pausing and **Quit**.
 
 ## Settings, updates and files
 
 **Find a setting** above the list looks through every page, and points out the one you choose.
 
-**Champion artwork** puts the champion behind the pages about it, and all ten on the loading screen. Turn it off under **Settings → This window**. Movement in the window follows **Animation effects** in Windows' accessibility settings.
+**Champion artwork** puts the champion behind the pages about it, and all ten on the loading screen. Turn it off under **Settings → Start and window**. Movement in the window follows **Animation effects** in Windows' accessibility settings.
 
 Changes save at once and apply straight away. Changing build settings during champion select imports your builds again.
 
@@ -200,11 +202,11 @@ Under **Settings → Performance**, choose how often it looks for cards (Eco, Ba
 
 ## Playing on another monitor
 
-The badges, panel and timers follow the League window, wherever it is and whatever its size. **Use it as a live dashboard** under **Settings → This window** keeps the window open on your other monitor during the match and shows the report when it ends. The F8 panel can have a monitor of its own.
+The badges, panel and timers follow the League window, wherever it is and whatever its size. **Use it as a live dashboard** under **Settings → Start and window** keeps the window open on your other monitor during the match and shows the report when it ends. The F8 panel can have a monitor of its own.
 
 ## If something looks wrong
 
-- **No badges?** Check that League is in Borderless or Windowed. **Settings → Troubleshooting** then goes through it step by step.
+- **No badges?** **Settings → Troubleshooting** checks League's window mode, which has to be Borderless or Windowed, and goes through the rest step by step.
 - **Wrong badges?** Press **F10** while the cards are up.
 - **A wrong pick?** Correct it under **Your picks** in Live.
 - **Reporting a bug?** **F9** in a match saves a screenshot, and **Create ZIP** in Troubleshooting packs them up. They show the whole screen, names and chat included, so look through them first.
@@ -220,4 +222,4 @@ Each release lists the file's SHA-256, so you can check that your download is th
 - **What it reads.** The League client's local interface: champion select, item pages, your matches and your challenges. The game's local interface: level, abilities, gold, visible champions and their items, and the clock. Small parts of your screen: card titles and shard values, the minimap's relics, and the scoreboard's relic timers while Tab is held. It doesn't read game memory, press anything in the match, or show anything about enemies that the game doesn't show you.
 - **Your screen** is read in memory with Windows' own text recognition and sent nowhere. Pictures are only saved if you press **F9** in a match, turn on **Save one whenever badges appear**, or turn on **Record my matches**. The last two are off by default. Screenshots can show names and chat. Recordings rename the players, but the parts of the screen they keep can show names and chat too.
 - **Your matches** stay on your PC and are never uploaded. Accounts are saved under a scrambled key, and other players' names and results aren't kept. Fights keep the others only as a champion and a side.
-- **What it downloads.** Public statistics from arammeta.com, ARAMKit, Data Dragon and the League of Legends Wiki, card names from CommunityDragon, and app updates from GitHub. Requests to ARAMKit show which champion you're playing or looking up. To stop them, turn off **Rate augments for your build** under **Settings → In game**. The same goes for a champion's artwork, which comes from Riot's Data Dragon once and is then kept on your PC. **Champion artwork** under **Settings → This window** turns that off.
+- **What it downloads.** Public statistics from arammeta.com, ARAMKit, Data Dragon and the League of Legends Wiki, card names from CommunityDragon, and app updates from GitHub. Requests to ARAMKit show which champion you're playing or looking up. To stop them, turn off **Rate augments for your build** under **Settings → In game**. The same goes for a champion's artwork, which comes from Riot's Data Dragon once and is then kept on your PC. **Champion artwork** under **Settings → Start and window** turns that off.

@@ -1695,9 +1695,9 @@ pub fn panel(
         mood: rating.mood(),
         title: info.name_en.clone(),
         subtitle: format!(
-            "Mayhem {} · {} tier · {:.1}% WR · {:.0}k games{}",
+            "Mayhem {} · {} · {:.1}% WR · {:.0}k games{}",
             meta.patch_prefix,
-            rating.tier.label(),
+            rating.tier().map_or("too few games for a tier".into(), |t| format!("{} tier", t.label())),
             info.wr * 100.0,
             info.g / 1000.0,
             playing.map(|p| format!(" · augments for {}", p.name)).unwrap_or_default()

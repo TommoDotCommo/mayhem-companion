@@ -150,6 +150,8 @@ pub struct Config {
     pub champion_art: bool,
     /// The champion list as a table instead of tiles.
     pub champion_table: bool,
+    /// Home starts with what to check before the first match, until somebody is done with it.
+    pub first_steps: bool,
 }
 
 impl Default for Config {
@@ -238,6 +240,7 @@ impl Default for Config {
             stream_port: 4717,
             champion_art: true,
             champion_table: false,
+            first_steps: false,
         }
     }
 }
@@ -282,19 +285,29 @@ impl Config {
         self
     }
 
+    /// League isn't on the C: drive for everybody.
+    fn settled(mut self) -> Config {
+        if !crate::setup::is_league(&self.league_dir) {
+            if let Some(dir) = crate::setup::find_league() {
+                self.league_dir = dir;
+            }
+        }
+        self
+    }
+
     /// Load `config.json` from the data dir, creating it with defaults on first run.
     pub fn load() -> Config {
         let path = data_dir().join("config.json");
         match std::fs::read_to_string(&path) {
             Ok(text) => match serde_json::from_str::<Config>(&text) {
-                Ok(cfg) => cfg.upgraded(),
+                Ok(cfg) => cfg.upgraded().settled(),
                 Err(e) => {
                     log::error!("config.json is invalid ({e}); using defaults");
-                    Config::default()
+                    Config::default().settled()
                 }
             },
             Err(_) => {
-                let cfg = Config::default();
+                let cfg = Config::default().settled();
                 let _ = std::fs::create_dir_all(data_dir());
                 let _ = std::fs::write(&path, serde_json::to_string_pretty(&cfg).unwrap_or_default());
                 cfg

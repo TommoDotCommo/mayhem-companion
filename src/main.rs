@@ -24,6 +24,7 @@ mod face;
 mod balance;
 mod capture;
 mod config;
+mod setup;
 mod data;
 mod engine;
 mod ipc;

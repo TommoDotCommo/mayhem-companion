@@ -594,7 +594,7 @@ impl App {
             right = text_at(ui, pos2(right, y), Align2::RIGHT_CENTER, &text, semi(12.5), color).left() - 10.;
         }
         let wr = text_at(ui, pos2(right, y), Align2::RIGHT_CENTER, &pct(rating.wr), reg(12.5), DIM);
-        tier_until(ui, pos2(wr.left() - 9., y), rating.tier, 18.);
+        champ_until(ui, pos2(wr.left() - 9., y), &rating, 18.);
         clipped_text(ui, pos2(start, y - 10.), &info.name_en, semi(15.), TEXT, wr.left() - start - 40.);
         if let Some((c, s)) = rows.first() {
             let open = rows.iter().filter(|(_, s)| *s == GoalState::Open).count();

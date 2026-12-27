@@ -18,7 +18,7 @@ On patch 16.24 samples held back from it, this cut the typical error from 1.3 to
 | D | −4 |
 | F | below that |
 
-Champions are rated the same way against 50%, with cut-offs of their own. Both sets are in `config.json`.
+Champions are rated the same way against 50%, with cut-offs of their own. With fewer than 500 games on this patch, as in its first hours, a champion gets a question mark instead of a letter. Both sets are in `config.json`.
 
 **ARAMKit** has far more matches (about 15 times as many on 16.24) and splits them by build, so its results count for most of the rating where they're available. ARAMMeta's rating is the starting point, and 1,000 games on ARAMKit count for as much as that. A build starts from the card's result on all builds, and again 1,000 games on that build count for half. The two sites count different players, so their averages are lined up first.
 

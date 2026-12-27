@@ -8,6 +8,7 @@ mod challenges;
 mod champions;
 mod dashboard;
 mod fights;
+mod first;
 mod images;
 mod history;
 mod insights;
@@ -15,6 +16,7 @@ mod lab;
 mod ladder;
 mod live;
 mod mark;
+mod news;
 mod paint;
 mod placement;
 mod practice;
@@ -35,6 +37,7 @@ use crate::engine::Msg;
 use crate::model::*;
 use crate::state::*;
 use crate::facts::count;
+use crate::updates::Opened;
 use dashboard::{games, in_games, texture};
 use egui::{pos2, vec2, Align, Align2, Color32, Layout, Margin, Rect, RichText, Rounding, ScrollArea, Sense, Stroke, Ui};
 use images::Images;
@@ -68,7 +71,7 @@ struct ChampRow {
     cid: u32,
     name: String,
     key: String,
-    rating: Rating,
+    rating: ChampRating,
 }
 
 struct AugRow {
@@ -129,6 +132,7 @@ pub struct App {
     history_error: String,
     fight_logs: HashMap<u64, Option<crate::fights::Log>>,
     lab: lab::Lab,
+    checks: first::Checks,
     was_live:bool,
     report_id: Option<u64>,
     results: history::Results,
@@ -192,6 +196,7 @@ impl App {
             history_error: String::new(),
             fight_logs: HashMap::new(),
             lab: Default::default(),
+            checks: Default::default(),
             was_live:false,
             report_id: None,
             results: Default::default(),
@@ -348,10 +353,13 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if !self.placed {
             self.placed = true;
-            if let Some(before) = crate::updates::just_updated() {
-                let renamed = semver::Version::parse(&before).is_ok_and(|v| v < semver::Version::new(0, 19, 0));
-                let new = if renamed { "Mayhem Companion is now called Mayhaps" } else { concat!("Updated to ", env!("CARGO_PKG_VERSION")) };
-                self.notify(format!("{new}. What's new is under Settings, Updates and data."));
+            match crate::updates::opened() {
+                Opened::First => {
+                    self.cfg.first_steps = true;
+                    self.save_preferences();
+                }
+                Opened::Updated(before) => self.updated_from(&before),
+                Opened::Again => {}
             }
             if let Some(hwnd) = placement::own_window(crate::NAME) {
                 placement::set_icon(hwnd);

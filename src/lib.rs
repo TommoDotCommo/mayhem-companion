@@ -1,5 +1,6 @@
 //! Portable configuration, rating and item-set logic.
 pub mod config;
+pub mod setup;
 pub mod item_sets;
 pub mod model;
 pub mod balance;

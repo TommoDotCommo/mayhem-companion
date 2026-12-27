@@ -99,7 +99,11 @@ fn tier_list() -> Value {
         let d = if up { d } else { -d };
         json!({"id": id, "name_en": name, "current_wr": 0.5 + d, "baseline_wr": 0.5, "delta": d, "current_games": 25_000, "baseline_games": 52_000})
     };
-    let some = |list: &[(u32, String)], up: bool| list.iter().map(|(id, n)| change(*id, n, up)).collect::<Vec<_>>();
+    let some = |list: &[(u32, String)], up: bool| {
+        let mut rows: Vec<_> = list.iter().map(|(id, n)| change(*id, n, up)).collect();
+        rows.sort_by(|a, b| b["delta"].as_f64().unwrap().abs().total_cmp(&a["delta"].as_f64().unwrap().abs())); // as the site does
+        rows
+    };
     let deck: Vec<_> = cards().into_iter().map(|c| (c.0, c.2)).collect();
     let items: Vec<_> = stats::ITEMS.iter().map(|i| (i.0, i.1.to_string())).collect();
     out["champs"] = champs.into();

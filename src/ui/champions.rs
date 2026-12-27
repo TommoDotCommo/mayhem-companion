@@ -39,7 +39,7 @@ fn next_mark(ui: &mut Ui, height: f32) {
 
 impl App {
     /// A portrait with its name and one line under it.
-    pub(super) fn champ_tile(&mut self, ui: &mut Ui, meta: &Meta, r: Rect, cid: u32, line: (&str, Color32), tier: Option<Tier>) -> bool {
+    pub(super) fn champ_tile(&mut self, ui: &mut Ui, meta: &Meta, r: Rect, cid: u32, line: (&str, Color32), rating: Option<&ChampRating>) -> bool {
         let Some(info) = meta.champs.get(&cid.to_string()) else { return false };
         let resp = ui.interact(r, ui.id().with(("champ", cid)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &info.name_en));
@@ -51,8 +51,16 @@ impl App {
         let face = Rect::from_min_size(pos2(r.center().x - side / 2., r.top() + 6.), vec2(side, side));
         let tex = self.tex(ui.ctx(), &info.image);
         paint_icon(ui, if resp.hovered() { face.expand(2.) } else { face }, tex, INNER);
-        if let Some(tier) = tier {
-            tier_until(ui, pos2(face.right() + 3., face.top() + 9.), tier, 23.);
+        if let Some(rating) = rating {
+            match rating.tier() {
+                Some(tier) => drop(tier_until(ui, pos2(face.right() + 3., face.top() + 9.), tier, 23.)),
+                None => {
+                    // it needs something behind it to be read on a portrait
+                    let at = Rect::from_min_size(pos2(face.right() - 22., face.top()), vec2(22., 24.));
+                    ui.painter().rect_filled(at, Rounding { ne: INNER, sw: INNER, ..Default::default() }, BG);
+                    text_at(ui, at.center(), Align2::CENTER_CENTER, UNSURE, heavy(17.), DIM);
+                }
+            }
         }
         if self.cfg.favorites.contains(&cid) {
             text_at(ui, face.left_top() + vec2(3., 1.), Align2::LEFT_TOP, "★", semi(13.), TEXT);
@@ -65,6 +73,9 @@ impl App {
             ui.colored_label(DIM, info.tags.join(", "));
             let rating = champion_rating(info, &self.cfg);
             ui.label(format!("{} win rate in {}", pct(rating.wr), in_games(rating.games)));
+            if rating.tier().is_none() {
+                ui.colored_label(DIM, TOO_FEW);
+            }
             let mut mine = Summary::default();
             self.history_records.iter().filter(|g| g.champion == cid).for_each(|g| mine.add(g));
             if mine.games > 0 {
@@ -139,7 +150,7 @@ impl App {
         ui.add_space(10.);
         let q = norm(&self.search);
         let own = |cid: u32| mine.get(&cid).copied().unwrap_or_default();
-        let mut rows: Vec<(u32, Rating, String)> = self
+        let mut rows: Vec<(u32, ChampRating, String)> = self
             .champ_rows
             .iter()
             .filter(|r| r.rating.games >= self.cfg.min_sample as f64 && r.key.contains(&q))
@@ -148,7 +159,8 @@ impl App {
             .map(|r| (r.cid, r.rating, r.name.clone()))
             .collect();
         match self.sort {
-            ChampSort::Tier => rows.sort_by(|a, b| b.1.delta.total_cmp(&a.1.delta)),
+            // the ones without a letter come last
+            ChampSort::Tier => rows.sort_by(|a, b| b.1.tier().is_some().cmp(&a.1.tier().is_some()).then(b.1.delta.total_cmp(&a.1.delta))),
             ChampSort::Name => rows.sort_by(|a, b| a.2.cmp(&b.2)),
             ChampSort::Games => rows.sort_by(|a, b| b.1.games.total_cmp(&a.1.games)),
             ChampSort::Yours => rows.sort_by_key(|r| (std::cmp::Reverse((own(r.0).games, own(r.0).wins)), r.0)),
@@ -163,21 +175,24 @@ impl App {
         } else {
             page_scroll(ui, "champion-wall", |ui| {
                 let by_tier = self.sort == ChampSort::Tier;
-                let mut wall = |ui: &mut Ui, app: &mut Self, rows: &[(u32, Rating, String)]| {
+                let mut wall = |ui: &mut Ui, app: &mut Self, rows: &[(u32, ChampRating, String)]| {
                     tiles(ui, rows, 94., 122., 8., |ui, r, (cid, rating, _)| {
                         let line = match app.sort {
                             ChampSort::Games => games(rating.games),
                             ChampSort::Yours => won_lost(own(*cid)),
                             _ => pct(rating.wr),
                         };
-                        if app.champ_tile(ui, meta, r, *cid, (&line, DIM), (!by_tier).then_some(rating.tier)) {
+                        if app.champ_tile(ui, meta, r, *cid, (&line, DIM), (!by_tier).then_some(rating)) {
                             open = Some(*cid);
                         }
                     })
                 };
                 if by_tier {
-                    for group in rows.chunk_by(|a, b| a.1.tier == b.1.tier) {
-                        shelf::shelf(ui, group[0].1.tier, group.len(), |ui| wall(ui, self, group));
+                    for group in rows.chunk_by(|a, b| a.1.tier() == b.1.tier()) {
+                        match group[0].1.tier() {
+                            Some(tier) => shelf::shelf(ui, tier, group.len(), |ui| wall(ui, self, group)),
+                            None => shelf::unsure(ui, group.len(), |ui| wall(ui, self, group)),
+                        }
                     }
                 } else {
                     wall(ui, self, &rows);
@@ -191,7 +206,7 @@ impl App {
     }
 
     /// The same list with its numbers side by side. A click on a heading sorts by it.
-    fn champion_table(&mut self, ui: &mut Ui, meta: &Meta, rows: &[(u32, Rating, String)], mine: &HashMap<u32, Summary>) -> Option<u32> {
+    fn champion_table(&mut self, ui: &mut Ui, meta: &Meta, rows: &[(u32, ChampRating, String)], mine: &HashMap<u32, Summary>) -> Option<u32> {
         const ROW: f32 = 46.;
         let w = ui.available_width();
         let own = !mine.is_empty();
@@ -237,7 +252,7 @@ impl App {
                     if star {
                         text_at(ui, pos2(n.right() + 8., y), Align2::LEFT_CENTER, "★", semi(12.), DIM);
                     }
-                    tier_at(ui, pos2(x(1), y), rating.tier, 17.);
+                    champ_at(ui, pos2(x(1), y), rating, 17.);
                     text_at(ui, pos2(x(2), y), Align2::LEFT_CENTER, &pct(rating.wr), semi(14.5), wr_color(rating.delta));
                     // out from the middle: what counts is which side of even it's on
                     let (from, to) = (x(2) + 66., x(3) - 26.);
@@ -331,10 +346,16 @@ impl App {
             }
             if full {
                 // S+ is as wide as two of the others
-                let size = if rating.tier == Tier::SPlus { 80. } else { 100. };
-                let wide = ui.painter().layout_no_wrap(rating.tier.label().into(), heavy(size), TEXT).size().x;
-                let (r, _) = ui.allocate_exact_size(vec2(wide, 100.), Sense::hover());
-                emblem(ui, r.center(), rating.tier, size, since_opened(ui.ctx(), 0.04, 0.2));
+                let size = if rating.tier() == Some(Tier::SPlus) { 80. } else { 100. };
+                let wide = ui.painter().layout_no_wrap(rating.tier().map_or(UNSURE, Tier::label).into(), heavy(size), TEXT).size().x;
+                let (r, resp) = ui.allocate_exact_size(vec2(wide, 100.), Sense::hover());
+                match rating.tier() {
+                    Some(tier) => emblem(ui, r.center(), tier, size, since_opened(ui.ctx(), 0.04, 0.2)),
+                    None => {
+                        text_at(ui, r.center(), Align2::CENTER_CENTER, UNSURE, heavy(size), FAINT);
+                        resp.on_hover_text(TOO_FEW);
+                    }
+                }
                 ui.add_space(12.);
             }
             ui.vertical(|ui| {
@@ -342,15 +363,20 @@ impl App {
                     ui.label(RichText::new(&info.name_en).font(heavy(if full { 46. } else { 28. })));
                     if !full {
                         ui.add_space(6.);
-                        tier_letter(ui, rating.tier, 24.);
+                        match rating.tier() {
+                            Some(tier) => drop(tier_letter(ui, tier, 24.)),
+                            None => drop(ui.label(RichText::new(UNSURE).font(heavy(28.)).color(FAINT)).on_hover_text(TOO_FEW)),
+                        }
                     }
                 });
                 let place = 1 + self.champ_rows.iter().filter(|r| r.rating.delta > rating.delta).count() as u32;
                 let mut list = vec![
-                    (pct(info.wr), wr_color(info.wr - 0.5), "win rate".into(), String::new()),
+                    (pct(info.wr), if rating.tier().is_some() { wr_color(info.wr - 0.5) } else { TEXT }, "win rate".into(), String::new()),
                     (games(info.g), TEXT, format!("games on {}", meta.patch_prefix), String::new()),
-                    (ordinal(place), TEXT, format!("of {}", count(self.champ_rows.len() as u64, "champion")), "By win rate, with few games counting for less".into()),
                 ];
+                if rating.tier().is_some() {
+                    list.push((ordinal(place), TEXT, format!("of {}", count(self.champ_rows.len() as u64, "champion")), "By win rate, with few games counting for less".into()));
+                }
                 let mut mine = Summary::default();
                 self.history_records.iter().filter(|g| g.champion == cid).for_each(|g| mine.add(g));
                 if mine.games > 0 {

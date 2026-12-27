@@ -666,7 +666,7 @@ impl App {
         let tex = self.tex(ui.ctx(), &info.image);
         paint_icon(ui, art, tex, INNER);
         text_at(ui, pos2(rect.right() - 8., y), Align2::RIGHT_CENTER, &pct(rating.wr), reg(13.), DIM);
-        tier_until(ui, pos2(rect.right() - 60., y), rating.tier, 19.);
+        champ_until(ui, pos2(rect.right() - 60., y), &rating, 19.);
         clipped_text(ui, pos2(art.right() + 10., y - 10.), &info.name_en, semi(14.5), TEXT, rect.right() - 96. - art.right() - 10.);
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     }

@@ -44,6 +44,10 @@ impl App {
             page_scroll(ui, "home", |ui| {
                 let last_game = self.history_records.first().cloned();
                 match &last_game {
+                    _ if self.cfg.first_steps => {
+                        self.first_steps(ui);
+                        self.ladder(ui);
+                    }
                     Some(game) => self.lately(ui, meta, game),
                     None => {
                         self.welcome(ui, meta, last);
@@ -55,7 +59,7 @@ impl App {
                     self.movers(&mut cols[1], meta);
                     self.next_goals(&mut cols[2]);
                 });
-                if last_game.is_some() {
+                if last_game.is_some() && !self.cfg.first_steps {
                     self.ladder(ui);
                 }
                 ui.add_space(20.);
@@ -78,7 +82,7 @@ impl App {
     }
 
     /// Words on the left, and the name on the right on yellow that's as high as they are.
-    fn beside_the_name(&mut self, ui: &mut Ui, first: usize, words: impl FnOnce(&mut Self, &mut Ui)) {
+    pub(super) fn beside_the_name(&mut self, ui: &mut Ui, first: usize, words: impl FnOnce(&mut Self, &mut Ui)) {
         let (top, right) = (ui.cursor().top(), ui.max_rect().right());
         let side = name_side(ui.available_width());
         let size = mark::word_size(side);
@@ -231,14 +235,14 @@ impl App {
             }
         });
         let mut rows: Vec<_> =
-            self.champ_rows.iter().filter(|r| r.rating.games >= self.cfg.min_sample as f64).map(|r| (r.cid, r.rating)).collect();
+            self.champ_rows.iter().filter(|r| r.rating.tier().is_some() && r.rating.games >= self.cfg.min_sample as f64).map(|r| (r.cid, r.rating)).collect();
         rows.sort_by(|a, b| b.1.delta.total_cmp(&a.1.delta).then(a.0.cmp(&b.0)));
         let mut open = None;
         card(ui, |ui| {
             ui.set_width(ui.available_width());
             let n = champions::fit(ui.available_width(), 78., 4.).0;
             tiles(ui, &rows[..rows.len().min(n * 2)], 78., 102., 4., |ui, r, (cid, rating)| {
-                if self.champ_tile(ui, meta, r, *cid, (&pct(rating.wr), DIM), Some(rating.tier)) {
+                if self.champ_tile(ui, meta, r, *cid, (&pct(rating.wr), DIM), Some(rating)) {
                     open = Some(*cid);
                 }
             });

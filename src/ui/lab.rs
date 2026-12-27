@@ -258,7 +258,7 @@ impl App {
     /// Catalogue on the left, the build on the right; each scrolls by itself.
     fn planner(&mut self, ui: &mut Ui, meta: &Meta) {
         let h = ui.available_height();
-        split(ui, 20., &[1., 1.25], |cols| {
+        split(ui, 24., &[1., 2.], |cols| {
             cols[0].set_height(h);
             self.catalogue(&mut cols[0], meta);
             let ui = &mut cols[1];
@@ -392,8 +392,17 @@ impl App {
                             ui.selectable_value(&mut p.role, role.to_string(), if role.is_empty() { "Any role" } else { role });
                         }
                     });
-                    let w = ui.available_width();
+                    let w = ui.available_width() - 118.;
                     field(ui, "name", &mut p.name, "Name this build", w, 48);
+                    let named = !p.name.trim().is_empty();
+                    let save = ui.add_enabled_ui(named && !empty, |ui| primary(ui, "Save preset")).inner;
+                    if save.on_disabled_hover_text("Name the build and add something to it first").clicked() {
+                        match self.cfg.plans.iter_mut().find(|v| v.name == p.name) {
+                            Some(old) => *old = p.clone(),
+                            None => self.cfg.plans.push(p.clone()),
+                        }
+                        lab.notice = format!("Saved {}", p.name);
+                    }
                 });
             });
         });
@@ -408,7 +417,7 @@ impl App {
             for i in 0..6 {
                 let id = p.items.get(i).copied();
                 let tex = id.and_then(|id| self.images.get(ui.ctx(), &meta.item_icon(id)));
-                if slot(ui, 48., tex, id.map(|id| meta.item_name(id)).as_deref(), None) {
+                if slot(ui, 60., tex, id.map(|id| meta.item_name(id)).as_deref(), None) {
                     match id {
                         Some(_) => drop(p.items.remove(i)),
                         None => lab.category = 1,
@@ -435,48 +444,56 @@ impl App {
         }
 
         section_with(ui, "Augments", |ui| {
+            if let Some((_, build)) = rated.as_ref().filter(|(_, build)| !build.is_empty()) {
+                ui.colored_label(DIM, format!("Win rates with {build}"));
+            }
             if !self.cfg.augment_goal.is_empty() && p.augments != self.cfg.augment_goal && link(ui, "Use my set").clicked() {
                 p.augments = self.cfg.augment_goal.clone();
             }
         });
-        for id in p.augments.clone() {
-            let Some(a) = meta.augs.get(&id.to_string()) else { continue };
-            let notes = in_words(&crate::advisor::interactions(meta, kit.as_deref(), p.champion, &p.augments, id, &p.items));
-            ui.horizontal(|ui| {
-                let tex = self.images.get(ui.ctx(), &meta.aug_icon(id).unwrap_or_default());
-                if slot(ui, 48., tex, Some(&a.name_en), Some(rarity_of(meta, id))) {
-                    p.augments.retain(|x| *x != id);
-                }
-                ui.add_space(4.);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 3.;
-                    ui.spacing_mut().interact_size.y = 20.;
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(&a.name_en).font(semi(15.)));
-                        let Some((ratings, build)) = &rated else { return };
-                        if let Some(r) = ratings.get(&id).filter(|r| !r.global) {
-                            let with = if build.is_empty() { String::new() } else { format!(" with {build}") };
-                            ui.label(RichText::new(pct(r.overall.wr)).font(semi(15.)).color(wr_color(r.overall.delta)));
-                            ui.add(egui::Label::new(RichText::new(format!("win rate{with}, {}", in_games(r.overall.games))).color(DIM)).truncate());
-                        } else if detail.as_ref().is_some_and(|d| !d.pool.is_empty()) {
-                            ui.colored_label(WARN, "no games on this champion");
+        // two by two, each on a card of its own
+        const HIGH: f32 = 84.;
+        let chosen = p.augments.clone();
+        for row in 0..2 {
+            split(ui, 10., &[1., 1.], |cols| {
+                for (i, ui) in cols.iter_mut().enumerate() {
+                    let at = row * 2 + i;
+                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), HIGH), Sense::hover());
+                    ui.painter().rect_filled(r, ROUND, CARD);
+                    let token = Rect::from_center_size(pos2(r.left() + 42., r.center().y), vec2(56., 56.));
+                    let mut spot = ui.new_child(egui::UiBuilder::new().max_rect(token).id_salt(at));
+                    let (x, room) = (token.right() + 12., r.right() - token.right() - 24.);
+                    let Some((id, a)) = chosen.get(at).and_then(|id| Some((*id, meta.augs.get(&id.to_string())?))) else {
+                        if slot(&mut spot, 56., None, None, Some(None)) {
+                            lab.category = 2;
                         }
-                    });
-                    ui.label(RichText::new(meta.kinds(a).join(", ")).font(reg(13.)).color(DIM));
-                    if !notes.is_empty() {
-                        ui.label(RichText::new(notes).font(reg(13.)).color(DIM)).on_hover_text("Possible links. Check the exact trigger in game.");
+                        text_at(ui, pos2(x, r.center().y), Align2::LEFT_CENTER, &format!("{} augment", ordinal(at as u32 + 1)), semi(14.), FAINT);
+                        continue;
+                    };
+                    let tex = self.images.get(ui.ctx(), &meta.aug_icon(id).unwrap_or_default());
+                    if slot(&mut spot, 56., tex, Some(&a.name_en), Some(rarity_of(meta, id))) {
+                        p.augments.retain(|x| *x != id);
                     }
-                });
-            });
-        }
-        if p.augments.len() < 4 {
-            ui.horizontal(|ui| {
-                for i in p.augments.len()..4 {
-                    if ui.push_id(i, |ui| slot(ui, 48., None, None, Some(None))).inner {
-                        lab.category = 2;
+                    clipped_text(ui, pos2(x, r.top() + 11.), &a.name_en, semi(15.), TEXT, room);
+                    let rating = rated.as_ref().and_then(|(ratings, _)| ratings.get(&id)).filter(|r| !r.global).map(|r| r.overall);
+                    if let Some(o) = rating {
+                        let wr = text_at(ui, pos2(x, r.top() + 42.), Align2::LEFT_CENTER, &pct(o.wr), semi(15.), wr_color(o.delta));
+                        clipped_text(ui, pos2(wr.right() + 7., r.top() + 33.), &format!("in {}", in_games(o.games)), reg(13.), DIM, r.right() - wr.right() - 19.);
+                    } else if detail.as_ref().is_some_and(|d| !d.pool.is_empty()) {
+                        clipped_text(ui, pos2(x, r.top() + 33.), "no games on this champion", reg(13.), WARN, room);
+                    }
+                    // what it needs says more than what it gives
+                    let notes = in_words(&crate::advisor::interactions(meta, kit.as_deref(), p.champion, &p.augments, id, &p.items));
+                    let kinds = meta.kinds(a).join(", ");
+                    let line = if notes.is_empty() { &kinds } else { &notes };
+                    let line = clipped_text(ui, pos2(x, r.top() + 54.), line, reg(13.), DIM, room);
+                    if !notes.is_empty() {
+                        let tip = format!("{kinds}\n{notes}\nPossible links. Check the exact trigger in game.");
+                        ui.interact(line, ui.id().with(("notes", at)), Sense::hover()).on_hover_text(tip);
                     }
                 }
             });
+            ui.add_space(4.);
         }
         for (k, v) in combos::tracker(meta, kit.as_deref(), &p.augments, &[], &[], detail.as_ref().map(|d| d.pool.as_slice()).unwrap_or_default()) {
             let (state, kind) = k.split_once(" · ").unwrap_or((&k, ""));
@@ -489,15 +506,6 @@ impl App {
         }
         ui.add_space(12.);
         ui.horizontal_wrapped(|ui| {
-            let named = !p.name.trim().is_empty();
-            let save = ui.add_enabled_ui(named && !empty, |ui| primary(ui, "Save preset")).inner;
-            if save.on_disabled_hover_text("Name the build and add something to it first").clicked() {
-                match self.cfg.plans.iter_mut().find(|v| v.name == p.name) {
-                    Some(old) => *old = p.clone(),
-                    None => self.cfg.plans.push(p.clone()),
-                }
-                lab.notice = format!("Saved {}", p.name);
-            }
             if button_if(ui, !p.augments.is_empty(), "Track augments")
                 .on_hover_text("Make these your set, so Live and the in-game panel follow them")
                 .clicked()
@@ -774,15 +782,19 @@ pub(super) fn preset_row(ui: &mut Ui, images: &mut Images, meta: &Meta, p: &Plan
     clipped_text(ui, pos2(left, r.top() + 8.), &p.name, semi(14.5), TEXT, right - left);
     let mut x = left;
     let y = r.top() + 43.;
+    // as large as fits: four augments and six items at most
+    let pitch = ((right - left - 6.) / (p.augments.len() + p.items.len()).max(1) as f32).min(25.);
+    let side = pitch - 3.;
+    let at = |x: f32| Rect::from_center_size(pos2(x + side / 2., y), vec2(side, side));
     for id in &p.augments {
         let tex = images.get(ui.ctx(), &meta.aug_icon(*id).unwrap_or_default());
-        aug_token(ui, Rect::from_center_size(pos2(x + 11., y), vec2(22., 22.)), tex, rarity_of(meta, *id));
-        x += 25.;
+        aug_token(ui, at(x), tex, rarity_of(meta, *id));
+        x += pitch;
     }
     x += if p.augments.is_empty() { 0. } else { 6. };
     for id in &p.items {
-        paint_icon(ui, Rect::from_center_size(pos2(x + 11., y), vec2(22., 22.)), images.get(ui.ctx(), &meta.item_icon(*id)), 4.);
-        x += 25.;
+        paint_icon(ui, at(x), images.get(ui.ctx(), &meta.item_icon(*id)), 4.);
+        x += pitch;
     }
     let who = if p.champion == 0 { "Any champion" } else { meta.champ_name(p.champion) };
     let who = if p.role.is_empty() { who.to_string() } else { format!("{who}, {}", p.role.to_lowercase()) };

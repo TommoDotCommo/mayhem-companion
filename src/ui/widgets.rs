@@ -18,7 +18,7 @@
 //! flicker and the light around them turns, and none of that while another window is in front.
 
 use crate::face::Face;
-use crate::model::{Tier, RARITIES};
+use crate::model::{ChampRating, Tier, RARITIES};
 use egui::{
     emath::Rot2, epaint::{tessellator::path::rounded_rectangle, PathStroke, TextShape}, pos2, vec2, Align, Align2, Color32, FontData, FontDefinitions, FontFamily, FontId, Layout, Pos2, Rect,
     Response, RichText, Rounding, Sense, Shape, Stroke, TextStyle, Ui, UiBuilder, Vec2,
@@ -480,6 +480,26 @@ pub fn tier_landing(ui: &Ui, pos: Pos2, tier: Tier, size: f32, landed: f32) -> f
     }
     pos.x - w
 }
+
+/// The letter of a champion with its right edge there, or a question mark. Returns where it starts.
+pub fn champ_until(ui: &Ui, pos: Pos2, rating: &ChampRating, size: f32) -> f32 {
+    match rating.tier() {
+        Some(tier) => tier_until(ui, pos, tier, size),
+        None => text_at(ui, pos, Align2::RIGHT_CENTER, UNSURE, heavy(size), FAINT).left(),
+    }
+}
+
+/// The same from its left edge, beside words of this size. Returns its width.
+pub fn champ_at(ui: &Ui, pos: Pos2, rating: &ChampRating, size: f32) -> f32 {
+    match rating.tier() {
+        Some(tier) => tier_at(ui, pos, tier, size),
+        None => text_at(ui, pos, Align2::LEFT_CENTER, UNSURE, heavy(size * 1.3), FAINT).width(),
+    }
+}
+
+/// Instead of a letter, and what it means.
+pub const UNSURE: &str = "?";
+pub const TOO_FEW: &str = "Too few games on this patch for a letter";
 
 /// The letter of what a page is about, which shines the more the better that is. `landed` goes from 0 to 1.
 pub fn emblem(ui: &Ui, middle: Pos2, tier: Tier, size: f32, landed: f32) {

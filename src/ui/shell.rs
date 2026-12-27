@@ -21,6 +21,8 @@ pub(super) struct Shell {
     pub(super) setting: Option<usize>,
     /// The list of shortcuts is open.
     pub(super) keys: bool,
+    /// What's new since this version is showing, or will once there's no match to look at.
+    pub(super) news: Option<semver::Version>,
     /// A picture to show others is there, or on its way.
     pub(super) shared: Option<share::Shared>,
     toast: Option<(String, Instant)>,
@@ -203,7 +205,7 @@ impl App {
         if !typing && self.shell.finder.is_none() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Slash)) {
             self.shell.finder = Some(Default::default());
         }
-        if self.shell.finder.is_none() && !typing && self.tab == Tab::Champions && self.selected.is_some() {
+        if self.shell.finder.is_none() && self.shell.news.is_none() && !typing && self.tab == Tab::Champions && self.selected.is_some() {
             if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 self.selected = None;
             }
@@ -234,6 +236,7 @@ impl App {
         }
         self.shortcuts(ctx);
         self.show_shared(ctx);
+        self.news(ctx);
         let notice = std::mem::take(&mut self.lab.notice);
         if !notice.is_empty() {
             self.notify(notice);
@@ -497,20 +500,20 @@ impl App {
                         ui.painter().rect_filled(r, INNER, CARD_HI);
                     }
                     let art = Rect::from_center_size(pos2(r.left() + 26., r.center().y), vec2(32., 32.));
-                    let (name, kind, tier) = match *hit {
+                    let (name, kind, rated) = match *hit {
                         Hit::Champion(cid) => {
                             let info = meta.champs.get(&cid.to_string()).cloned().unwrap_or_default();
                             let tex = self.tex(ui.ctx(), &info.image);
                             paint_icon(ui, art, tex, 6.);
                             let rating = champion_rating(&info, &self.cfg);
-                            (info.name_en, "Champion", Some(rating))
+                            (info.name_en, "Champion", Some((rating.wr, rating.tier(), rating.mood())))
                         }
                         Hit::Augment(id) => {
                             let tex = self.tex(ui.ctx(), &meta.aug_icon(id).unwrap_or_default());
                             let row = self.aug_rows.iter().find(|r| r.id == id);
                             let rarity = row.map(|r| r.rarity);
                             aug_token(ui, art, tex, rarity);
-                            (crate::combos::name(meta, id), rarity.map_or("Augment", |i| RARITIES[i].1), row.map(|r| r.rating))
+                            (crate::combos::name(meta, id), rarity.map_or("Augment", |i| RARITIES[i].1), row.map(|r| (r.rating.wr, Some(r.rating.tier), r.rating.mood())))
                         }
                         Hit::Do(act) => {
                             text_at(ui, art.center(), Align2::CENTER_CENTER, "\u{e945}", symbol(16.), FAINT);
@@ -528,12 +531,15 @@ impl App {
                         }
                     };
                     let mut right = r.right() - 14.;
-                    if let Some(rating) = tier {
+                    if let Some((wr, tier, mood)) = rated {
                         if here {
-                            self.mark.over(rating.mood());
+                            self.mark.over(mood);
                         }
-                        right = text_at(ui, pos2(right, r.center().y), Align2::RIGHT_CENTER, &pct(rating.wr), semi(13.), DIM).left() - 40.;
-                        tier_at(ui, pos2(right, r.center().y), rating.tier, 12.5);
+                        right = text_at(ui, pos2(right, r.center().y), Align2::RIGHT_CENTER, &pct(wr), semi(13.), DIM).left() - 40.;
+                        match tier {
+                            Some(tier) => drop(tier_at(ui, pos2(right, r.center().y), tier, 12.5)),
+                            None => drop(text_at(ui, pos2(right, r.center().y), Align2::LEFT_CENTER, UNSURE, heavy(16.), FAINT)),
+                        }
                         right -= 12.;
                     }
                     let right = text_at(ui, pos2(right, r.center().y), Align2::RIGHT_CENTER, kind, reg(12.5), FAINT).left();

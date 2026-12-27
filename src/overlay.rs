@@ -305,41 +305,6 @@ unsafe fn update_tray(hinst: HINSTANCE, activity: Activity, action: NOTIFY_ICON_
     let _ = Shell_NotifyIconW(action, &nid);
 }
 
-const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-const RUN_VALUE: PCWSTR = w!("AramMayhem");
-
-fn autostart_enabled() -> bool {
-    use windows::Win32::System::Registry::*;
-    unsafe {
-        let mut key = HKEY::default();
-        if RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, 0, KEY_READ, &mut key).is_err() {
-            return false;
-        }
-        let found = RegQueryValueExW(key, RUN_VALUE, None, None, None, None).is_ok();
-        let _ = RegCloseKey(key);
-        found
-    }
-}
-
-fn set_autostart(on: bool) {
-    use windows::Win32::System::Registry::*;
-    unsafe {
-        let mut key = HKEY::default();
-        if RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, 0, KEY_SET_VALUE, &mut key).is_err() {
-            return;
-        }
-        if on {
-            let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
-            let cmd: Vec<u16> = format!("\"{exe}\" --background").encode_utf16().chain(Some(0)).collect();
-            let bytes = std::slice::from_raw_parts(cmd.as_ptr() as *const u8, cmd.len() * 2);
-            let _ = RegSetValueExW(key, RUN_VALUE, 0, REG_SZ, Some(bytes));
-        } else {
-            let _ = RegDeleteValueW(key, RUN_VALUE);
-        }
-        let _ = RegCloseKey(key);
-    }
-}
-
 unsafe fn tray_menu(hwnd: HWND, activity: Activity) -> u32 {
     let Ok(menu) = CreatePopupMenu() else { return 0 };
     let label = windows::core::HSTRING::from(activity.label());
@@ -356,7 +321,7 @@ unsafe fn tray_menu(hwnd: HWND, activity: Activity) -> u32 {
     let _ = AppendMenuW(menu, MF_STRING, 1, w!("Open Mayhaps"));
     let flags = if activity == Activity::Mayhem { MF_STRING } else { MF_GRAYED };
     let _ = AppendMenuW(menu, flags, 2, w!("Show / hide in-game panel"));
-    let flags = if autostart_enabled() { MF_STRING | MF_CHECKED } else { MF_STRING };
+    let flags = if crate::setup::starts_with_windows() { MF_STRING | MF_CHECKED } else { MF_STRING };
     let _ = AppendMenuW(menu, flags, 3, w!("Start with Windows"));
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
     let _ = AppendMenuW(menu, MF_STRING, 4, w!("Quit"));
@@ -1925,7 +1890,7 @@ unsafe fn run(cfg: Config, rx: Receiver<OverlayCmd>, tid: Arc<AtomicU32>, relics
                     match cmd {
                         1 => ensure_companion(),
                         2 => ov.handle(OverlayCmd::PanelVisible(None)),
-                        3 => set_autostart(!autostart_enabled()),
+                        3 => crate::setup::start_with_windows(!crate::setup::starts_with_windows()),
                         4 => quit(),
                         5 | 6 => crate::runtime::send(crate::state::UiCmd::Sleep { until_next: cmd == 6 }),
                         7 => crate::runtime::send(crate::state::UiCmd::Resume),

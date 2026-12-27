@@ -171,7 +171,11 @@ impl App {
                 text_at(&inside, mid(y - size * 1.05 * i as f32), Align2::CENTER_CENTER, line, heavy(size), TEXT);
             }
             if let Some(rating) = rating {
-                rank(&inside, mid(y - 32. * k - lift), rating.tier, 32. * k);
+                let at = mid(y - 32. * k - lift);
+                match rating.tier() {
+                    Some(tier) => rank(&inside, at, tier, 32. * k),
+                    None => drop(text_at(&inside, at, Align2::CENTER_CENTER, UNSURE, heavy(32. * k), FAINT)),
+                }
             }
             let tip = rating.map_or(name.to_string(), |r| format!("{name}, {} win rate", pct(r.wr)));
             if s.resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
