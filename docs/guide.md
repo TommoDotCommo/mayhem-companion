@@ -113,8 +113,6 @@ Fights, offers and the item timeline need the app to be running during the match
 
 **Insights** adds your matches up: your last 40 as a path that rises with each win and falls with each loss, highlights of what goes well and badly for you, your deaths, and your picks over time. **Does the advice work for you?** compares your wins when you mostly took the strongest card with the rest. It gives no answer below 20 matches of each kind, and says when the difference could be luck. All of this describes your games. It can't say what caused a win.
 
-**Practice** shows you offers from your own games, then makes up new ones. Pick the card with the highest win rate, and the tiers drop in with what the creature makes of your answer. Your last ten answers stay on the page until you close the window.
-
 ## Champions, augments and patches
 
 **Champions** is a tier list with your own record on each. Switch to **Table** to sort by any column.
@@ -136,6 +134,8 @@ Fights, offers and the item timeline need the app to be running during the match
 - **Presets** are the builds you've saved, in the list on the left. Click one to open it. **Copy code** gives you a `MAY1-` code to send to a friend, and pasting one above the list opens it.
 - **Track augments** makes the plan's cards your set, so badges, Live and the F8 panel follow them.
 - **Chance of being offered** follows the game's rules: three cards of one rarity a round, one reroll for each card, no card twice. Under **Rounds and rerolls**, set what you've already had. Rarity odds come from ARAMKit and depend on the round before. Every card of a rarity is assumed equally likely.
+
+**Practice.** Shows you offers from your own games, then makes up new ones. Pick the card with the highest win rate, and the tiers drop in with what the creature makes of your answer. Your last ten answers stay on the page until you close the window.
 
 **Collection.** A wall of every augment in the game, by rarity. It lights up as you play: each one you've had shows in how many matches. **Missing** lists the ones still to get. Below it are your best damage, kills and assists on each champion, and the pairs you've completed. Choose all matches, 7 or 30 days, or this session. A break of more than 90 minutes ends a session. **Share** makes a picture of what you're looking at.
 

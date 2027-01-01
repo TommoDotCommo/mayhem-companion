@@ -6,6 +6,15 @@ pub(super) const PLANNER: usize = 0;
 pub(super) const PRESETS: usize = 1;
 pub(super) const ODDS: usize = 2;
 pub(super) const COLLECTION: usize = 3;
+pub(super) const PRACTICE: usize = 4;
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum View {
+    #[default]
+    Planner,
+    Collection,
+    Practice,
+}
 
 #[derive(Default)]
 pub(super) struct Lab {
@@ -18,7 +27,7 @@ pub(super) struct Lab {
     pub category: usize,
     code: String,
     pub notice: String,
-    pub collection: bool,
+    pub view: View,
     book_filter: String,
     missing: bool,
     pub period: usize,
@@ -33,7 +42,11 @@ pub(super) struct Lab {
 
 impl Lab {
     pub fn show(&mut self, place: usize) {
-        self.collection = place == COLLECTION;
+        self.view = match place {
+            COLLECTION => View::Collection,
+            PRACTICE => View::Practice,
+            _ => View::Planner,
+        };
         self.unfold = place == ODDS;
         let list = match place {
             PLANNER => 0,
@@ -82,14 +95,14 @@ impl App {
             ui.horizontal(|ui| {
                 title(ui, "Lab");
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    segmented(ui, &mut self.lab.collection, &[(false, "Planner"), (true, "Collection")]);
+                    segmented(ui, &mut self.lab.view, &[(View::Planner, "Planner"), (View::Practice, "Practice"), (View::Collection, "Collection")]);
                 });
             });
             ui.add_space(8.);
-            if self.lab.collection {
-                page_scroll(ui, "collection", |ui| self.collection(ui, meta));
-            } else {
-                self.planner(ui, meta);
+            match self.lab.view {
+                View::Planner => self.planner(ui, meta),
+                View::Practice => page_scroll(ui, "practice", |ui| self.practice(ui, meta)),
+                View::Collection => page_scroll(ui, "collection", |ui| self.collection(ui, meta)),
             }
         });
         if before.0 != self.cfg.plans || before.1 != self.cfg.augment_goal {
@@ -107,7 +120,7 @@ impl App {
             self.lab.notice = format!("{left} of {all} items and augments are in this patch");
         }
         self.lab.plan = plan;
-        self.lab.collection = false;
+        self.lab.view = View::Planner;
         self.tab = Tab::Lab;
     }
 

@@ -207,7 +207,7 @@ fn run_companion(cfg: Config, data: Arc<data::Data>, args: &[String]) {
         .with_title(NAME)
         .with_icon(egui::IconData::default()) // none; `placement::set_icon` has better ones
         .with_inner_size([1280.0, 820.0])
-        .with_min_inner_size([980.0, 620.0])
+        .with_min_inner_size(ui::SMALLEST)
         .with_visible(false); // shown on the first frame, at the remembered position
     let options = eframe::NativeOptions {
         viewport,

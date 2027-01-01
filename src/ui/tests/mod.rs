@@ -87,12 +87,17 @@ impl Window {
         Window { ctx, app, size: vec2(w, h), scale, time: 0., events: vec![], out: Default::default(), canvas: pictures().map(|_| Default::default()) }
     }
 
+    /// How big the window is in what everything in it is measured in.
+    fn room(&self) -> egui::Vec2 {
+        self.size / self.ctx.zoom_factor()
+    }
+
     fn frame(&mut self) {
         self.time += STEP;
         let viewport = egui::ViewportInfo { native_pixels_per_point: Some(self.scale), focused: Some(true), ..Default::default() };
         let input = egui::RawInput {
             viewports: std::iter::once((egui::ViewportId::ROOT, viewport)).collect(),
-            screen_rect: Some(Rect::from_min_size(pos2(0., 0.), self.size)),
+            screen_rect: Some(Rect::from_min_size(pos2(0., 0.), self.room())),
             time: Some(self.time),
             events: std::mem::take(&mut self.events),
             focused: true,
@@ -128,13 +133,14 @@ impl Window {
     }
 
     fn picture(&self, path: &std::path::Path) {
-        let shapes = self.ctx.tessellate(self.out.shapes.clone(), self.scale);
-        self.canvas.as_ref().unwrap().draw(&shapes, self.size, self.scale).save(path).unwrap();
+        let scale = self.scale * self.ctx.zoom_factor();
+        let shapes = self.ctx.tessellate(self.out.shapes.clone(), scale);
+        self.canvas.as_ref().unwrap().draw(&shapes, self.room(), scale).save(path).unwrap();
     }
 
     /// What can be clicked, front to back.
     fn targets(&self) -> Vec<Rect> {
-        let screen = Rect::from_min_size(pos2(0., 0.), self.size);
+        let screen = Rect::from_min_size(pos2(0., 0.), self.room());
         self.ctx.viewport(|v| {
             let all = v.this_pass.widgets.layers().flat_map(|(_, w)| w);
             all.filter(|w| w.enabled && w.sense.click).map(|w| w.interact_rect.intersect(screen)).filter(|r| r.width() > 2. && r.height() > 2.).collect()
@@ -389,13 +395,15 @@ fn scenes() -> Vec<Scene> {
         s("insights", USUAL, |a| history(a, 1)),
         s("insights, first", FIRST, |a| history(a, 1)),
         s("insights, odd", ODD, |a| history(a, 1)),
-        s("practice", USUAL, |a| history(a, 2)),
+        s("practice", USUAL, |a| lab(a, lab::PRACTICE)),
+        s("practice, no matches", 'e', |a| lab(a, lab::PRACTICE)),
         s("practice, made up", FIRST, |a| {
-            history(a, 2);
+            a.load_history(true);
+            lab(a, lab::PRACTICE);
             a.history_records[0].offers.clear();
         }),
         s("practice, some answers", USUAL, |a| {
-            history(a, 2);
+            lab(a, lab::PRACTICE);
             a.practice.answered(&[(1048, true), (4_020, false), (1077, true), (1047, true), (1029, true)]);
         }),
         s("champions, one hardly played", USUAL, |a| (a.tab, a.search, a.sort) = (Tab::Champions, "fi".into(), ChampSort::Name)),
@@ -527,6 +535,22 @@ fn pictures_to_share_look_right() {
         }
     }
     assert!(wrong.is_empty(), "{} problems\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// Bigger only where there's room, so a page never gets less than it has in the smallest window.
+#[test]
+fn everything_is_bigger_when_there_is_room() {
+    home();
+    for (size, bigger) in [((980., 620., 1.), 1.), ((1280., 820., 1.), 1.2), ((1280., 660., 1.), 1.05), ((2560., 1392., 1.), 1.2)] {
+        let mut w = Window::new(USUAL, true, size);
+        w.settle();
+        assert_eq!(w.ctx.zoom_factor(), bigger, "{size:?}");
+        assert!(w.room().x >= SMALLEST.x && w.room().y >= SMALLEST.y);
+        // and back again
+        w.size = SMALLEST;
+        w.settle();
+        assert_eq!(w.ctx.zoom_factor(), 1.);
+    }
 }
 
 /// What was copied since then would be lost.
@@ -661,11 +685,23 @@ fn done_with_the_first_steps() {
     first_steps(&mut w.app, Some(WindowMode::Borderless), true);
     w.settle();
     assert!(words(&w).iter().any(|t| t == "You're all set"));
-    let (ctx, size) = (w.ctx.clone(), w.size);
+    let (ctx, size) = (w.ctx.clone(), w.room());
     click_text(&ctx, size, "Done", |ctx| w.app.draw(ctx));
     w.settle();
     assert!(!w.app.cfg.first_steps && !Config::load().first_steps);
     assert!(words(&w).iter().any(|t| t == "Recent form") && !words(&w).iter().any(|t| t == "Window mode"));
+}
+
+/// Practice is in the Lab, also for whoever comes from Home.
+#[test]
+fn home_leads_to_practice() {
+    home();
+    let mut w = Window::new(USUAL, true, SIZES[1]);
+    w.settle();
+    let (ctx, size) = (w.ctx.clone(), w.room());
+    click_text(&ctx, size, "Practise picks", |ctx| w.app.draw(ctx));
+    w.settle();
+    assert!(w.app.tab == Tab::Lab && words(&w).iter().any(|t| t == "Your score"));
 }
 
 /// The window opens by itself in champion select, which is no time to read.
@@ -728,7 +764,7 @@ fn wander(name: &str, seed: u64, steps: usize) -> Vec<String> {
                 format!("click {:.0},{:.0}", at.x, at.y)
             }
             75..=84 => {
-                let at = pos2(w.size.x * dice.next() as f32, w.size.y * dice.next() as f32);
+                let at = (w.room() * vec2(dice.next() as f32, dice.next() as f32)).to_pos2();
                 let by = 400. - 1_000. * dice.next() as f32;
                 w.events.push(egui::Event::PointerMoved(at));
                 w.frame();

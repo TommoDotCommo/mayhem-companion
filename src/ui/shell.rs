@@ -87,10 +87,10 @@ const PAGES: [(&str, &str, Tab, usize); 13] = [
     ("Augments", "tier list cards", Tab::Augments, 0),
     ("Match history", "reports games", Tab::History, 0),
     ("Insights", "highlights draft score habits", Tab::History, 1),
-    ("Practice", "quiz trainer", Tab::History, 2),
     ("Challenges", "titles aram god goals", Tab::Challenges, 0),
     ("Patch changes", "rising falling", Tab::Changes, 0),
     ("Build planner", "lab items", Tab::Lab, lab::PLANNER),
+    ("Practice", "lab quiz trainer", Tab::Lab, lab::PRACTICE),
     ("Presets", "lab saved builds share code", Tab::Lab, lab::PRESETS),
     ("Augment odds", "lab chance rerolls", Tab::Lab, lab::ODDS),
     ("Collection", "lab records best pairs augment book", Tab::Lab, lab::COLLECTION),
@@ -147,7 +147,7 @@ impl App {
         let sub = match self.tab {
             Tab::History => self.results.page(),
             Tab::Settings => self.settings_page,
-            Tab::Lab => self.lab.collection as usize,
+            Tab::Lab => self.lab.view as usize,
             _ => 0,
         };
         // most have nothing to show without statistics, so once those are there it's another page
@@ -298,9 +298,9 @@ impl App {
             for (n, (tab, label)) in TABS.into_iter().enumerate() {
                 let label = if live && tab == Tab::ChampSelect { "Live" } else { label };
                 let on = self.tab == tab;
-                let size = if wide { 15. } else { 14. };
+                let size = if wide { 17. } else { 15. };
                 let dot = if live && tab == Tab::ChampSelect { 14. } else { 0. };
-                let w = ui.painter().layout_no_wrap(label.into(), heavy(size), INK).size().x + dot + if wide { 26. } else { 18. };
+                let w = ui.painter().layout_no_wrap(label.into(), heavy(size), INK).size().x + dot + if wide { 26. } else { 16. };
                 let area = Rect::from_center_size(pos2(left + w / 2., y), vec2(w, CONTROL + 3.));
                 let resp = ui.interact(area, ui.id().with(("nav", tab as usize)), Sense::click()).on_hover_cursor(hand);
                 resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, label));
@@ -315,7 +315,7 @@ impl App {
                     if resp.hovered() {
                         ui.painter().rect_filled(area, INNER, OVER);
                     }
-                    text_at(ui, middle, Align2::CENTER_CENTER, label, heavy(size), INK);
+                    smooth_text(ui, middle, label, heavy(size), INK);
                 }
                 if dot > 0. {
                     ui.painter().circle_filled(pos2(area.left() + if wide { 17. } else { 13. }, y + if on { 2. } else { 0. }), 3.5, if on { GOOD } else { SAFE });

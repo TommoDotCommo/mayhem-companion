@@ -340,8 +340,25 @@ pub fn label_edge(middle: Pos2, size: Vec2, round: f32) -> Vec<Pos2> {
 
 /// Words that lean, with their middle there.
 pub fn leaning_text(ui: &Ui, middle: Pos2, text: &str, font: FontId, ink: Color32) -> Shape {
-    let text = ui.painter().layout_no_wrap(text.into(), font, ink);
-    TextShape::new(middle - lean() * (text.size() / 2.), text, ink).with_angle(lean().angle()).into()
+    let (size, text) = smooth(ui, text, font, ink);
+    TextShape::new(middle - lean() * (size / 2.), text, ink).with_angle(lean().angle()).into()
+}
+
+/// Words and their size, for dark ones on something bright and ones that lean. egui thickens the edges of letters,
+/// which makes those jagged: drawn at twice the size and shrunk, they come out smooth.
+fn smooth(ui: &Ui, text: &str, font: FontId, ink: Color32) -> (Vec2, std::sync::Arc<egui::Galley>) {
+    let text = ui.painter().layout_no_wrap(text.into(), FontId::new(font.size * 2., font.family), ink);
+    let size = text.size() / 2.;
+    let mut shape: Shape = TextShape::new(Pos2::ZERO, text, ink).into();
+    shape.transform(egui::emath::TSTransform::from_scaling(0.5));
+    let Shape::Text(t) = shape else { unreachable!() };
+    (size, t.galley)
+}
+
+/// Smooth words with their middle there.
+pub fn smooth_text(ui: &Ui, middle: Pos2, text: &str, font: FontId, ink: Color32) {
+    let (size, text) = smooth(ui, text, font, ink);
+    ui.painter().galley(ui.painter().round_pos_to_pixels(middle - size / 2.), text, ink);
 }
 
 /// A label, for the one thing a view is about.

@@ -258,7 +258,7 @@ impl App {
                 title(ui, "Match history");
                 ui.add_space(12.);
                 if !self.history_records.is_empty() {
-                    segmented(ui, &mut self.results.view, &[(View::Reports, "Reports"), (View::Insights, "Insights"), (View::Practice, "Practice")]);
+                    segmented(ui, &mut self.results.view, &[(View::Reports, "Reports"), (View::Insights, "Insights")]);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if button(ui, "Refresh").clicked() {
@@ -279,10 +279,6 @@ impl App {
             }
             ui.add_space(8.);
             match self.results.view {
-                View::Practice => match meta {
-                    Some(meta) => page_scroll(ui, "practice", |ui| self.practice(ui, meta)),
-                    None => skeleton(ui, 4, 60.),
-                },
                 View::Insights => {
                     self.results.filters(ui, &self.history_records, None);
                     ui.add_space(4.);
@@ -434,7 +430,6 @@ enum View {
     #[default]
     Reports,
     Insights,
-    Practice,
 }
 
 #[derive(Default)]
@@ -447,9 +442,9 @@ pub(super) struct Results {
 }
 
 impl Results {
-    /// Opens a sub-page: 0 reports, 1 insights, 2 practice.
+    /// Opens a sub-page: 0 reports, 1 insights.
     pub(super) fn show(&mut self, page: usize) {
-        self.view = [View::Reports, View::Insights, View::Practice][page.min(2)];
+        self.view = [View::Reports, View::Insights][page.min(1)];
     }
 
     /// Only matches with this in them.

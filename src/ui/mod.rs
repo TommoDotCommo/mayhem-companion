@@ -123,6 +123,8 @@ pub struct App {
     pending_open: Option<(String, String)>,
     /// The window starts hidden; first frame puts it where it was last time, then shows it.
     placed: bool,
+    /// How much bigger everything is drawn because the window has room for it.
+    bigger: f32,
     settings_page: usize,
     settings_query: String,
     /// Where the page for OBS sits: right side, top edge, size.
@@ -188,6 +190,7 @@ impl App {
             best_for_aug: HashMap::new(),
             pending_open: None,
             placed: false,
+            bigger: 1.,
             settings_page: settings::WINDOW,
             settings_query: String::new(),
             stream_look: (false, false, 1.),
@@ -330,6 +333,17 @@ impl App {
     }
 }
 
+/// The smallest the window can be. Every page fits in this.
+pub const SMALLEST: egui::Vec2 = vec2(980., 620.);
+/// How much bigger everything gets at most, which is at the size the window first opens in.
+const BIGGEST: f32 = 1.2;
+
+/// How much bigger everything can be in a window of this size. In steps, because the letters are drawn again for each.
+fn roomy(window: egui::Vec2) -> f32 {
+    let room = (window / SMALLEST).min_elem().clamp(1., BIGGEST);
+    (room * 20. + 0.001).floor() / 20.
+}
+
 /// Something people see or hear outside the window. Tests press every button, so not there.
 fn outside(act: impl FnOnce()) {
     if !cfg!(test) {
@@ -375,8 +389,19 @@ impl eframe::App for App {
 }
 
 impl App {
+    /// Everything is drawn bigger from the next frame on, if the window has room. Ctrl and + or - still work on top.
+    fn fit(&mut self, ctx: &egui::Context) {
+        let window = ctx.screen_rect().size() * ctx.zoom_factor();
+        let bigger = roomy(window);
+        if window.min_elem() > 1. && bigger != self.bigger {
+            ctx.set_zoom_factor(ctx.zoom_factor() / self.bigger * bigger);
+            self.bigger = bigger;
+        }
+    }
+
     /// One frame, whatever it's drawn on.
     fn draw(&mut self, ctx: &egui::Context) {
+        self.fit(ctx);
         let behind = ctx.layer_painter(egui::LayerId::background()).add(egui::Shape::Noop);
         set_scrolled(ctx, 0.);
         self.mark.asleep = self.data.meta_cached().is_none() && self.data.load_error("meta").is_some();

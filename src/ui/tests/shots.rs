@@ -274,13 +274,13 @@ fn pictures_for_the_readme() {
         playing(a, &cards);
         a.shared.write().unwrap().cards.clear();
     });
-    shot("practice", &|a| history(a, 2));
+    shot("practice", &|a| lab(a, lab::PRACTICE));
     let questions = crate::draft::past_questions(&games);
     let answered = |a: &mut App, right: bool| {
         let q = &questions[if right { 5 } else { 9 }];
         let worst = q.cards.iter().max_by_key(|c| c.1 .0).unwrap().0;
         (a.practice.answer, a.practice.question) = (Some(if right { q.best() } else { worst }), Some(q.clone()));
-        history(a, 2);
+        lab(a, lab::PRACTICE);
     };
     shot("practice, right", &|a| answered(a, true));
     shot("practice, wrong", &|a| answered(a, false));

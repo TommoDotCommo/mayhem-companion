@@ -169,8 +169,8 @@ impl App {
                     shared = Some(share::Card::of_match(game, Some(meta), art));
                 }
                 if button(ui, "Practise picks").on_hover_text("Offers from your own games: which card wins most?").clicked() {
-                    app.tab = Tab::History;
-                    app.results.show(2);
+                    app.tab = Tab::Lab;
+                    app.lab.show(lab::PRACTICE);
                 }
             });
         });
