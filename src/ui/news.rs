@@ -3,7 +3,14 @@ use super::*;
 use semver::Version;
 
 /// By version, the newest first: what you'd notice, in a few words each, starting with what matters most.
-const NEWS: [(&str, &[(&str, &str)]); 5] = [
+const NEWS: [(&str, &[(&str, &str)]); 6] = [
+    (
+        "0.22.0",
+        &[
+            ("Bigger, smoother text", "Everything in the window is up to a fifth bigger. In a small window it stays as it was, so it all fits."),
+            ("Practice is in the Lab", "It used to be under History."),
+        ],
+    ),
     (
         "0.21.0",
         &[
@@ -100,7 +107,7 @@ fn whoever_updates_hears_what_is_new_to_them() {
     // before a release there has to be something about it
     assert!(v(NEWS[0].0) >= v(env!("CARGO_PKG_VERSION")));
     assert!(NEWS.windows(2).all(|n| v(n[0].0) > v(n[1].0)), "the newest first");
-    assert_eq!(since(&v("0.20.0")).len(), NEWS[0].1.len());
+    assert_eq!(since(&v("0.21.0")).len(), NEWS[0].1.len());
     assert!(since(&v("0.14.0")).iter().any(|n| n.0.contains("now Mayhaps")), "its name isn't what they remember");
     assert!(since(&v("99.0.0")).is_empty());
 }
