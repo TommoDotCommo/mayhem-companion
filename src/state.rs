@@ -226,6 +226,15 @@ pub struct GameState {
     pub playing: Option<crate::builds::Playing>,
 }
 
+/// How adding a champion's builds to the in-game shop went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Import {
+    pub champ: u32,
+    /// The build that opens first, as an index into the champion's clusters.
+    pub first: usize,
+    pub ok: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Client {
     #[default]
@@ -239,6 +248,8 @@ pub struct Shared {
     /// None = not checked yet / not in a game flow.
     pub mayhem: Option<bool>,
     pub champ_select: Option<ChampSelectState>,
+    /// None = nothing added for this champion yet.
+    pub import: Option<Import>,
     pub game: Option<GameState>,
     /// The last champion we played or picked (keeps the companion useful after a game).
     pub last_champ: Option<u32>,
@@ -269,6 +280,7 @@ impl Default for Shared {
             phase: String::new(),
             mayhem: None,
             champ_select: None,
+            import: None,
             game: None,
             last_champ: None,
             status: String::new(),

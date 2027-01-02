@@ -504,6 +504,7 @@ impl App {
         }
         let (name, idx) = &styles[at];
         let main = &groups[idx[0]];
+        let sent = self.shared.read().unwrap().import.filter(|i| i.champ == cid);
         let (is_best, is_popular) = (styles.len() > 1 && best == Some(at), styles.len() > 1 && popular == Some(at));
         let tags = usize::from(is_best) + usize::from(is_popular);
         let labels = |ui: &mut Ui| {
@@ -519,7 +520,7 @@ impl App {
             let beside = ui.available_width() > 620.;
             ui.horizontal(|ui| {
                 ui.label(RichText::new(pct(main.wr)).font(heavy(30.)).color(wr_color(main.wr - base)));
-                let room = ui.available_width() - if import { 150. } else { 0. } - if beside { 130. * tags as f32 } else { 0. };
+                let room = ui.available_width() - if import { 230. } else { 0. } - if beside { 130. * tags as f32 } else { 0. };
                 ui.vertical(|ui| {
                     ui.set_max_width(room.max(120.));
                     ui.spacing_mut().item_spacing.y = 1.;
@@ -531,7 +532,7 @@ impl App {
                     ui.add(egui::Label::new(RichText::new(line).color(DIM)).truncate());
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if import && primary(ui, "Import to client").clicked() {
+                    if import && self.import_state(ui, sent, idx, styles.len() > 1) {
                         let _ = self.tx.send(Msg::Ui(UiCmd::ImportBuild { champ: cid, cluster: idx[0] }));
                         self.notify(format!("Sent the {name} build to League"));
                     }
@@ -598,6 +599,31 @@ impl App {
                 });
             }
         });
+    }
+
+    /// Whether this build is in the in-game shop yet. They all get there by themselves, so there's only
+    /// something to press to open on this one, or when that didn't work or is off. True when it's pressed.
+    fn import_state(&self, ui: &mut Ui, sent: Option<Import>, style: &[usize], several: bool) -> bool {
+        let auto = self.cfg.import_item_set;
+        match sent {
+            Some(s) if s.ok => {
+                let first = style.contains(&s.first);
+                let hint = "The shop opens on this build. The others are there too.";
+                let pressed = several && button_if(ui, !first, if first { "First in shop" } else { "Put first" }).on_hover_text("Open the shop on this build, and expect it before your first item").on_disabled_hover_text(hint).clicked();
+                chip(ui, if auto { "✓ Auto-imported" } else { "✓ Imported" }, GOOD, BUFF).on_hover_text("Every build for this champion is in the in-game shop, on the pages that start with [Mayhem]");
+                pressed
+            }
+            Some(_) => {
+                let pressed = primary(ui, "Try again").clicked();
+                ui.label(RichText::new("Import failed").font(semi(13.)).color(BAD));
+                pressed
+            }
+            None if auto => {
+                ui.label(RichText::new("Importing").font(semi(13.)).color(DIM)).on_hover_text("Builds are added to the in-game shop by themselves");
+                false
+            }
+            None => primary(ui, "Import to client").on_hover_text("Automatic import is off in Settings").clicked(),
+        }
     }
 
     /// Which ability to max first, and what wins more if that's something else.

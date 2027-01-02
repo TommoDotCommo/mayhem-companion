@@ -185,6 +185,7 @@ fn champ_select(app: &mut App) {
         trades: vec![trade(1, 32, "RECEIVED"), trade(2, 222, "AVAILABLE"), trade(3, 99, "SENT")],
     });
     s.mastery = [(ANNIE, 12), (32, 3), (2008, 31)].into();
+    s.import = Some(Import { champ: ANNIE, first: 0, ok: true });
 }
 
 fn in_game(app: &mut App) {
@@ -324,6 +325,14 @@ fn scenes() -> Vec<Scene> {
             (s.client, s.update_ready) = (Client::Connected, "v0.99.0".into());
         }),
         s("champion select", USUAL, champ_select),
+        s("champion select, another build first", USUAL, |a| {
+            champ_select(a);
+            a.build_style = (ANNIE, 1);
+        }),
+        s("champion select, import failed", USUAL, |a| {
+            champ_select(a);
+            a.shared.write().unwrap().import.as_mut().unwrap().ok = false;
+        }),
         s("champion select without a pick", 'e', |a| {
             champ_select(a);
             let mut s = a.shared.write().unwrap();
@@ -690,6 +699,31 @@ fn done_with_the_first_steps() {
     w.settle();
     assert!(!w.app.cfg.first_steps && !Config::load().first_steps);
     assert!(words(&w).iter().any(|t| t == "Recent form") && !words(&w).iter().any(|t| t == "Window mode"));
+}
+
+/// Builds go to the shop by themselves, so there's only an import button when they didn't.
+#[test]
+fn builds_say_they_were_imported() {
+    home();
+    let mut w = Window::new(USUAL, true, SIZES[1]);
+    champ_select(&mut w.app);
+    let mut shows = |auto, import, style| {
+        w.app.cfg.import_item_set = auto;
+        w.app.build_style = (ANNIE, style);
+        w.app.shared.write().unwrap().import = import;
+        w.settle();
+        let all = words(&w);
+        ["Importing", "✓ Auto-imported", "✓ Imported", "First in shop", "Put first", "Import failed", "Try again", "Import to client"].into_iter().filter(|t| all.iter().any(|x| x == t)).collect::<Vec<_>>()
+    };
+    let sent = |ok| Some(Import { champ: ANNIE, first: 0, ok });
+    assert_eq!(shows(true, None, 0), ["Importing"]);
+    assert_eq!(shows(true, sent(true), 0), ["✓ Auto-imported", "First in shop"]);
+    assert_eq!(shows(true, sent(true), 1), ["✓ Auto-imported", "Put first"]);
+    assert_eq!(shows(true, sent(false), 0), ["Import failed", "Try again"]);
+    assert_eq!(shows(false, None, 0), ["Import to client"]);
+    assert_eq!(shows(false, sent(true), 0), ["✓ Imported", "First in shop"]);
+    // what's known about another champion says nothing about this one
+    assert_eq!(shows(true, Some(Import { champ: 32, first: 0, ok: true }), 0), ["Importing"]);
 }
 
 /// Practice is in the Lab, also for whoever comes from Home.

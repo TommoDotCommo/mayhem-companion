@@ -525,6 +525,9 @@ impl Engine {
             if my_champ > 0 {
                 sh.last_champ = Some(my_champ);
             }
+            if champ_changed {
+                sh.import = None;
+            }
         }
         repaint();
         if champ_changed {
@@ -538,6 +541,9 @@ impl Engine {
         let (meta, detail) = match (self.data.meta(), self.data.champ(cid)) {
             (Ok(m), Ok(d)) => (m, d),
             (Err(e), _) | (_, Err(e)) => {
+                if import {
+                    self.shared.write().unwrap().import = Some(Import { champ: cid, first: prefer_cluster.unwrap_or(0), ok: false });
+                }
                 self.status(format!("Couldn't load data: {e}"));
                 return;
             }
@@ -765,7 +771,8 @@ impl Engine {
     fn import(&self, meta: &Meta, detail: &ChampDetail, cid: u32, prefer_cluster: Option<usize>) {
         let Some(lcu) = &self.lcu else { return };
         let mut notes: Vec<String> = vec![];
-        if self.cfg.import_item_set {
+        // a build picked by hand is added with the automatic import off too
+        if self.cfg.import_item_set || prefer_cluster.is_some() {
             if self.cfg.replace_tool_builds {
                 let alias = meta.champs.get(&cid.to_string()).map(|c| c.alias.as_str()).unwrap_or("");
                 for title in remove_tool_files(std::path::Path::new(&self.cfg.league_dir), alias) {
@@ -776,6 +783,7 @@ impl Engine {
             let sets =
                 make_item_sets(meta, detail, cid, prefer_cluster, self.cfg.combined_item_sets, recipes.as_deref(), self.cfg.starting_gold);
             let ok = !sets.is_empty() && import_item_sets(lcu, &sets, cid, self.cfg.replace_tool_builds);
+            self.shared.write().unwrap().import = Some(Import { champ: cid, first: prefer_cluster.unwrap_or(0), ok });
             notes.push(if !ok {
                 "item sets ✗".to_string()
             } else if sets.len() == 1 {

@@ -23,6 +23,8 @@ pub struct Snapshot {
     pub phase: String,
     pub mayhem: Option<bool>,
     pub champ_select: Option<ChampSelectState>,
+    #[serde(default)]
+    pub import: Option<crate::state::Import>,
     pub game: Option<GameState>,
     pub last_champ: Option<u32>,
     pub status: String,
@@ -111,6 +113,7 @@ fn snapshot(shared: &SharedRef) -> Snapshot {
         phase: s.phase.clone(),
         mayhem: s.mayhem,
         champ_select: s.champ_select.clone(),
+        import: s.import,
         game: s.game.clone(),
         last_champ: s.last_champ,
         status: s.status.clone(),
@@ -253,6 +256,7 @@ pub fn connect(shared: SharedRef, cmds: Receiver<crate::engine::Msg>) {
                             s.phase = snap.phase;
                             s.mayhem = snap.mayhem;
                             s.champ_select = snap.champ_select;
+                            s.import = snap.import;
                             s.game = snap.game;
                             s.last_champ = snap.last_champ;
                             s.status = snap.status;
