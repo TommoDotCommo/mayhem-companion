@@ -3,7 +3,17 @@ use super::*;
 use semver::Version;
 
 /// By version, the newest first: what you'd notice, in a few words each, starting with what matters most.
-const NEWS: [(&str, &[(&str, &str)]); 7] = [
+const NEWS: [(&str, &[(&str, &str)]); 8] = [
+    (
+        "0.24.0",
+        &[
+            ("See that your builds are imported", "Champion select says so on the build. Put first opens the shop on a different one."),
+            ("Small cards you can read", "The ones when you die and while the game loads no longer shrink with the F8 panel until they're tiny."),
+            ("Relic timers start less early", "After a pickup with a champion standing on the relic, they could run out a second or two too soon."),
+            ("Recent form has a scale", "The graph on Home and in Insights says how many wins you're up or down, and how to read it."),
+            ("Importing by hand works again", "With automatic import off, the button didn't add anything to the shop."),
+        ],
+    ),
     (
         "0.23.0",
         &[
@@ -115,7 +125,7 @@ fn whoever_updates_hears_what_is_new_to_them() {
     // before a release there has to be something about it
     assert!(v(NEWS[0].0) >= v(env!("CARGO_PKG_VERSION")));
     assert!(NEWS.windows(2).all(|n| v(n[0].0) > v(n[1].0)), "the newest first");
-    assert_eq!(since(&v("0.22.0")).len(), NEWS[0].1.len());
+    assert_eq!(since(&v("0.23.0")).len(), NEWS[0].1.len());
     assert!(since(&v("0.14.0")).iter().any(|n| n.0.contains("now Mayhaps")), "its name isn't what they remember");
     assert!(since(&v("99.0.0")).is_empty());
 }
