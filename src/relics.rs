@@ -161,7 +161,7 @@ impl Tracker {
         }
     }
 
-    /// One look at all four relics. `beam`: a champion arriving -> the heal landing.
+    /// One look at all four relics. `beam`: a champion arriving -> the timer starting.
     /// `offset`: the "+" vanishing -> the timer starting.
     pub fn step(&mut self, now: f64, ready: &mut [f64; 4], margin: &mut [f64; 4], looks: [Look; 4], beam: f64, offset: f64) -> Vec<Event> {
         let mut events = vec![];
@@ -235,7 +235,8 @@ impl Tracker {
                     let (at, error) = if to - from <= 0.35 {
                         (to, 0.5)
                     } else if let Some(t) = s.reach.filter(|t| *t <= to) {
-                        ((t + beam).clamp(from, to), 2.0)
+                        // `beam` is all the way to the timer, and `offset` is added to every one of these below
+                        ((t + beam - offset).clamp(from, to), 2.0)
                     } else {
                         ((from + to) / 2.0, (to - from) / 2.0)
                     };
@@ -370,11 +371,12 @@ mod tests {
         ready: [f64; 4],
         margin: [f64; 4],
         now: f64,
+        offset: f64,
         events: Vec<Event>,
     }
     impl Sim {
         fn new() -> Self {
-            Self { t: Tracker::new(90.0), ready: [10.0; 4], margin: [0.0; 4], now: 0.0, events: vec![] }
+            Self { t: Tracker::new(90.0), ready: [10.0; 4], margin: [0.0; 4], now: 0.0, offset: 0.0, events: vec![] }
         }
         fn run(&mut self, secs: f64, icons: [Icon; 4]) -> &mut Self {
             self.run_reached(secs, icons, false)
@@ -384,7 +386,7 @@ mod tests {
             while self.now < end {
                 self.now += 0.1;
                 let looks = icons.map(|icon| Look { icon, reached: reached && icon == Icon::Covered });
-                self.events.extend(self.t.step(self.now, &mut self.ready, &mut self.margin, looks, 3.0, 0.0));
+                self.events.extend(self.t.step(self.now, &mut self.ready, &mut self.margin, looks, 3.0, self.offset));
             }
             self
         }
@@ -442,6 +444,12 @@ mod tests {
         s.run(9.9, [Gone; 4]).run(10.0, [Up; 4]).run_reached(12.0, [Covered, Up, Up, Up], true).run(2.0, [Gone, Up, Up, Up]);
         assert!((s.ready[0] - 113.0).abs() < 0.5, "{}", s.ready[0]);
         assert_eq!(s.margin[0], 2.0);
+        // how long the "+" takes to go has nothing to do with it
+        for offset in [-1.6, 0.8] {
+            let mut s = Sim { offset, ..Sim::new() };
+            s.run(9.9, [Gone; 4]).run(10.0, [Up; 4]).run_reached(12.0, [Covered, Up, Up, Up], true).run(2.0, [Gone, Up, Up, Up]);
+            assert!((s.ready[0] - 113.0).abs() < 0.5, "{offset}: {}", s.ready[0]);
+        }
     }
 
     #[test]
