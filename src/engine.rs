@@ -93,6 +93,21 @@ pub const ITEMS: &str = "Items";
 /// Starts the title of each friend's line.
 pub const PARTY: &str = "Party · ";
 
+/// Measured in a real match: for a minute of loading the clock said 0.02 and there were no events.
+fn still_loading(live: &Value) -> bool {
+    let started = live["events"]["Events"].as_array().into_iter().flatten().any(|e| e["EventName"] == "GameStart");
+    !started && live["gameData"]["gameTime"].as_f64().unwrap_or(0.) < 3.
+}
+
+#[test]
+fn the_loading_screen_is_not_the_match() {
+    let live = |t: f64, events: Value| serde_json::json!({"gameData": {"gameTime": t}, "events": {"Events": events}});
+    assert!(still_loading(&live(0.02, serde_json::json!([]))));
+    assert!(!still_loading(&live(0.96, serde_json::json!([{"EventName": "GameStart"}]))));
+    // opened in the middle of one, should the first event ever be missing
+    assert!(!still_loading(&live(420., serde_json::json!([]))));
+}
+
 fn u32_of(v: &Value) -> u32 {
     v.as_u64().unwrap_or(0) as u32
 }
@@ -1099,8 +1114,33 @@ impl Engine {
         }
     }
 
+    /// The game answers during the loading screen too: all ten players, and a clock that stands still.
+    fn while_loading(&mut self, v: &Value) {
+        self.scan.lock().unwrap().set_mode(ScanMode::Off);
+        let Ok(meta) = self.data.meta() else { return };
+        let active = &v["activePlayer"];
+        let name = active["riotId"].as_str().or(active["summonerName"].as_str()).unwrap_or("");
+        let players = v["allPlayers"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let me = players.iter().find(|p| p["riotId"].as_str() == Some(name) || p["summonerName"].as_str() == Some(name));
+        let Some(side) = me.and_then(|p| p["team"].as_str()) else { return self.find_matchup() };
+        let team = |mine: bool| -> Vec<u32> {
+            let all = players.iter().filter(|p| (p["team"].as_str() == Some(side)) == mine);
+            all.filter_map(|p| meta.find_champ(p["rawChampionName"].as_str()?.rsplit('_').next()?)).collect()
+        };
+        let (ours, theirs) = (team(true), team(false));
+        // the client may have listed only some of them
+        let known = self.matchup.as_ref().is_some_and(|m| m.ours.len() >= ours.len() && m.theirs.len() >= theirs.len());
+        if !known && !theirs.is_empty() {
+            self.set_matchup(&ours, &theirs, Some(side == "ORDER"), true);
+        }
+    }
+
     fn poll_live(&mut self) {
-        let Some(v) = world::live() else {
+        let live = world::live();
+        if let Some(v) = live.as_ref().filter(|v| !self.game_seen && still_loading(v)) {
+            return self.while_loading(v);
+        }
+        let Some(v) = live else {
             self.scan.lock().unwrap().set_mode(ScanMode::Off); // loading screen
             if !self.game_seen {
                 self.find_matchup();

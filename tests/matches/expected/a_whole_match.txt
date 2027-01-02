@@ -18,20 +18,20 @@
   3:12  relic: 2 taken
   3:56  relic: 0 taken
   4:01  relic: 3 taken
-  4:21  voice: Your outer relic in ten seconds.
+  4:20  voice: Your outer relic in ten seconds.
   4:25  cards: It's Critical B (7/12) Reroll, Quickstep A (6/12) Keep, BEES!!! B (8/12) Reroll
   4:26  voice: Keep Quickstep, in the middle. Reroll the others.
   4:36  picked: round 2: It's Critical
   4:36  cards: none
   4:36  voice: Enemy outer relic coming up.
   4:43  relic: 1 taken
-  5:16  voice: Your inner relic in ten seconds.
+  5:15  voice: Your inner relic in ten seconds.
   5:20  next buy: Shadowflame
-  5:21  voice: Enemy inner relic in ten seconds.
+  5:20  voice: Enemy inner relic in ten seconds.
   5:22  call: Push: 2 enemies down, first back in 22 s
   5:22  voice: Push. Two enemies down. The inhibitor turret is next.
   5:39  call: over
-  6:03  voice: Your outer relic in ten seconds.
+  6:02  voice: Your outer relic in ten seconds.
   7:01  relic: 2 taken
   7:50  next buy: Rabadon's Deathcap
   8:20  voice: Enemy outer relic in ten seconds.

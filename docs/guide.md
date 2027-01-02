@@ -75,7 +75,7 @@ The bonus offer after a pentakill is recognised and doesn't use up a round. Ther
 
 ## During the match
 
-**The F8 panel** leads with your next buy, or the dearest part of it you can afford. Boots come second, as on the shop page. Buy another item instead and they move to the end. It opens when you die, closes when you're back and keeps out of the way of cards. It also compares builds, points out items that are popular but below average on your champion, and suggests answers to enemy armour, magic resistance or healing. You can drag and resize it under **Settings → In game**.
+**The F8 panel** leads with your next buy, or the dearest part of it you can afford. Boots come second, as on the shop page. Buy another item instead and they move to the end. When you die, a small card in the corner shows just that buy, until you're back or cards come up. **F8** hides the card, and pressed again opens the whole panel. The panel also compares builds, points out items that are popular but below average on your champion, and suggests answers to enemy armour, magic resistance or healing. You can drag and resize it under **Settings → In game**.
 
 **Skills,** in the same panel and in Live, shows the order most people max their abilities in, and what to level next. If another common order wins at least a point more, it's listed underneath with the difference and how many people play it, until it's too late to switch. Start levelling that way and the advice follows. "Maybe due to the build" means people may win more with it because of what they buy, so check that it suits your items first.
 
@@ -152,7 +152,7 @@ Both are off until you turn them on in **Settings**.
 | | |
 | --- | --- |
 | **F7** | open or close the window |
-| **F8** | the panel in game |
+| **F8** | the panel in game, or hide the card with your next buy |
 | **F9** | save a screenshot for a bug report, in game |
 | **F10** | read the cards again |
 | **Tab** (held) | also sets the relic timers from the scoreboard |

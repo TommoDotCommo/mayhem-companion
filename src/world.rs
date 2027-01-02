@@ -296,7 +296,7 @@ pub fn in_front() -> bool {
     front
 }
 
-/// Only the scoreboard key and, while cards are up, the left mouse button are ever asked for.
+/// For the scoreboard key and, while cards are up, the left mouse button. The overlay looks at its own shortcuts itself.
 pub fn key(vk: u32) -> bool {
     if let Some(down) = stage(|s| s.keys.contains(&vk)) {
         return down;

@@ -254,9 +254,12 @@ impl Tracker {
         events
     }
 
-    /// The scoreboard's own countdown for a relic: the truth.
-    pub fn board(&mut self, i: usize, exact: f64, ready: &mut [f64; 4], margin: &mut [f64; 4]) -> Lesson {
+    /// The scoreboard's own countdown for a relic, as the earliest and latest it can be back: the truth.
+    /// A timer that fits already stays, so each look can only make it more exact.
+    pub fn board(&mut self, i: usize, (from, to): (f64, f64), ready: &mut [f64; 4], margin: &mut [f64; 4]) -> Lesson {
         let s = self.slots[i];
+        let near = ready[i].clamp(from, to);
+        let exact = if (ready[i] - near).abs() < 1.0 { near } else { (from + to) / 2.0 };
         let start = exact - self.respawn;
         let lesson = Lesson {
             from_vanish: s.learn_pickup.map(|t| start - t).filter(|d| (-3.0..3.0).contains(d)),
@@ -279,6 +282,12 @@ impl Tracker {
             *s = Slot { ready: now, trusted: true, last_up: Some(now), ..Default::default() };
         }
     }
+}
+
+/// When a relic can be back if the scoreboard said `secs`, seen at some moment from `before` to `after`.
+/// The game rounds up, so "1:17" is anything over 76 seconds.
+pub fn board_span(secs: u32, before: f64, after: f64) -> (f64, f64) {
+    (before + secs as f64 - 0.99, after + secs as f64)
 }
 
 /// The countdown to draw over a relic that's down. Past a few seconds of doubt it says so.
@@ -439,7 +448,7 @@ mod tests {
     fn the_scoreboard_wins_and_only_a_lasting_plus_overrules_it() {
         let mut s = Sim::new();
         s.run(9.9, [Gone; 4]).run(10.0, [Up; 4]).run(2.0, [Gone, Up, Up, Up]);
-        let lesson = s.t.board(0, 110.6, &mut s.ready, &mut s.margin);
+        let lesson = s.t.board(0, (110.6, 110.6), &mut s.ready, &mut s.margin);
         assert!((lesson.from_vanish.unwrap() - 0.6).abs() < 0.4);
         s.run(2.0, [Up; 4]);
         assert_eq!(s.ready[0], 110.6);
@@ -449,6 +458,25 @@ mod tests {
         s.ready[1] = s.now + 90.0;
         s.run(1.0, [Up; 4]);
         assert!(s.ready[1] > s.now + 80.0);
+    }
+
+    #[test]
+    fn the_timer_says_what_the_scoreboard_says() {
+        // whatever it was before, and however often the scoreboard is read
+        for was in [104.3, 105.0, 105.6, 90.0, 130.0] {
+            let mut s = Sim::new();
+            s.ready[0] = was;
+            for look in 0..200 {
+                let now = 28.0 + look as f64 * 0.13;
+                let secs = (105.0 - now).ceil() as u32;
+                s.t.board(0, board_span(secs, now, now + 0.05), &mut s.ready, &mut s.margin);
+                // just as the number changes it can still be the one before, for as long as reading it took
+                if (105.0 - now).fract() > 0.06 && (105.0 - now).fract() < 0.94 {
+                    assert_eq!(countdown(s.ready[0] - now, s.margin[0]), format!("{}:{:02}", secs / 60, secs % 60), "{was}, {now}");
+                }
+            }
+            assert!((s.ready[0] - 105.0).abs() < 0.2, "{was}: {}", s.ready[0]);
+        }
     }
 
     #[test]

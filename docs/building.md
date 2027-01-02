@@ -57,7 +57,7 @@ The tagline is in `src/face.rs`, `art/make.py`, `assets/app.rc` and `assets/app.
 | --- | --- |
 | `--demo <Champion> [round]` | a pretend champion select |
 | `--scan <Champion>` | one look at the screen, logged |
-| `--render <in.png> <out.png> <Champion> [round] [x y size] [build=crit] [strip] [loading] [panel] [film]` | draws the badges onto a screenshot, plus whatever else you name: relic timers on a minimap at that place and size, the push strip, the loading card or the F8 panel. With `film`, `<out.png>` is a folder and gets 25 pictures a second of the badges coming in |
+| `--render <in.png> <out.png> <Champion> [round] [x y size] [build=crit] [strip] [loading] [panel] [dead] [film]` | draws the badges onto a screenshot, plus whatever else you name: relic timers on a minimap at that place and size, the push strip, the loading card, the F8 panel or the card you see when you die. With `film`, `<out.png>` is a folder and gets 25 pictures a second of the badges coming in |
 | `--find-minimap <screenshot.png>` | logs where it finds the minimap |
 | `--replay <file.rec>` | runs the real app over a recorded match, in a folder of its own and faster than real time, then lists every decision that differs in a `.txt` beside it |
 | `--balance` | logs the balance changes |

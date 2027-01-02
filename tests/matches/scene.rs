@@ -95,7 +95,7 @@ impl Game {
                 "isDead": back.is_some(), "respawnTimer": back.unwrap_or(0.), "level": level, "items": items,
                 "scores": {"kills": i, "deaths": 1, "assists": 2}})
         };
-        let mut events = vec![];
+        let mut events = vec![(0., json!({"EventName": "GameStart"}))];
         for (i, at, _) in &self.deaths {
             events.push((*at, json!({"EventName": "ChampionKill", "VictimName": format!("Player {}", i + 1), "KillerName": format!("Player {}", (i + 5) % 10 + 1), "Assisters": []})));
         }
@@ -151,8 +151,11 @@ impl Scene {
         self.at(at + 4., Entry::Phase("GameStart".into()));
         self.at(at + 6., Entry::Phase("InProgress".into()));
         self.window(at + 6.);
+        // loading: first nothing, then everyone's champion with a clock that stands still
+        let mut waiting = game.live(0.02);
+        waiting["events"]["Events"] = json!([]);
         for t in 6..20 {
-            self.at(at + t as f64, Entry::Live(None)); // loading
+            self.at(at + t as f64, Entry::Live((t > 10).then(|| waiting.clone())));
         }
         self.play(at + 20., game);
     }
@@ -323,7 +326,7 @@ impl Scene {
             let now = t + k as f64;
             for i in 0..4 {
                 let ready = taken.iter().filter(|r| r.0 == i && r.1 <= now).map(|r| r.1 + RESPAWN).fold(FIRST_UP[i], f64::max);
-                let left = (ready - now).max(0.) as u32;
+                let left = (ready - now).max(0.).ceil() as u32; // measured: the game rounds up
                 let text = if left > 0 { format!("{}:{:02}", left / 60, left % 60) } else { String::new() };
                 self.timer(now, i, &text);
             }

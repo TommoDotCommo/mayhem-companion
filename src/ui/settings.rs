@@ -322,8 +322,8 @@ impl App {
     fn set_game(&mut self, ui: &mut Ui) -> bool {
         let c = &mut self.cfg;
         let mut changed = false;
-        let panel = format!("Open the {} panel when you die", c.panel_hotkey);
-        changed |= toggle(ui, &panel, "Closes when you respawn, and stays out of the way of augment cards.", &mut c.panel_on_death);
+        let about = format!("A small card in the corner. {} hides it, and pressed again opens the whole panel.", c.panel_hotkey);
+        changed |= toggle(ui, "Show your next buy when you die", &about, &mut c.panel_on_death);
         let kit = "Ranks augments by ARAMKit's results for the build you're playing, and shows which ability to max. Off: every build counts together.";
         changed |= toggle(ui, "Rate augments for your build", kit, &mut c.aramkit);
         section(ui, "On screen while you play");

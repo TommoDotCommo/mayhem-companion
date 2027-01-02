@@ -855,6 +855,7 @@ impl Scanner {
     pub fn relic_sync(&mut self, relics: &RelicRef) {
         let (sw, sh) = self.reader.screen;
         let (x0, w) = ((sw as f32 * 0.30) as i32, (sw as f32 * 0.40) as i32);
+        let before = relics.lock().unwrap().now();
         let mut lines = vec![];
         match self.relic_band {
             Some((top, bottom)) => lines.extend(self.reader.read(x0, top, w, bottom - top).unwrap_or_default()),
@@ -966,14 +967,14 @@ impl Scanner {
                 }
                 continue;
             };
-            let exact = now + secs as f64 + 0.5;
+            let span = crate::relics::board_span(secs, before.min(now), now);
             // how far off the timer was (the minimap watch, a hotkey, or the first spawn)
-            let off = c.ready_at[k] - exact;
+            let off = c.ready_at[k] - c.ready_at[k].clamp(span.0, span.1);
             world::did("relic check", &k.to_string(), Some(off));
             if off.abs() > 1.0 {
                 log::info!("relic {k}: scoreboard {secs}s, timer was {off:+.1}s off (expected within {:.1}s)", c.margin[k]);
             }
-            let lesson = self.tracker.board(k, exact, &mut c.ready_at, &mut c.margin);
+            let lesson = self.tracker.board(k, span, &mut c.ready_at, &mut c.margin);
             if let Some(d) = lesson.from_vanish {
                 self.cal.offset.add(d);
                 log::info!("relic {k}: + vanished -> timer start {d:+.2}s; using {:+.2}s ({} samples)", self.cal.offset.v, self.cal.offset.n);
@@ -1360,6 +1361,9 @@ impl Learned {
 struct Calibration {
     offset: Learned,
     beam: Learned,
+    /// Until 0.22 the scoreboard was taken to round down, which made both a second too long.
+    #[serde(default)]
+    rounds_up: bool,
 }
 
 impl Calibration {
@@ -1371,7 +1375,18 @@ impl Calibration {
         std::fs::read_to_string(Self::path())
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or(Calibration { offset: Learned { v: 0.0, n: 0 }, beam: Learned { v: default_beam, n: 0 } })
+            .map(Self::upgraded)
+            .unwrap_or(Calibration { offset: Learned { v: 0.0, n: 0 }, beam: Learned { v: default_beam, n: 0 }, rounds_up: true })
+    }
+
+    fn upgraded(mut self) -> Calibration {
+        if !self.rounds_up {
+            for l in [&mut self.offset, &mut self.beam].into_iter().filter(|l| l.n > 0) {
+                l.v -= 1.0;
+            }
+            self.rounds_up = true;
+        }
+        self
     }
 
     fn save(&self) {
@@ -1379,6 +1394,15 @@ impl Calibration {
             let _ = std::fs::write(Self::path(), t);
         }
     }
+}
+
+#[test]
+fn what_was_learned_from_late_timers_is_put_right_once() {
+    let old: Calibration = serde_json::from_str(r#"{"offset":{"v":-0.6,"n":30},"beam":{"v":2.5,"n":0}}"#).unwrap();
+    let new = old.upgraded();
+    assert!((new.offset.v + 1.6).abs() < 1e-9 && new.beam.v == 2.5);
+    let again: Calibration = serde_json::from_str(&serde_json::to_string(&new).unwrap()).unwrap();
+    assert_eq!(again.upgraded().offset.v, new.offset.v);
 }
 
 /// Distance from (cx, cy) to the nearest champion icon centre within `search` px: a ring of

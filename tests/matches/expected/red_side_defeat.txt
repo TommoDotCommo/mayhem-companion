@@ -14,7 +14,7 @@
   3:31  relic: 3 taken
   3:40  death: dead
   3:40  voice: You can buy Sorcerer's Shoes.
-  3:51  voice: Your outer relic in ten seconds.
+  3:50  voice: Your outer relic in ten seconds.
   3:55  death: alive
   4:30  cards: Shrink Ray C (9/12) Skip, Terror D (10/12) Skip, Soul Siphon S+ (1/12) Take
   4:31  voice: Take Soul Siphon, on the right.

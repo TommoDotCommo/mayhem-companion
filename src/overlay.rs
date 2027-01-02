@@ -414,6 +414,9 @@ const PANEL: [u8; 3] = [0x16, 0x0a, 0x31];
 const CARD: [u8; 3] = [0x1f, 0x10, 0x42];
 const CARD_HI: [u8; 3] = [0x36, 0x1a, 0x70];
 const LIT: [u8; 3] = [0x4f, 0x29, 0xa0];
+/// How often the shortcuts are looked at while a match is on, in ms.
+const KEYS_EVERY: u32 = 30;
+
 const FG: [u8; 3] = [0xff, 0xfd, 0xf8];
 const DIM: [u8; 3] = [0xc0, 0xb2, 0xe0];
 const GOOD: [u8; 3] = [0x2f, 0xe3, 0x9b];
@@ -900,6 +903,49 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     DefWindowProcW(hwnd, msg, wp, lp)
 }
 
+/// Windows announces shortcuts, but in some matches League keeps them from getting here. So in the game the keys
+/// are looked at as well, and whichever notices a press first counts.
+#[derive(Default)]
+struct Presses {
+    held: Vec<i32>,
+    /// What was pressed last, whether Windows announced it, and when.
+    last: Option<(i32, bool, std::time::Instant)>,
+}
+
+impl Presses {
+    /// Is this a new press, and not the other way of noticing the last one?
+    fn is_new(&mut self, id: i32, announced: bool, now: std::time::Instant) -> bool {
+        let echo = self.last.is_some_and(|(i, a, at)| i == id && a != announced && now.duration_since(at).as_millis() < 250);
+        if !echo {
+            self.last = Some((id, announced, now));
+        }
+        !echo
+    }
+
+    /// Has it just gone down?
+    fn went_down(&mut self, id: i32, down: bool) -> bool {
+        let was = self.held.contains(&id);
+        if down && !was {
+            self.held.push(id);
+        } else if !down {
+            self.held.retain(|k| *k != id);
+        }
+        down && !was
+    }
+}
+
+#[test]
+fn a_press_counts_once_however_it_is_noticed() {
+    let (mut p, t) = (Presses::default(), std::time::Instant::now());
+    let at = |ms| t + std::time::Duration::from_millis(ms);
+    assert!(p.is_new(1, true, at(0)) && !p.is_new(1, false, at(20)));
+    // twice in a row, and another key right after
+    assert!(p.is_new(1, true, at(150)) && !p.is_new(1, false, at(170)) && p.is_new(4, false, at(180)));
+    // when Windows never says anything
+    assert!(p.is_new(1, false, at(1000)) && p.is_new(1, false, at(1150)));
+    assert!(p.went_down(1, true) && !p.went_down(1, true) && !p.went_down(1, false) && p.went_down(1, true));
+}
+
 /// Opens the panel on death and closes it again, without fighting the player's own F8.
 #[derive(Default)]
 struct AutoPanel {
@@ -983,6 +1029,8 @@ struct Overlay {
     relic_timer: usize,
     /// Runs while something on a badge moves.
     move_timer: usize,
+    keys_timer: usize,
+    presses: Presses,
     game_keys: Vec<(i32, String)>,
     badges: Vec<Layer>,
     dealt: Vec<Dealt>,
@@ -991,6 +1039,8 @@ struct Overlay {
     panel: Option<Layer>,
     panel_content: Option<PanelContent>,
     panel_shown: bool,
+    /// Only the next buy, as it opens by itself. Opened by hand it's all there.
+    panel_brief: bool,
     auto_panel: AutoPanel,
     dpi_scale: f32,
     view: View,
@@ -1037,6 +1087,8 @@ impl Overlay {
             raise_timer: 0,
             relic_timer: 0,
             move_timer: 0,
+            keys_timer: 0,
+            presses: Default::default(),
             game_keys,
             badges: vec![],
             dealt: vec![],
@@ -1044,6 +1096,7 @@ impl Overlay {
             panel: None,
             panel_content: None,
             panel_shown: false,
+            panel_brief: false,
             auto_panel: Default::default(),
             dpi_scale,
             view: View::primary(),
@@ -1068,6 +1121,7 @@ impl Overlay {
             for (id, combo) in &self.game_keys {
                 register_key(*id, combo);
             }
+            self.keys_timer = SetTimer(HWND::default(), 0, KEYS_EVERY, None);
         }
         Ok(())
     }
@@ -1084,9 +1138,11 @@ impl Overlay {
         } else if self.activity == Activity::Mayhem {
             self.keep_moving(None);
             self.dealt.clear();
-            for timer in [self.raise_timer, self.relic_timer] {
+            for timer in [self.raise_timer, self.relic_timer, self.keys_timer].into_iter().filter(|t| *t != 0) {
                 let _ = KillTimer(HWND::default(), timer);
             }
+            self.keys_timer = 0;
+            self.presses = Default::default();
             self.raise_timer = 0;
             self.relic_timer = 0;
             for (id, _) in &self.game_keys {
@@ -1328,11 +1384,51 @@ impl Overlay {
 
     // ---- the F8 panel
 
+    /// What to buy and nothing else, small enough to shop beside.
+    unsafe fn render_brief(&mut self, (what, line): (String, String)) {
+        if self.panel.is_none() {
+            self.panel = Some(self.new_layer());
+        }
+        let Some(p) = self.painter.as_mut() else { return };
+        let view = crate::capture::display(&self.cfg.overlay_monitor).unwrap_or(self.view);
+        let dpi = view.dpi as f32 / 96.;
+        let s = (15. * dpi * self.cfg.panel_scale).min(view.width as f32 / 78.).min(view.height as f32 / 42.);
+        let (item, rest) = line.split_once(" · ").unwrap_or((&line, ""));
+        let what = p.text(&what, s * 0.8, TITLE);
+        let hint = p.text(&format!("{} hides", self.cfg.panel_hotkey), s * 0.7, PLAIN);
+        let item = p.text(item, s * 1.15, TITLE);
+        let rest: Vec<_> = rest.split(" · ").filter(|t| !t.is_empty()).map(|t| p.text(t, s * 0.85, PLAIN)).collect();
+        let pad = s * 0.7;
+        let inner = rest.iter().map(|t| t.w).fold(item.w.max(what.w + s * 1.5 + hint.w), f32::max);
+        let (w, h) = ((inner + 2. * pad).ceil(), (2. * pad + what.h + item.h + rest.iter().map(|t| t.h).sum::<f32>()).ceil());
+        let x = if self.cfg.panel_x < 0 { view.width - w as i32 + self.cfg.panel_x } else { self.cfg.panel_x };
+        let x = x.clamp(0, (view.width - w as i32).max(0));
+        let y = ((self.cfg.panel_y as f32 * dpi) as i32).clamp(0, (view.height - h as i32).max(0));
+        let layer = self.panel.as_mut().unwrap();
+        Self::present(p, layer, self.panel_shown, [x + view.x, y + view.y, w as i32, h as i32], |p| {
+            p.fill(0., 0., w, h, 6., CARD, 0.94);
+            p.draw(&what, pad, pad, GOOD);
+            p.draw(&hint, w - pad - hint.w, pad + what.base - hint.base, DIM);
+            let mut y = pad + what.h;
+            p.draw(&item, pad, y, FG);
+            y += item.h;
+            for t in &rest {
+                p.draw(t, pad, y, DIM);
+                y += t.h;
+            }
+        });
+        self.tell_scanner();
+    }
+
     unsafe fn render_panel(&mut self) {
         if self.suspended {
             return;
         }
-        let Some(c) = self.panel_content.clone() else {
+        if let Some(lead) = self.panel_content.as_ref().filter(|_| self.panel_brief).and_then(|c| c.lead.clone()) {
+            return self.render_brief(lead);
+        }
+        // nothing to buy: then there's nothing to say
+        let Some(c) = self.panel_content.clone().filter(|_| !self.panel_brief) else {
             if let Some(l) = self.panel.as_mut() {
                 Self::show(l, false);
             }
@@ -1738,12 +1834,45 @@ impl Overlay {
     }
 
     /// Five times a second in a match.
+    /// Look at the shortcuts ourselves, in case nobody announces them.
+    unsafe fn look_at_keys(&mut self) {
+        use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+        let down = |vk: u32| GetAsyncKeyState(vk as i32) as u16 & 0x8000 != 0;
+        let mods = [(MOD_ALT.0, 0x12), (MOD_CONTROL.0, 0x11), (MOD_SHIFT.0, 0x10)];
+        let held = mods.iter().filter(|m| down(m.1)).fold(0, |all, m| all | m.0);
+        for (id, combo) in self.game_keys.clone() {
+            let Some((m, vk)) = parse_hotkey(&combo) else { continue };
+            let pressed = down(vk) && m & !MOD_NOREPEAT.0 == held;
+            if self.presses.went_down(id, pressed) && self.over_game() {
+                self.pressed(id, false);
+            }
+        }
+    }
+
+    /// One of the shortcuts that only work during a match.
+    unsafe fn pressed(&mut self, id: i32, announced: bool) {
+        if self.activity != Activity::Mayhem || !self.presses.is_new(id, announced, std::time::Instant::now()) {
+            return;
+        }
+        match id {
+            1 => {
+                self.handle(OverlayCmd::PanelVisible(None));
+                let (now, how) = (if self.panel_shown { "opened" } else { "closed" }, if announced { "announced" } else { "looked up" });
+                log::info!("panel {now} by hand (key {how})");
+            }
+            4 => crate::diagnostics::REQUESTED.store(true, Ordering::Relaxed),
+            5 => crate::runtime::send(crate::state::UiCmd::Rescan),
+            11..=14 => self.mark_relic(id as usize - 11),
+            _ => {}
+        }
+    }
+
     unsafe fn tick(&mut self) {
         self.render_relics();
         self.render_hud();
         self.render_matchup();
         // it's there already, unless it couldn't be drawn
-        if self.panel_shown && self.panel_content.is_some() && !self.panel.as_ref().is_some_and(|l| l.visible) {
+        if self.panel_shown && self.panel_content.as_ref().is_some_and(|c| !self.panel_brief || c.lead.is_some()) && !self.panel.as_ref().is_some_and(|l| l.visible) {
             self.render_panel();
         }
     }
@@ -1816,12 +1945,18 @@ impl Overlay {
             OverlayCmd::Death { dead, cards } => {
                 if let Some(show) = self.auto_panel.death(dead, cards, self.panel_shown) {
                     self.panel_shown = show;
+                    self.panel_brief = show;
                     self.render_panel();
                 }
             }
             OverlayCmd::PanelVisible(v) => {
                 self.panel_shown = v.unwrap_or(!self.panel_shown);
-                self.auto_panel.by_hand(self.panel_shown);
+                self.panel_brief = false;
+                match v {
+                    None => self.auto_panel.by_hand(self.panel_shown),
+                    // tidying up before a match isn't the player closing it
+                    Some(_) => self.auto_panel.ours = false,
+                }
                 if self.panel_content.is_none() && self.panel_shown {
                     self.panel_content = Some(PanelContent {
                         mood: Face::default().mood,
@@ -1874,13 +2009,9 @@ unsafe fn run(cfg: Config, rx: Receiver<OverlayCmd>, tid: Arc<AtomicU32>, relics
                 }
             }
             WM_HOTKEY => match msg.wParam.0 {
-                1 => ov.handle(OverlayCmd::PanelVisible(None)),
                 2 => toggle_companion(),
                 3 => quit(),
-                4 if ov.activity == Activity::Mayhem => crate::diagnostics::REQUESTED.store(true, Ordering::Relaxed),
-                5 if ov.activity == Activity::Mayhem => crate::runtime::send(crate::state::UiCmd::Rescan),
-                id @ 11..=14 => ov.mark_relic(id - 11),
-                _ => {}
+                id => ov.pressed(id as i32, true),
             },
             WM_APP_RESTORE_TRAY => update_tray(hinst, ov.activity, NIM_ADD),
             WM_APP_TRAY_FWD => match (msg.lParam.0 as u32) & 0xffff {
@@ -1900,6 +2031,7 @@ unsafe fn run(cfg: Config, rx: Receiver<OverlayCmd>, tid: Arc<AtomicU32>, relics
                 _ => {}
             },
             WM_TIMER if msg.wParam.0 == ov.relic_timer => ov.tick(),
+            WM_TIMER if ov.keys_timer != 0 && msg.wParam.0 == ov.keys_timer => ov.look_at_keys(),
             WM_TIMER if ov.move_timer != 0 && msg.wParam.0 == ov.move_timer => ov.draw_badges(),
             WM_TIMER if msg.wParam.0 == ov.raise_timer => {
                 // borderless games can push themselves above us; reassert topmost

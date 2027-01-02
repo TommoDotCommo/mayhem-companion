@@ -34,7 +34,7 @@ Besides the card badges, the game shows:
 
 - **Heal relic timers** on the minimap, read from the game itself.
 - **Push or back off**, when one side is well ahead on players alive, and when a destroyed inhibitor is back.
-- **Your next buy**, in a small panel that opens when you die or press **F8**.
+- **Your next buy**, on a small card when you die. **F8** opens the whole panel.
 - **Voice callouts**, if you turn them on.
 
 Got a second monitor? Keep the window open there to see the offer, both teams and your picks.

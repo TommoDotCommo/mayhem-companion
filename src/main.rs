@@ -366,7 +366,7 @@ fn onto(mut out: image::RgbaImage, layers: overlay::Layers) -> image::RgbaImage 
 }
 
 /// Debug: draw the real overlay onto a screenshot without showing any window.
-/// `--render <in.png> <out.png> <Champion> [round] [minimap_x minimap_y size] [build=crit] [strip] [loading] [panel] [film]`
+/// `--render <in.png> <out.png> <Champion> [round] [minimap_x minimap_y size] [build=crit] [strip] [loading] [panel] [dead] [film]`
 /// Cards are found with the real OCR + matcher; relic timers use demo times. `film` is for how the badges move: then
 /// `out` is a folder for a picture every 40 ms.
 fn render_debug(cfg: &Config, data: &Arc<data::Data>, args: &[String]) {
@@ -454,6 +454,11 @@ fn render_debug(cfg: &Config, data: &Arc<data::Data>, args: &[String]) {
             panel.lead = core.first().map(|id| (engine::NEXT_BUY.into(), format!("{} · buy now", meta.item_name(*id))));
             ov.send(overlay::OverlayCmd::Panel(Some(panel)));
             ov.send(overlay::OverlayCmd::PanelVisible(Some(true)));
+        }
+        if args.iter().any(|a| a == "dead") {
+            let lead = Some((engine::NEXT_BUY.into(), "Rabadon's Deathcap · ~740g short · get Needlessly Large Rod now".into()));
+            ov.send(overlay::OverlayCmd::Panel(Some(overlay::PanelContent { lead, ..Default::default() })));
+            ov.send(overlay::OverlayCmd::Death { dead: true, cards: false });
         }
         if args.iter().any(|a| a == "strip") {
             ov.send(overlay::OverlayCmd::Hud(overlay::Hud {
