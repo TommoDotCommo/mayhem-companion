@@ -317,7 +317,7 @@ fn scenes() -> Vec<Scene> {
         s("first steps, before a match", USUAL, |a| first_steps(a, None, true)),
         s("first steps, checking", 'e', |a| a.cfg.first_steps = true),
         s("news", USUAL, |a| a.show_news()),
-        s("news, a small update", USUAL, |a| a.updated_from("0.21.0")),
+        s("news, a small update", USUAL, |a| a.updated_from("0.22.0")),
         s("home after one match", FIRST, |a| a.shared.write().unwrap().client = Client::Connected),
         s("home with odd matches", ODD, |a| {
             let mut s = a.shared.write().unwrap();
