@@ -132,7 +132,8 @@ pub(super) fn haul(ui: &mut Ui, images: &mut Images, g: &MatchRecord, meta: Opti
     open
 }
 
-/// Matches as a path, oldest first: a win takes it up, a loss down. Returns the one that was clicked.
+/// Matches as a path, oldest first: a win takes it up, a loss down. On the left is how far ahead or
+/// behind that gets you. Returns the one that was clicked.
 pub(super) fn form_path(ui: &mut Ui, images: &mut Images, games: &[&MatchRecord], meta: Option<&Meta>, height: f32) -> Option<u64> {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     ui.painter().rect_filled(r, ROUND, CARD);
@@ -142,7 +143,10 @@ pub(super) fn form_path(ui: &mut Ui, images: &mut Images, games: &[&MatchRecord]
         (*g, at)
     }).collect();
     let face = 32_f32.min((r.width() - 40.) / games.len().max(1) as f32 - 3.).max(14.);
-    let plot = r.shrink2(vec2(22. + face / 2., 16. + face / 2.));
+    // room for the scale on the left and the line that explains it underneath
+    const SCALE: f32 = 62.;
+    let area = Rect::from_min_max(r.min + vec2(SCALE, 0.), r.max - vec2(0., 24.));
+    let plot = area.shrink2(vec2(14. + face / 2., 12. + face / 2.));
     let (low, high) = steps.iter().fold((0, 0), |(a, b), s| (a.min(s.1), b.max(s.1)));
     // a few matches keep the same slope as many
     let rise = (plot.height() / (high - low).max(1) as f32).min(20.);
@@ -152,7 +156,18 @@ pub(super) fn form_path(ui: &mut Ui, images: &mut Images, games: &[&MatchRecord]
     let x = |i: usize| plot.right() - gap * (steps.len() - 1 - i) as f32;
     let grown = opening(ui.ctx(), 0.4);
     let place = |i: usize, v: i32| pos2(x(i), egui::lerp(y(0)..=y(v), grown));
-    ui.painter().extend(egui::Shape::dashed_line(&[pos2(r.left() + 16., y(0)), pos2(r.right() - 16., y(0))], Stroke::new(1_f32, BORDER), 5., 5.));
+    // not so close to the middle that the words run into each other
+    let ends = [high, low].into_iter().filter(|v| (y(*v) - y(0)).abs() >= 16.);
+    for v in ends.chain([0]) {
+        let word = match v {
+            0 => "Even".into(),
+            1.. => format!("{v} up"),
+            _ => format!("{} down", -v),
+        };
+        text_at(ui, pos2(area.left() - 6., y(v)), Align2::RIGHT_CENTER, &word, semi(12.5), DIM);
+        ui.painter().extend(egui::Shape::dashed_line(&[pos2(area.left() + 4., y(v)), pos2(r.right() - 16., y(v))], Stroke::new(1_f32, if v == 0 { FAINT } else { BORDER }), 5., 5.));
+    }
+    clipped_text(ui, pos2(r.left() + 16., r.bottom() - 25.), "How many wins you're up or down, oldest match to latest.", reg(12.5), DIM, r.width() - 32.);
     for (i, pair) in steps.windows(2).enumerate() {
         let ink = if pair[1].0.win { GOOD } else { BAD };
         ui.painter().line_segment([place(i, pair[0].1), place(i + 1, pair[1].1)], Stroke::new(4_f32, ink));
@@ -372,7 +387,7 @@ impl App {
         }
         if games.len() > 1 {
             let which = if games.len() > 40 { "Your last 40 matches".to_string() } else { format!("All {} matches", games.len()) };
-            ui.colored_label(FAINT, format!("{which}, oldest first. A win goes up, a loss goes down. Click one for its report."));
+            ui.colored_label(FAINT, format!("{which}. Click one for its report."));
         }
         section(ui, "Highlights");
         let items = self.data.items_cached();

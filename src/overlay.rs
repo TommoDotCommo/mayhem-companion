@@ -1392,7 +1392,8 @@ impl Overlay {
         let Some(p) = self.painter.as_mut() else { return };
         let view = crate::capture::display(&self.cfg.overlay_monitor).unwrap_or(self.view);
         let dpi = view.dpi as f32 / 96.;
-        let s = (15. * dpi * self.cfg.panel_scale).min(view.width as f32 / 78.).min(view.height as f32 / 42.);
+        // it's small as it is: whoever shrinks the panel still has to be able to read this
+        let s = (15. * dpi * self.cfg.panel_scale).max(view.height as f32 / 80.).min(view.width as f32 / 78.).min(view.height as f32 / 42.);
         let (item, rest) = line.split_once(" · ").unwrap_or((&line, ""));
         let what = p.text(&what, s * 0.8, TITLE);
         let hint = p.text(&format!("{} hides", self.cfg.panel_hotkey), s * 0.7, PLAIN);
@@ -1676,7 +1677,7 @@ impl Overlay {
         self.match_layer = Some(self.new_layer());
         let Some(p) = self.painter.as_mut() else { return };
         let (vw, vh) = (self.view.width as f32, self.view.height as f32);
-        let s = (vh / 1440. * 19. * self.cfg.panel_scale).max(10.);
+        let s = (vh / 1440. * 19. * self.cfg.panel_scale).max(vh / 90.).max(10.);
         // beside the players' cards, not over them
         let w = (vw * 0.155).clamp(s * 10., s * 17.).ceil();
         let (pad, room) = (s * 0.9, w - s * 1.8);
